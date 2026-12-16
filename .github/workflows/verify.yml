@@ -50,3 +50,8 @@ jobs:
         run: |
           python3 sel2rtl/example_pendulum.py
           cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/verify_pendulum.mjs
+
+      - name: Attention head (softmax + divider)
+        run: |
+          python3 sel2rtl/example_attention.py
+          cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/verify_attention.mjs

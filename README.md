@@ -45,6 +45,17 @@ python3 sel2rtl/render_pendulum.py      # optional: regenerate docs/pendulum.png
 
 The sine LUT exercises signed memories, which owaveform mis-handled until this bridge caught it (element reads dropped signedness in all three evaluators; fixed upstream Icarus-matched, with a differential test).
 
+## Attention head: softmax and division in the datapath
+
+`example_attention.py` trains a single-query attention head **in SEL** on a retrieval task (predict the value of the token with the largest key) and compiles it to Q5.11 Verilog with the two primitives a transformer datapath needs beyond MACs: an exp-LUT softmax (max-subtract, 1024-entry table over [-16, 0)) and a 32-cycle restoring divider (truncating, sign-split, mirrored exactly by the Python reference). Fixed point tracks float to 1.7e-3; 8 retrievals verify bit-for-bit in owaveform.
+
+The deep bit is **hardware-aware training in one line**: the score hinge in the SEL objective *is* the fixed-point budget. Unconstrained, the head drifts to |score| ~ 9000, which no 32-bit Q-format carries; with `relu(score - cap)^2` at `cap = 12`, training lands at |score| <= 13.4 inside Q5.11's +/-16, and quantization costs almost nothing. Two training lessons are documented in the source: explicit selection unknowns start at zero, and `(q, Wk) = 0` pins a product saddle (supply random starts); and a plain quadratic score penalty finds the uniform-attention trap, while the hinge leaves useful scores free.
+
+```sh
+python3 sel2rtl/example_attention.py
+owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/verify_attention.mjs
+```
+
 ## Notes
 
 - **Overflow is proven away, not spot-checked**: `prove_no_overflow` runs interval arithmetic over the quantized weights and shows no input in the declared range can overflow the 32-bit datapath, for any ordering of the combinational sum (current net: 780x headroom). `q_ref_forward` additionally raises `OverflowError` at runtime rather than matching values the RTL would wrap — the belt under the proof's suspenders. Widen the datapath or shrink `frac` if either fires.
