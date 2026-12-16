@@ -23,6 +23,20 @@ python3 sel2rtl/render.py       # optional: regenerate docs/hero.png
 
 You can also paste `sel2rtl/out/mlp_infer.v` + `sel2rtl/out/mlp_tb.v` directly into the `owaveform` browser UI to inspect the waveforms.
 
+## Controller demo: the Riccati equation is a selection
+
+![Phase portrait of the fixed-point closed loop beside the simulated RTL traces](docs/pendulum.png)
+
+`example_pendulum.py` solves the continuous-time LQR Riccati equation **in SEL** — the residual is a selection objective, `P = LL^T` makes positive-definiteness structural (the stabilizing solution is the unique PSD root), and starting large exploits the classical fact that the stabilizing solution is the maximal one. The certified gain becomes a Q5.11 Verilog controller, and the emitted testbench contains the **nonlinear plant too** (sine LUT, Euler integrator), so owaveform simulates the whole closed loop: 256 steps of (theta, omega, u), bit-for-bit against the integer reference, released at 0.6 rad and stabilized upright. The solved P matches `scipy.linalg.solve_continuous_are` to 1e-9; the MAC headroom under the LUT-domain state bounds is proven (3.8x) before emission.
+
+```sh
+python3 sel2rtl/example_pendulum.py
+owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/verify_pendulum.mjs
+python3 sel2rtl/render_pendulum.py      # optional: regenerate docs/pendulum.png
+```
+
+The sine LUT exercises signed memories, which owaveform mis-handled until this bridge caught it (element reads dropped signedness in all three evaluators; fixed upstream Icarus-matched, with a differential test).
+
 ## Notes
 
 - **Overflow is proven away, not spot-checked**: `prove_no_overflow` runs interval arithmetic over the quantized weights and shows no input in the declared range can overflow the 32-bit datapath, for any ordering of the combinational sum (current net: 780x headroom). `q_ref_forward` additionally raises `OverflowError` at runtime rather than matching values the RTL would wrap — the belt under the proof's suspenders. Widen the datapath or shrink `frac` if either fires.
