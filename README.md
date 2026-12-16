@@ -23,6 +23,10 @@ python3 sel2rtl/render.py       # optional: regenerate docs/hero.png
 
 You can also paste `sel2rtl/out/mlp_infer.v` + `sel2rtl/out/mlp_tb.v` directly into the `owaveform` browser UI to inspect the waveforms.
 
+## Two engines, one arithmetic
+
+`emit_verilog` unrolls the net into combinational logic with the weights as literals: fastest to simulate, but the source grows with the parameter count. `emit_verilog_seq` puts the weights in memories and runs an FSM at one MAC per cycle: the source stays small as the net grows, which is the engine style that scales toward attention blocks (where runtime-by-runtime matrix products rule out weights-in-source entirely). Both perform the same operations in the same order with the same shifts, and `verify.mjs` holds **both** to the integer reference bit-for-bit.
+
 ## CI
 
 `.github/workflows/verify.yml` checks out `sel`, `owaveform` and this repo side by side and runs both pipelines on every push — the bit-exact claims above are continuously true, not a snapshot. Both verify scripts also print a zero-install `#src=` link that opens the exact simulated design in owaveform (against the local single-file build by default; set `OWAVEFORM_URL` to a hosted instance for links that travel).

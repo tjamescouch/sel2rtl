@@ -9,7 +9,7 @@ import numpy as np
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "sel" / "src"))
 import sel
 from sel2rtl import (extract_mlp_layers, quantize, q_ref_forward,
-                     prove_no_overflow, emit_verilog)
+                     prove_no_overflow, emit_verilog, emit_verilog_seq)
 
 here = pathlib.Path(__file__).resolve().parent
 out_dir = here / "out"
@@ -74,6 +74,10 @@ for i, xq in enumerate(test_q):
 design_v, tb_v = emit_verilog(layers, test_q, frac=FRAC)
 (out_dir / "mlp_infer.v").write_text(design_v)
 (out_dir / "mlp_tb.v").write_text(tb_v)
+# the sequential engine: same arithmetic, weights in memories, 1 MAC/cycle
+seq_v, seq_tb_v = emit_verilog_seq(layers, test_q, frac=FRAC)
+(out_dir / "mlp_seq.v").write_text(seq_v)
+(out_dir / "mlp_seq_tb.v").write_text(seq_tb_v)
 (out_dir / "ref.json").write_text(json.dumps(refs, indent=2))
 # Layers + training set for render.py (the hero image draws the shipped net)
 (out_dir / "layers.json").write_text(json.dumps({
