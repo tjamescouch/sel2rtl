@@ -76,6 +76,8 @@ owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/verify_layernorm.mjs
 
 ## A transformer block, end to end
 
+![One transformer block in Q5.11 RTL: the measured error budget, the attention matrix with partners boxed, and 24 bit-exact outputs against the task](docs/block.png)
+
 `example_block.py` assembles every primitive this repo built into one Q5.11 module: attention (runtime QK^T, 4-channel values, all 16 divisions through one shared divider) -> residual -> layernorm (on `z >> 2`; layernorm is scale-invariant, and the pre-shift is what makes the variance accumulation provably fit 32 bits) -> relu MLP -> residual -> readout. The task composes retrieval with computation -- each token outputs (partner value)^2 - 1/2 -- and training is staged: the attention head first (anchored to the exact algebraic solution, hinge-capped to Q5.11), then the value path, MLP and readout through layernorm and both residuals, every weight hinge-capped.
 
 The README's favorite table, every row asserted in the example:

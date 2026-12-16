@@ -514,5 +514,10 @@ endmodule
 (out_dir / "block4_tb.v").write_text(tb)
 (out_dir / "block4_ref.json").write_text(json.dumps(
     {"frac": FRAC, "rmse": rmse, "baseline": base, "blend_floor": blend_floor,
-     "oracle": oracle, "hit": hit, "pweight": pw, "qgap": qgap, "refs": refs}))
+     "oracle": oracle, "hit": hit, "pweight": pw, "qgap": qgap, "refs": refs,
+     "weights": {"Uq": Uq.tolist(), "Wk": Wk.tolist(), "Uv": Uv.tolist(),
+                 "U1": U1.tolist(), "U2": U2.tolist(), "wr": wr.tolist()},
+     "test_targets": make(123, T_TESTS)[1].tolist(),
+     "test_partners": make(123, T_TESTS)[2].tolist(),
+     "test_features": make(123, T_TESTS)[0].tolist()}))
 print(f"Wrote {out_dir / 'block4.v'} and {out_dir / 'block4_tb.v'}")
