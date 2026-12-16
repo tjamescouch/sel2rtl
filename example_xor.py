@@ -1,0 +1,63 @@
+"""End-to-end demo: train a ReLU MLP in SEL, compile to fixed-point Verilog,
+and verify bit-exact agreement in owaveform."""
+import json
+import pathlib
+import sys
+import numpy as np
+
+# Allow running with sel installed or from ../sel/src
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "sel" / "src"))
+import sel
+from sel2rtl import extract_mlp_layers, quantize, q_ref_forward, emit_verilog
+
+here = pathlib.Path(__file__).resolve().parent
+out_dir = here / "out"
+out_dir.mkdir(exist_ok=True)
+
+# 1. Generate a clean 2D XOR-like dataset
+rng = np.random.default_rng(7)
+X = rng.uniform(-1.0, 1.0, size=(120, 2))
+# Keep points away from axes so a small 2-4-2 ReLU MLP separates cleanly
+X = X[np.min(np.abs(X), axis=1) > 0.2]
+Y = ((X[:, 0] * X[:, 1]) < 0).astype(np.int32)
+
+# 2. Train in SEL
+prog_src = """
+lin(n, m) ? W[m, n], b[m] = \\x. W x + b
+net = lin(2, 4) >> relu >> lin(4, 2)
+D   = data(X, Y)
+fit = @ E[(x, y) ~ D] xent(net x, y)
+fit via lbfgs
+acc = E[(x, y) ~ D] (top(net x) = y)
+"""
+p = sel.Program(prog_src, data={"X": X, "Y": Y}, seed=0)
+w = p.run("fit")
+print(w)
+print(f"SEL float64 accuracy: {float(p.eval('acc')):.4f}")
+
+# 3. Extract layers & quantize to Q8.8 fixed-point
+FRAC = 8
+layers = extract_mlp_layers(w, [("lin0", True), ("lin1", False)])
+
+test_pts = np.array([
+    [ 0.75,  0.75],  # class 0
+    [-0.75, -0.75],  # class 0
+    [ 0.75, -0.75],  # class 1
+    [-0.75,  0.75],  # class 1
+    [ 0.40,  0.60],  # class 0
+    [-0.50,  0.35],  # class 1
+], dtype=np.float64)
+test_q = quantize(test_pts, FRAC)
+
+# 4. Compute exact fixed-point reference & emit Verilog
+refs = []
+for i, xq in enumerate(test_q):
+    logits, pred = q_ref_forward(layers, xq, FRAC)
+    refs.append({"sample": i, "pred": pred, "logits": logits.tolist()})
+    print(f"Ref sample {i}: x_q={xq.tolist()} -> pred={pred}, logits={logits.tolist()}")
+
+design_v, tb_v = emit_verilog(layers, test_q, frac=FRAC)
+(out_dir / "mlp_infer.v").write_text(design_v)
+(out_dir / "mlp_tb.v").write_text(tb_v)
+(out_dir / "ref.json").write_text(json.dumps(refs, indent=2))
+print(f"Wrote {out_dir / 'mlp_infer.v'} and {out_dir / 'mlp_tb.v'}")
