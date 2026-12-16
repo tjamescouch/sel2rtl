@@ -74,6 +74,26 @@ python3 sel2rtl/primitives_layernorm.py
 owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/verify_layernorm.mjs
 ```
 
+## A transformer block, end to end
+
+`example_block.py` assembles every primitive this repo built into one Q5.11 module: attention (runtime QK^T, 4-channel values, all 16 divisions through one shared divider) -> residual -> layernorm (on `z >> 2`; layernorm is scale-invariant, and the pre-shift is what makes the variance accumulation provably fit 32 bits) -> relu MLP -> residual -> readout. The task composes retrieval with computation -- each token outputs (partner value)^2 - 1/2 -- and training is staged: the attention head first (anchored to the exact algebraic solution, hinge-capped to Q5.11), then the value path, MLP and readout through layernorm and both residuals, every weight hinge-capped.
+
+The README's favorite table, every row asserted in the example:
+
+| predictor | holdout rmse |
+|---|---|
+| predict the mean | 0.298 |
+| soft-retrieve the value, then square it | 0.218 |
+| **the trained block** | **0.191** |
+| same architecture, oracle one-hot attention | 0.014 |
+
+The MLP is near-exact (0.014); essentially all remaining error is attention softness -- the sharpness the Q5.11 score cap bought. That is the fixed-point/accuracy trade measured end to end, not argued. The fixed-point datapath tracks the float block to 0.0063, every accumulator carries an emit-time interval proof (worst headroom 2.8x), and all 24 outputs verify bit-for-bit in owaveform.
+
+```sh
+python3 sel2rtl/example_block.py
+owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/verify_block.mjs
+```
+
 ## Notes
 
 - **Overflow is proven away, not spot-checked**: `prove_no_overflow` runs interval arithmetic over the quantized weights and shows no input in the declared range can overflow the 32-bit datapath, for any ordering of the combinational sum (current net: 780x headroom). `q_ref_forward` additionally raises `OverflowError` at runtime rather than matching values the RTL would wrap — the belt under the proof's suspenders. Widen the datapath or shrink `frac` if either fires.
