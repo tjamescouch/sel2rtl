@@ -38,3 +38,13 @@ for (let i = 0; i < refs.length; i++) {
   }
 }
 console.log(`SUCCESS: All ${refs.length} samples match bit-for-bit between SEL fixed-point ref and owaveform RTL!`);
+
+// Dump the simulated waveforms for render.py (the hero image draws the
+// actual RTL traces, not an illustration).
+const keep = ['clk', 'rst', 'valid_in', 'x0', 'x1', 'y0', 'y1', 'pred', 'valid_out'];
+const trace = Object.fromEntries(keep.map((k) => [k, sim.changes.get(k) ?? []]));
+fs.writeFileSync(
+  path.join(here, 'out', 'trace.json'),
+  JSON.stringify({ endTime: sim.endTime, changes: trace }),
+);
+console.log('Wrote out/trace.json');

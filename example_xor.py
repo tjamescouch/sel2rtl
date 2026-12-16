@@ -40,7 +40,9 @@ acc = E[(x, y) ~ D] (top(net x) = y)
 p = sel.Program(prog_src, data={"X": X, "Y": Y, "lam": 1e-3}, seed=0)
 w = p.run("fit")
 print(w)
-print(f"SEL float64 accuracy: {float(p.eval('acc')):.4f}")
+acc = float(p.eval("acc"))
+print(f"SEL float64 accuracy: {acc:.4f}")
+assert acc == 1.0
 
 # 3. Extract layers & quantize to Q8.8 fixed-point
 FRAC = 8
@@ -73,4 +75,14 @@ design_v, tb_v = emit_verilog(layers, test_q, frac=FRAC)
 (out_dir / "mlp_infer.v").write_text(design_v)
 (out_dir / "mlp_tb.v").write_text(tb_v)
 (out_dir / "ref.json").write_text(json.dumps(refs, indent=2))
+# Layers + training set for render.py (the hero image draws the shipped net)
+(out_dir / "layers.json").write_text(json.dumps({
+    "frac": FRAC,
+    "headroom": headroom,
+    "acc": acc,
+    "layers": [{"name": l.name, "W": l.W.tolist(), "b": l.b.tolist(),
+                "relu": l.relu} for l in layers],
+    "X": X.tolist(), "Y": Y.tolist(),
+    "tests": test_pts.tolist(),
+}))
 print(f"Wrote {out_dir / 'mlp_infer.v'} and {out_dir / 'mlp_tb.v'}")
