@@ -56,6 +56,15 @@ python3 sel2rtl/example_attention.py
 owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/verify_attention.mjs
 ```
 
+## Self-attention: runtime QK^T
+
+`example_pairs.py` is the step the single-query head deferred: a full S x S attention head whose score matrix is sixteen **runtime-by-runtime** dot products -- no weight folding possible. SEL trains it on a pairing task chosen because dot-product attention solves it *exactly*: tokens come in +/-p pairs, and with features (p, p^2, 1) the score can realize -(p_i + p_j)^2, maximal precisely at the partner. Training starts at that algebraic solution and polishes under two selection-expressed budgets (the Q5.11 score hinge and an anchor to the known structure). On holdout: 86.5% partner identification, mean attention weight 0.69 on the true partner, and **every miss is a near-tie** (winner-vs-runner-up score gap below 0.6 -- the head is never confidently wrong; misses live at the task's decision boundary). In the RTL, four row softmaxes share one exp LUT and a single time-multiplexed restoring divider; 24 outputs verify bit-for-bit.
+
+```sh
+python3 sel2rtl/example_pairs.py
+owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/verify_pairs.mjs
+```
+
 ## Notes
 
 - **Overflow is proven away, not spot-checked**: `prove_no_overflow` runs interval arithmetic over the quantized weights and shows no input in the declared range can overflow the 32-bit datapath, for any ordering of the combinational sum (current net: 780x headroom). `q_ref_forward` additionally raises `OverflowError` at runtime rather than matching values the RTL would wrap — the belt under the proof's suspenders. Widen the datapath or shrink `frac` if either fires.
