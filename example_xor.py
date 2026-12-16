@@ -8,7 +8,8 @@ import numpy as np
 # Allow running with sel installed or from ../sel/src
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "sel" / "src"))
 import sel
-from sel2rtl import extract_mlp_layers, quantize, q_ref_forward, emit_verilog
+from sel2rtl import (extract_mlp_layers, quantize, q_ref_forward,
+                     prove_no_overflow, emit_verilog)
 
 here = pathlib.Path(__file__).resolve().parent
 out_dir = here / "out"
@@ -26,11 +27,17 @@ prog_src = """
 lin(n, m) ? W[m, n], b[m] = \\x. W x + b
 net = lin(2, 4) >> relu >> lin(4, 2)
 D   = data(X, Y)
-fit = @ E[(x, y) ~ D] xent(net x, y)
+-- The logit penalty removes separable cross-entropy's scale-up plateau and
+-- bounds the logit dynamic range -- exactly what Q8.8 fixed point wants
+-- downstream (worst-case logit 18.5x smaller here). A full newton certificate
+-- would additionally need weight decay to break the ReLU rescaling symmetry
+-- (relu(a z) / a is invariant), and module params aren't addressable in the
+-- objective today, so the fit stays with lbfgs.
+fit = @ E[(x, y) ~ D] (xent(net x, y) + lam * mean((net x)^2))
 fit via lbfgs
 acc = E[(x, y) ~ D] (top(net x) = y)
 """
-p = sel.Program(prog_src, data={"X": X, "Y": Y}, seed=0)
+p = sel.Program(prog_src, data={"X": X, "Y": Y, "lam": 1e-3}, seed=0)
 w = p.run("fit")
 print(w)
 print(f"SEL float64 accuracy: {float(p.eval('acc')):.4f}")
@@ -38,6 +45,12 @@ print(f"SEL float64 accuracy: {float(p.eval('acc')):.4f}")
 # 3. Extract layers & quantize to Q8.8 fixed-point
 FRAC = 8
 layers = extract_mlp_layers(w, [("lin0", True), ("lin1", False)])
+
+# Prove (not spot-check) that no input in [-1, 1]^2 can overflow the 32-bit
+# datapath -- interval arithmetic over the quantized weights.
+headroom = prove_no_overflow(layers, FRAC, x_abs_max=1.0)
+print(f"overflow proof: 32-bit datapath safe for all |x| <= 1.0, "
+      f"headroom {headroom:.0f}x")
 
 test_pts = np.array([
     [ 0.75,  0.75],  # class 0

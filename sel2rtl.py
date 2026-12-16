@@ -59,6 +59,41 @@ def q_ref_forward(layers: list[Layer], x_q: np.ndarray, frac: int) -> tuple[np.n
     return act, pred
 
 
+def prove_no_overflow(layers: list[Layer], frac: int, x_abs_max: float) -> float:
+    """Prove the emitted 32-bit datapath cannot overflow for ANY input with
+    |x| <= x_abs_max (float units), not just the test vectors.
+
+    Interval arithmetic over the quantized weights, layer by layer. The bound
+    is on the sum of absolute values of every MAC term, so no ordering of the
+    combinational sum can wrap either. Returns the headroom factor
+    (2^31 - 1) / worst_case_acc; raises OverflowError when it is < 1, naming
+    the layer -- widen the datapath or shrink frac if it fires.
+    """
+    I32_MAX = (1 << 31) - 1
+    worst = 0
+    # per-neuron bound on |activation| in integer units; +1 absorbs the
+    # magnitude ceiling of arithmetic right shift on negative values
+    a = [int(np.ceil(x_abs_max * (1 << frac)))] * layers[0].W.shape[1]
+    for layer in layers:
+        Wq = quantize(layer.W, frac)
+        bq = quantize(layer.b, frac)
+        nxt = []
+        for i in range(Wq.shape[0]):
+            acc = abs(int(bq[i])) << frac
+            for j in range(Wq.shape[1]):
+                acc += abs(int(Wq[i, j])) * a[j]
+            if acc > I32_MAX:
+                raise OverflowError(
+                    f"layer {layer.name} row {i}: provable worst-case "
+                    f"|accumulator| {acc} exceeds signed 32-bit range for "
+                    f"inputs |x| <= {x_abs_max} -- widen the datapath or "
+                    f"shrink frac")
+            worst = max(worst, acc)
+            nxt.append((acc >> frac) + 1)
+        a = nxt
+    return I32_MAX / worst
+
+
 def _fmt_sd(val: int) -> str:
     val = int(val)
     if val < 0:

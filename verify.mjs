@@ -24,10 +24,10 @@ for (let i = 0; i < refs.length; i++) {
   const m = line.match(/SAMPLE (\d+): pred=(\d+) y0=(-?\d+) y1=(-?\d+)/);
   if (!m) throw new Error(`Failed to parse line: ${line}`);
   const pred = Number(m[2]);
-  // owaveform's $display prints signed operands as their unsigned bit
-  // pattern (deviation from IEEE %0d; Icarus would print -24157, owaveform
-  // prints 4294943139). The `| 0` reinterprets the 32-bit pattern as signed,
-  // so the bit-for-bit comparison is unaffected.
+  // Older owaveform kernels printed signed operands as their unsigned bit
+  // pattern (fixed Icarus-side in owaveform, $display %d signedness). The
+  // `| 0` reinterprets 32-bit patterns as signed, so the bit-for-bit
+  // comparison is correct against both old and fixed kernels.
   const y0 = Number(m[3]) | 0;
   const y1 = Number(m[4]) | 0;
   const ref = refs[i];
