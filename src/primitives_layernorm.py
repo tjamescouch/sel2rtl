@@ -22,7 +22,7 @@ import pathlib
 import numpy as np
 
 here = pathlib.Path(__file__).resolve().parent
-out_dir = here / "out"
+out_dir = here.parent / "out"
 out_dir.mkdir(exist_ok=True)
 
 D = 4

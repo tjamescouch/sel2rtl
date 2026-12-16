@@ -43,30 +43,30 @@ jobs:
 
       - name: MLP codec pipeline
         run: |
-          python3 sel2rtl/example_xor.py
-          cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/verify.mjs
+          python3 sel2rtl/src/example_xor.py
+          cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/src/verify.mjs
 
       - name: Pendulum closed loop
         run: |
-          python3 sel2rtl/example_pendulum.py
-          cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/verify_pendulum.mjs
+          python3 sel2rtl/src/example_pendulum.py
+          cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/src/verify_pendulum.mjs
 
       - name: Attention head (softmax + divider)
         run: |
-          python3 sel2rtl/example_attention.py
-          cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/verify_attention.mjs
+          python3 sel2rtl/src/example_attention.py
+          cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/src/verify_attention.mjs
 
       - name: Self-attention (runtime QK^T)
         run: |
-          python3 sel2rtl/example_pairs.py
-          cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/verify_pairs.mjs
+          python3 sel2rtl/src/example_pairs.py
+          cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/src/verify_pairs.mjs
 
       - name: Layernorm primitive (rsqrt)
         run: |
-          python3 sel2rtl/primitives_layernorm.py
-          cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/verify_layernorm.mjs
+          python3 sel2rtl/src/primitives_layernorm.py
+          cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/src/verify_layernorm.mjs
 
       - name: Transformer block (end to end)
         run: |
-          python3 sel2rtl/example_block.py
-          cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/verify_block.mjs
+          python3 sel2rtl/src/example_block.py
+          cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/src/verify_block.mjs

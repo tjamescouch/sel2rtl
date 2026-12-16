@@ -21,11 +21,11 @@ import sys
 
 import numpy as np
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "sel" / "src"))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "sel" / "src"))
 import sel
 
 here = pathlib.Path(__file__).resolve().parent
-out_dir = here / "out"
+out_dir = here.parent / "out"
 out_dir.mkdir(exist_ok=True)
 
 S, NF, DH = 4, 4, 3                     # tokens, features, head dim

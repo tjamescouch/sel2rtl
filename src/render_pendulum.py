@@ -13,8 +13,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 here = pathlib.Path(__file__).resolve().parent
-ref = json.loads((here / "out" / "pendulum_ref.json").read_text())
-trace = json.loads((here / "out" / "pendulum_trace.json").read_text())
+ref = json.loads((here.parent / "out" / "pendulum_ref.json").read_text())
+trace = json.loads((here.parent / "out" / "pendulum_trace.json").read_text())
 SC = 1 << ref["frac"]
 
 BG, PANEL, GRID, FG, DIM = "#0b0e14", "#10141d", "#1c2330", "#c9d2e0", "#5c6878"
@@ -108,7 +108,7 @@ fig.text(0.5, 0.022,
          "|θ| = 6.4e-3 rad",
          ha="center", fontsize=8, color=DIM)
 
-docs = here / "docs"
+docs = here.parent / "docs"
 docs.mkdir(exist_ok=True)
 fig.savefig(docs / "pendulum.png", facecolor=BG)
 print(f"wrote {docs / 'pendulum.png'}")

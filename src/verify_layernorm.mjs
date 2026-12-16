@@ -2,14 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
-import { parse } from '../owaveform/packages/grammar/src/index.ts';
-import { elaborate, simulate } from '../owaveform/packages/kernel/src/index.ts';
+import { parse } from '../../owaveform/packages/grammar/src/index.ts';
+import { elaborate, simulate } from '../../owaveform/packages/kernel/src/index.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const design = fs.readFileSync(path.join(here, 'out', 'ln4.v'), 'utf8');
-const tb = fs.readFileSync(path.join(here, 'out', 'ln4_tb.v'), 'utf8');
+const design = fs.readFileSync(path.join(here, '..', 'out', 'ln4.v'), 'utf8');
+const tb = fs.readFileSync(path.join(here, '..', 'out', 'ln4_tb.v'), 'utf8');
 const ref = JSON.parse(
-  fs.readFileSync(path.join(here, 'out', 'ln4_ref.json'), 'utf8'),
+  fs.readFileSync(path.join(here, '..', 'out', 'ln4_ref.json'), 'utf8'),
 );
 
 const sim = simulate(elaborate(parse(design + '\n' + tb)), { cycles: 400 });
@@ -40,12 +40,12 @@ console.log(
 );
 
 const require2 = createRequire(
-  path.join(here, '..', 'owaveform', 'packages', 'app', 'package.json'),
+  path.join(here, '..', '..', 'owaveform', 'packages', 'app', 'package.json'),
 );
 const { compressToEncodedURIComponent } = require2('lz-string');
 const base =
   process.env.OWAVEFORM_URL ??
-  'file://' + path.join(here, '..', 'owaveform', 'dist', 'waveform.html');
+  'file://' + path.join(here, '..', '..', 'owaveform', 'dist', 'waveform.html');
 console.log(
   'Open the layernorm block in owaveform:\n  ' +
     base + '#src=' + compressToEncodedURIComponent(design + '\n' + tb),

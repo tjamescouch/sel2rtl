@@ -1,17 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parse } from '../owaveform/packages/grammar/src/index.ts';
-import { elaborate, simulate } from '../owaveform/packages/kernel/src/index.ts';
+import { parse } from '../../owaveform/packages/grammar/src/index.ts';
+import { elaborate, simulate } from '../../owaveform/packages/kernel/src/index.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const design = fs.readFileSync(path.join(here, 'out', 'mlp_infer.v'), 'utf8');
-const tb = fs.readFileSync(path.join(here, 'out', 'mlp_tb.v'), 'utf8');
-const refs = JSON.parse(fs.readFileSync(path.join(here, 'out', 'ref.json'), 'utf8'));
+const design = fs.readFileSync(path.join(here, '..', 'out', 'mlp_infer.v'), 'utf8');
+const tb = fs.readFileSync(path.join(here, '..', 'out', 'mlp_tb.v'), 'utf8');
+const refs = JSON.parse(fs.readFileSync(path.join(here, '..', 'out', 'ref.json'), 'utf8'));
 
 const sim = simulate(elaborate(parse(design + '\n' + tb)), { cycles: 100 });
-const seq = fs.readFileSync(path.join(here, 'out', 'mlp_seq.v'), 'utf8');
-const seqTb = fs.readFileSync(path.join(here, 'out', 'mlp_seq_tb.v'), 'utf8');
+const seq = fs.readFileSync(path.join(here, '..', 'out', 'mlp_seq.v'), 'utf8');
+const seqTb = fs.readFileSync(path.join(here, '..', 'out', 'mlp_seq_tb.v'), 'utf8');
 const simSeq = simulate(elaborate(parse(seq + '\n' + seqTb)), { cycles: 300 });
 if (sim.warnings.length) {
   console.warn('Warnings:', sim.warnings);
@@ -52,7 +52,7 @@ console.log(`SUCCESS: All ${refs.length} samples match bit-for-bit between SEL f
 const keep = ['clk', 'rst', 'valid_in', 'x0', 'x1', 'y0', 'y1', 'pred', 'valid_out'];
 const trace = Object.fromEntries(keep.map((k) => [k, sim.changes.get(k) ?? []]));
 fs.writeFileSync(
-  path.join(here, 'out', 'trace.json'),
+  path.join(here, '..', 'out', 'trace.json'),
   JSON.stringify({ endTime: sim.endTime, changes: trace }),
 );
 console.log('Wrote out/trace.json');
@@ -61,12 +61,12 @@ console.log('Wrote out/trace.json');
 // instance for links that work anywhere).
 import { createRequire } from 'node:module';
 const require2 = createRequire(
-  path.join(here, '..', 'owaveform', 'packages', 'app', 'package.json'),
+  path.join(here, '..', '..', 'owaveform', 'packages', 'app', 'package.json'),
 );
 const { compressToEncodedURIComponent } = require2('lz-string');
 const base =
   process.env.OWAVEFORM_URL ??
-  'file://' + path.join(here, '..', 'owaveform', 'dist', 'waveform.html');
+  'file://' + path.join(here, '..', '..', 'owaveform', 'dist', 'waveform.html');
 console.log(
   'Open the design in owaveform:\n  ' +
     base + '#src=' + compressToEncodedURIComponent(design + '\n' + tb),

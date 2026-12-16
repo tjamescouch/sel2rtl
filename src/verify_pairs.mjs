@@ -2,17 +2,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
-import { parse } from '../owaveform/packages/grammar/src/index.ts';
-import { elaborate, simulate } from '../owaveform/packages/kernel/src/index.ts';
+import { parse } from '../../owaveform/packages/grammar/src/index.ts';
+import { elaborate, simulate } from '../../owaveform/packages/kernel/src/index.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const design = fs.readFileSync(path.join(here, 'out', 'block4.v'), 'utf8');
-const tb = fs.readFileSync(path.join(here, 'out', 'block4_tb.v'), 'utf8');
+const design = fs.readFileSync(path.join(here, '..', 'out', 'pair_attn.v'), 'utf8');
+const tb = fs.readFileSync(path.join(here, '..', 'out', 'pair_tb.v'), 'utf8');
 const ref = JSON.parse(
-  fs.readFileSync(path.join(here, 'out', 'block4_ref.json'), 'utf8'),
+  fs.readFileSync(path.join(here, '..', 'out', 'pair_ref.json'), 'utf8'),
 );
 
-const sim = simulate(elaborate(parse(design + '\n' + tb)), { cycles: 9000 });
+const sim = simulate(elaborate(parse(design + '\n' + tb)), { cycles: 2400 });
 if (sim.warnings.length) console.warn('Warnings:', sim.warnings);
 
 if (sim.output.length !== ref.refs.length) {
@@ -34,19 +34,19 @@ for (let i = 0; i < ref.refs.length; i++) {
   }
 }
 console.log(
-  `SUCCESS: ${ref.refs.length * 4} transformer-block outputs match bit-for-bit ` +
-    `(attention -> residual -> layernorm -> MLP -> residual -> readout) ` +
-    `between the integer reference and the simulated RTL.`,
+  `SUCCESS: ${ref.refs.length * 4} self-attention outputs match bit-for-bit ` +
+    `(runtime QK^T, shared exp LUT, time-multiplexed divider) between the ` +
+    `integer reference and the simulated RTL.`,
 );
 
 const require2 = createRequire(
-  path.join(here, '..', 'owaveform', 'packages', 'app', 'package.json'),
+  path.join(here, '..', '..', 'owaveform', 'packages', 'app', 'package.json'),
 );
 const { compressToEncodedURIComponent } = require2('lz-string');
 const base =
   process.env.OWAVEFORM_URL ??
-  'file://' + path.join(here, '..', 'owaveform', 'dist', 'waveform.html');
+  'file://' + path.join(here, '..', '..', 'owaveform', 'dist', 'waveform.html');
 console.log(
-  'Open the transformer block in owaveform:\n  ' +
+  'Open the self-attention head in owaveform:\n  ' +
     base + '#src=' + compressToEncodedURIComponent(design + '\n' + tb),
 );

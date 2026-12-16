@@ -6,13 +6,13 @@ import sys
 import numpy as np
 
 # Allow running with sel installed or from ../sel/src
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "sel" / "src"))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "sel" / "src"))
 import sel
 from sel2rtl import (extract_mlp_layers, quantize, q_ref_forward,
                      prove_no_overflow, emit_verilog, emit_verilog_seq)
 
 here = pathlib.Path(__file__).resolve().parent
-out_dir = here / "out"
+out_dir = here.parent / "out"
 out_dir.mkdir(exist_ok=True)
 
 # 1. Generate a clean 2D XOR-like dataset

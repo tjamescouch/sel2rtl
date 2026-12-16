@@ -1,14 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parse } from '../owaveform/packages/grammar/src/index.ts';
-import { elaborate, simulate } from '../owaveform/packages/kernel/src/index.ts';
+import { parse } from '../../owaveform/packages/grammar/src/index.ts';
+import { elaborate, simulate } from '../../owaveform/packages/kernel/src/index.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const ctrl = fs.readFileSync(path.join(here, 'out', 'pendulum_ctrl.v'), 'utf8');
-const tb = fs.readFileSync(path.join(here, 'out', 'pendulum_tb.v'), 'utf8');
+const ctrl = fs.readFileSync(path.join(here, '..', 'out', 'pendulum_ctrl.v'), 'utf8');
+const tb = fs.readFileSync(path.join(here, '..', 'out', 'pendulum_tb.v'), 'utf8');
 const ref = JSON.parse(
-  fs.readFileSync(path.join(here, 'out', 'pendulum_ref.json'), 'utf8'),
+  fs.readFileSync(path.join(here, '..', 'out', 'pendulum_ref.json'), 'utf8'),
 );
 
 const sim = simulate(elaborate(parse(ctrl + '\n' + tb)), {
@@ -39,7 +39,7 @@ console.log(
 // trace for render_pendulum.py
 const keep = ['theta', 'omega', 'u'];
 fs.writeFileSync(
-  path.join(here, 'out', 'pendulum_trace.json'),
+  path.join(here, '..', 'out', 'pendulum_trace.json'),
   JSON.stringify({
     endTime: sim.endTime,
     changes: Object.fromEntries(keep.map((k) => [k, sim.changes.get(k) ?? []])),
@@ -51,12 +51,12 @@ console.log('Wrote out/pendulum_trace.json');
 // instance for links that work anywhere).
 import { createRequire } from 'node:module';
 const require2 = createRequire(
-  path.join(here, '..', 'owaveform', 'packages', 'app', 'package.json'),
+  path.join(here, '..', '..', 'owaveform', 'packages', 'app', 'package.json'),
 );
 const { compressToEncodedURIComponent } = require2('lz-string');
 const base =
   process.env.OWAVEFORM_URL ??
-  'file://' + path.join(here, '..', 'owaveform', 'dist', 'waveform.html');
+  'file://' + path.join(here, '..', '..', 'owaveform', 'dist', 'waveform.html');
 console.log(
   'Watch the hardware balance the pendulum in owaveform:\n  ' +
     base + '#src=' + compressToEncodedURIComponent(ctrl + '\n' + tb),

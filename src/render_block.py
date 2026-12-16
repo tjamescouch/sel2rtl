@@ -15,7 +15,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 here = pathlib.Path(__file__).resolve().parent
-ref = json.loads((here / "out" / "block4_ref.json").read_text())
+ref = json.loads((here.parent / "out" / "block4_ref.json").read_text())
 SC = 1 << ref["frac"]
 
 BG = "#0b0e14"
@@ -108,7 +108,7 @@ fig.text(0.055, 0.895,
          "an emit-time interval proof; all claims asserted in example_block.py",
          fontsize=8.5, color=DIM)
 
-out = here / "docs" / "block.png"
+out = here.parent / "docs" / "block.png"
 out.parent.mkdir(exist_ok=True)
 fig.savefig(out, facecolor=BG)
 print(f"wrote {out}")

@@ -18,9 +18,9 @@ from matplotlib.patches import FancyArrowPatch
 from sel2rtl import Layer, q_ref_forward, quantize
 
 here = pathlib.Path(__file__).resolve().parent
-meta = json.loads((here / "out" / "layers.json").read_text())
-trace = json.loads((here / "out" / "trace.json").read_text())
-refs = json.loads((here / "out" / "ref.json").read_text())
+meta = json.loads((here.parent / "out" / "layers.json").read_text())
+trace = json.loads((here.parent / "out" / "trace.json").read_text())
+refs = json.loads((here.parent / "out" / "ref.json").read_text())
 
 FRAC = meta["frac"]
 layers = [Layer(name=l["name"], W=np.array(l["W"]), b=np.array(l["b"]),
@@ -174,7 +174,7 @@ fig.text(0.5, 0.022,
          f"·   float64 accuracy {meta['acc']:.4f}",
          ha="center", fontsize=8.5, color=DIM)
 
-docs = here / "docs"
+docs = here.parent / "docs"
 docs.mkdir(exist_ok=True)
 fig.savefig(docs / "hero.png", facecolor=BG)
 print(f"wrote {docs / 'hero.png'}")

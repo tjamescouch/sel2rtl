@@ -19,11 +19,11 @@ import numpy as np
 from scipy.integrate import solve_ivp
 from scipy.linalg import solve_continuous_are
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "sel" / "src"))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "sel" / "src"))
 import sel
 
 here = pathlib.Path(__file__).resolve().parent
-out_dir = here / "out"
+out_dir = here.parent / "out"
 out_dir.mkdir(exist_ok=True)
 
 # ---------------------------------------------------------------- the plant
