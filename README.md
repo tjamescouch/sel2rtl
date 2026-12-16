@@ -65,6 +65,15 @@ python3 sel2rtl/example_pairs.py
 owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/verify_pairs.mjs
 ```
 
+## Layernorm: the rsqrt primitive
+
+`primitives_layernorm.py` is the one file with no SEL training in it -- layernorm alone has nothing to learn; it is the last datapath primitive the coming transformer block needs, held to the trained examples' standard: exact integer mirror, bit-for-bit RTL verification (including the zero-spread epsilon path), and a *measured* accuracy envelope. The design earned its shape empirically: integer-mean centering biases near-constant vectors (fixed by exact `4x - sum` centering, no division), and Q22 variance truncates small spreads into garbage (fixed by exact Q26 variance), leaving max error 1.4e-3 over 2500 vectors spanning scales 0.005..0.8. The rsqrt is a base-4 range reduction (`var = m * 4^k`, m in [1,4)) feeding a 1024-entry LUT plus one fixed-point Newton step.
+
+```sh
+python3 sel2rtl/primitives_layernorm.py
+owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/verify_layernorm.mjs
+```
+
 ## Notes
 
 - **Overflow is proven away, not spot-checked**: `prove_no_overflow` runs interval arithmetic over the quantized weights and shows no input in the declared range can overflow the 32-bit datapath, for any ordering of the combinational sum (current net: 780x headroom). `q_ref_forward` additionally raises `OverflowError` at runtime rather than matching values the RTL would wrap — the belt under the proof's suspenders. Widen the datapath or shrink `frac` if either fires.
