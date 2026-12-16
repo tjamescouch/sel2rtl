@@ -1,0 +1,52 @@
+name: verify
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  bit-exact:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: sel2rtl
+
+      - uses: actions/checkout@v4
+        with:
+          repository: tjamescouch/sel
+          path: sel
+
+      - uses: actions/checkout@v4
+        with:
+          repository: tjamescouch/owaveform
+          path: owaveform
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install sel
+        run: pip install ./sel
+
+      - name: Install owaveform (generates the parser)
+        run: cd owaveform && pnpm install --frozen-lockfile
+
+      - name: MLP codec pipeline
+        run: |
+          python3 sel2rtl/example_xor.py
+          cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/verify.mjs
+
+      - name: Pendulum closed loop
+        run: |
+          python3 sel2rtl/example_pendulum.py
+          cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/verify_pendulum.mjs

@@ -23,6 +23,10 @@ python3 sel2rtl/render.py       # optional: regenerate docs/hero.png
 
 You can also paste `sel2rtl/out/mlp_infer.v` + `sel2rtl/out/mlp_tb.v` directly into the `owaveform` browser UI to inspect the waveforms.
 
+## CI
+
+`.github/workflows/verify.yml` checks out `sel`, `owaveform` and this repo side by side and runs both pipelines on every push — the bit-exact claims above are continuously true, not a snapshot. Both verify scripts also print a zero-install `#src=` link that opens the exact simulated design in owaveform (against the local single-file build by default; set `OWAVEFORM_URL` to a hosted instance for links that travel).
+
 ## Controller demo: the Riccati equation is a selection
 
 ![Phase portrait of the fixed-point closed loop beside the simulated RTL traces](docs/pendulum.png)

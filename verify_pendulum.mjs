@@ -46,3 +46,19 @@ fs.writeFileSync(
   }),
 );
 console.log('Wrote out/pendulum_trace.json');
+// Shareable zero-install link: the whole design compressed into a URL
+// fragment for owaveform's single-file build (set OWAVEFORM_URL to a hosted
+// instance for links that work anywhere).
+import { createRequire } from 'node:module';
+const require2 = createRequire(
+  path.join(here, '..', 'owaveform', 'packages', 'app', 'package.json'),
+);
+const { compressToEncodedURIComponent } = require2('lz-string');
+const base =
+  process.env.OWAVEFORM_URL ??
+  'file://' + path.join(here, '..', 'owaveform', 'dist', 'waveform.html');
+console.log(
+  'Watch the hardware balance the pendulum in owaveform:\n  ' +
+    base + '#src=' + compressToEncodedURIComponent(ctrl + '\n' + tb),
+);
+
