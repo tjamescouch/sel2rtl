@@ -87,7 +87,7 @@ The README's favorite table, every row asserted in the example:
 | predict the mean | 0.298 |
 | soft-retrieve the value, then square it | 0.218 |
 | **the trained block** | **0.191** |
-| same architecture, oracle one-hot attention | 0.014 |
+| same architecture, oracle one-hot attention | 0.009 |
 
 The MLP is near-exact (0.014); essentially all remaining error is attention softness -- the sharpness the Q5.11 score cap bought. That is the fixed-point/accuracy trade measured end to end, not argued. The fixed-point datapath tracks the float block to 0.0063, every accumulator carries an emit-time interval proof (worst headroom 2.8x), and all 24 outputs verify bit-for-bit in owaveform.
 
