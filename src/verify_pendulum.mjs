@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from '../../owaveform/packages/grammar/src/index.ts';
 import { elaborate, simulate } from '../../owaveform/packages/kernel/src/index.ts';
+import { crossCheckIcarus } from './icarus.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ctrl = fs.readFileSync(path.join(here, '..', 'out', 'pendulum_ctrl.v'), 'utf8');
@@ -35,6 +36,8 @@ console.log(
   `SUCCESS: ${ref.traj.length} closed-loop steps match bit-for-bit ` +
     `(theta, omega, u) between the integer reference and the simulated RTL.`,
 );
+
+crossCheckIcarus('pendulum closed loop', [ctrl, tb], sim.output);
 
 // trace for render_pendulum.py
 const keep = ['theta', 'omega', 'u'];

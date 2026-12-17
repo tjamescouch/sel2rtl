@@ -8,6 +8,10 @@ on:
 jobs:
   bit-exact:
     runs-on: ubuntu-latest
+    env:
+      # Every verify script cross-checks owaveform against Icarus Verilog;
+      # in CI a missing iverilog must fail, not silently skip.
+      SEL2RTL_REQUIRE_ICARUS: "1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,6 +38,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+
+      - name: Install Icarus Verilog (second simulator)
+        run: sudo apt-get update && sudo apt-get install -y iverilog
 
       - name: Install sel
         run: pip install ./sel

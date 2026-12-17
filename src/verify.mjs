@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from '../../owaveform/packages/grammar/src/index.ts';
 import { elaborate, simulate } from '../../owaveform/packages/kernel/src/index.ts';
+import { crossCheckIcarus } from './icarus.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const design = fs.readFileSync(path.join(here, '..', 'out', 'mlp_infer.v'), 'utf8');
@@ -46,6 +47,9 @@ function checkLine(line, ref, i, kind) {
   }
 }
 console.log(`SUCCESS: All ${refs.length} samples match bit-for-bit between SEL fixed-point ref and owaveform RTL -- combinational AND sequential engines!`);
+
+crossCheckIcarus('MLP combinational', [design, tb], sim.output);
+crossCheckIcarus('MLP sequential', [seq, seqTb], simSeq.output);
 
 // Dump the simulated waveforms for render.py (the hero image draws the
 // actual RTL traces, not an illustration).

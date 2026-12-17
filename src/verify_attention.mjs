@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { parse } from '../../owaveform/packages/grammar/src/index.ts';
 import { elaborate, simulate } from '../../owaveform/packages/kernel/src/index.ts';
+import { crossCheckIcarus } from './icarus.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const design = fs.readFileSync(path.join(here, '..', 'out', 'attn_head.v'), 'utf8');
@@ -32,6 +33,8 @@ console.log(
     `(exp-LUT softmax + restoring divider) between the integer reference ` +
     `and the simulated RTL.`,
 );
+
+crossCheckIcarus('attention head', [design, tb], sim.output);
 
 const require2 = createRequire(
   path.join(here, '..', '..', 'owaveform', 'packages', 'app', 'package.json'),
