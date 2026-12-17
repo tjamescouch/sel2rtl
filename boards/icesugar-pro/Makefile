@@ -1,4 +1,4 @@
-# The transformer on the board: block4 (sel2rtl Q8.8) behind a UART, for
+# The transformer on the board: block4 (sel2rtl Q5.11) behind a UART, for
 # the iCESugar-Pro (ECP5 LFE5U-25F, CABGA256).
 #
 #   make sim      -- verify the exact design in owaveform AND Icarus
