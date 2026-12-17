@@ -7,6 +7,7 @@ run that passed, so the card at the top of the README is evidence, not
 decoration. The footer records the commit and date of the run it shows.
 """
 import pathlib
+import os
 import subprocess
 import sys
 from datetime import date
@@ -20,17 +21,25 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 BENCH = ROOT.parent / "owaveform" / "tools" / "bench"
 
 
-def run(cmd, cwd):
-    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+def run(cmd, cwd, env=None):
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=env)
     if r.returncode != 0:
         sys.exit(f"refusing to render: {' '.join(map(str, cmd))} failed\n{r.stderr}")
     return r.stdout
 
 
-solve = run([sys.executable, str(ROOT / "src" / "example_block.py")], ROOT)
-verify = run(["node_modules/.bin/tsx", str(ROOT / "src" / "verify_block.mjs")], BENCH)
+# the card may not exist for a run whose Icarus leg was skipped: require
+# the cross-check, so a machine without iverilog refuses instead of
+# rendering a green "skipping" line (review F54)
+env = dict(os.environ, SEL2RTL_REQUIRE_ICARUS="1")
+solve = run([sys.executable, str(ROOT / "src" / "example_block.py")], ROOT, env)
+verify = run(["node_modules/.bin/tsx", str(ROOT / "src" / "verify_block.mjs")], BENCH, env)
 commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT,
                         capture_output=True, text=True).stdout.strip()
+dirty = subprocess.run(["git", "status", "--porcelain", "--", "src"], cwd=ROOT,
+                       capture_output=True, text=True).stdout.strip()
+if dirty:
+    commit += " (modified)"     # the card must not claim a clean commit (F54)
 
 # the lines a cautious reader needs: the training/overflow summary, the
 # bit-exact verdict, and the second simulator's agreement
@@ -39,7 +48,8 @@ keep_solve = [ln for ln in solve.splitlines()
 keep_verify = [ln for ln in verify.splitlines()
                if ln.startswith("SUCCESS") or ln.startswith("[icarus]")]
 assert any("SUCCESS" in ln for ln in keep_verify), "no bit-exact verdict in output"
-assert any("[icarus]" in ln for ln in keep_verify), "no Icarus cross-check in output"
+assert any("[icarus]" in ln and "skipping" not in ln for ln in keep_verify), \
+    "no Icarus cross-check in output"
 
 
 def wrap(line, width=86, indent="  "):
