@@ -2,9 +2,9 @@
 // UART out, one inference per packet.
 //
 // Protocol over the iCELink CDC serial port, 115200 8N1:
-//   host -> fpga: 64 bytes = 16 little-endian int32 Q8.8 words
+//   host -> fpga: 64 bytes = 16 little-endian int32 Q5.11 words
 //                 (x0_0 x0_1 x0_2 x0_3 x1_0 ... x3_3)
-//   fpga -> host: 16 bytes = 4 little-endian int32 Q8.8 words
+//   fpga -> host: 16 bytes = 4 little-endian int32 Q5.11 words
 //                 (pred0 pred1 pred2 pred3)
 //
 // LEDs (active low): blue = computing, green = answer sent, red = receiving.
@@ -100,7 +100,8 @@ module top(
         start <= 1;
         state <= 2;
       end else if (state == 2) begin
-        if (done) begin
+        start <= 0;  // one-cycle pulse; done clears when block4 sees it
+        if (done && !start) begin
           state <= 3;
           widx <= 0; olane <= 0;
           outw <= pred0;

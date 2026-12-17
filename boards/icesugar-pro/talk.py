@@ -3,23 +3,25 @@
 
     python3 talk.py [/dev/tty.usbmodem*]
 
-Sends the block4 reference sample 0 (16 Q8.8 words) over the iCELink CDC
-serial port and prints the four logits the FPGA answers. Expected:
-[-350, -7, -819, -22] -- the same integers Python, owaveform, Icarus and
-now the silicon agree on.
+Sends block4 reference sample 0 (16 Q5.11 words) over the iCELink CDC
+serial port and prints the four logits the FPGA answers. Inputs and
+expected logits are read from out/block4_ref.json -- the solve is
+re-run per machine and the quantized integers differ between hosts, so
+nothing is hardcoded here (review finding F32).
 """
 import glob
+import json
 import os
+import pathlib
 import struct
 import sys
 import termios
 import time
 
-XS = [2048, 2048, 2048, 1328,
-      -2048, 2048, 2048, -1172,
-      1658, 1342, 2048, 989,
-      -1658, 1342, 2048, 532]
-EXPECTED = [-350, -7, -819, -22]
+_ref = json.load((pathlib.Path(__file__).resolve().parents[2] / "out"
+                  / "block4_ref.json").open())
+XS = [round(v * 2048) for row in _ref["test_features"][0] for v in row]
+EXPECTED = _ref["refs"][0]["outs"]
 
 
 def open_port(path: str) -> int:
@@ -45,7 +47,7 @@ def main() -> None:
             sys.exit("no serial port found; pass it explicitly")
         path = ports[0]
     fd = open_port(path)
-    print(f"port {path}: sending sample 0 ({len(XS)} Q8.8 words)")
+    print(f"port {path}: sending sample 0 ({len(XS)} Q5.11 words)")
     os.write(fd, struct.pack("<16i", *XS))
     deadline = time.time() + 5.0
     buf = b""

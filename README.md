@@ -100,15 +100,17 @@ owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/src/verify_block.mjs
 
 [`boards/icesugar-pro/`](boards/icesugar-pro/) wraps the transformer
 block behind a UART on an iCESugar-Pro (Lattice ECP5, 25 MHz): 64 bytes
-in -- sixteen Q8.8 inputs, little-endian -- and 16 bytes of logits back,
+in -- sixteen Q5.11 inputs, little-endian -- and 16 bytes of logits back,
 with the RGB LED walking receive/compute/sent. The testbench is
 generated from the solve's own artifacts (stimulus from the emitted
 testbench, expected logits from the float reference), never hardcoded,
 because the trained weights are not bit-identical across platforms.
 `make sim` gates on Icarus and the owaveform kernel printing the same
 logits as the reference, and CI re-runs the whole chain -- solve,
-emit, both simulators -- on every push. `make bit` carries it to a
-bitstream through yosys, nextpnr-ecp5 and ecppack.
+emit, both simulators -- on every push. `make bit` runs yosys,
+nextpnr-ecp5 and ecppack, but does not yet complete: block4 synthesizes
+to 259 hardware multipliers and the LFE5U-25F has 28, so the datapath
+needs its multiplications time-shared before a bitstream exists.
 
 ## Notes
 
