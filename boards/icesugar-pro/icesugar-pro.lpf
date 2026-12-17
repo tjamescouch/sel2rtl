@@ -1,0 +1,26 @@
+# iCESugar-Pro (Muse Lab), ECP5 LFE5U-25F-6BG256C.
+# Pins cross-checked against the vendor blink.lpf (wuxx/icesugar-pro) and
+# the LiteX board file (litex-boards muselab_icesugar_pro.py):
+#   clk 25 MHz = P6; LEDs (active low) R=B11 G=A11 B=A12; reset button =
+#   L14 (active low, pull up); iCELink CDC serial: FPGA TX = B9, RX = A9.
+BLOCK RESETPATHS;
+BLOCK ASYNCPATHS;
+
+LOCATE COMP "clk25" SITE "P6";
+IOBUF PORT "clk25" IO_TYPE=LVCMOS33;
+FREQUENCY PORT "clk25" 25 MHZ;
+
+LOCATE COMP "btn_n" SITE "L14";
+IOBUF PORT "btn_n" IO_TYPE=LVCMOS33 PULLMODE=UP;
+
+LOCATE COMP "uart_tx_o" SITE "B9";
+IOBUF PORT "uart_tx_o" IO_TYPE=LVCMOS33;
+LOCATE COMP "uart_rx_i" SITE "A9";
+IOBUF PORT "uart_rx_i" IO_TYPE=LVCMOS33 PULLMODE=UP;
+
+LOCATE COMP "led_r_n" SITE "B11";
+IOBUF PORT "led_r_n" IO_TYPE=LVCMOS33;
+LOCATE COMP "led_g_n" SITE "A11";
+IOBUF PORT "led_g_n" IO_TYPE=LVCMOS33;
+LOCATE COMP "led_b_n" SITE "A12";
+IOBUF PORT "led_b_n" IO_TYPE=LVCMOS33;

@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Generate the straight-line board testbench (top_tb.v): feed sample 0 of
+the block4 reference set through the UART protocol bit by bit, and print
+every byte the design answers. Straight-line because the owaveform kernel's
+testbench subset is straight-line initial blocks; the expected bytes are the
+little-endian spelling of the reference logits, printed at the end so the
+verify step can diff simulator against simulator against reference.
+
+Sample-0 inputs and expected outputs are the ones block4_tb.v carries
+(outs [-350, -7, -819, -22] -- see out/block4_ref.json refs[0]).
+"""
+
+DIV = 8          # uart divider under test (217 on the real board)
+PERIOD = 2       # testbench clock period in time units
+BIT = DIV * PERIOD
+
+XS = [2048, 2048, 2048, 1328,
+      -2048, 2048, 2048, -1172,
+      1658, 1342, 2048, 989,
+      -1658, 1342, 2048, 532]
+OUTS = [-350, -7, -819, -22]
+
+
+def le_bytes(v: int) -> list[int]:
+    return [(v >> (8 * i)) & 0xFF for i in range(4)]
+
+
+def main() -> None:
+    lines = []
+    w = lines.append
+    w("module top_tb;")
+    w("  reg clk, btn_n, rx;")
+    w("  wire tx, lr, lg, lb;")
+    w(f"  top #(.DIV({DIV})) dut (.clk25(clk), .btn_n(btn_n), .uart_rx_i(rx),")
+    w("    .uart_tx_o(tx), .led_r_n(lr), .led_g_n(lg), .led_b_n(lb));")
+    w("  // monitor: decode the answer bytes with the same receiver")
+    w("  wire [7:0] md; wire mv; reg mrst;")
+    w(f"  uart_rx #(.DIV({DIV})) mon (.clk(clk), .rst(mrst), .rx(tx), .data(md), .valid(mv));")
+    w("  always @(posedge clk) if (mv) $display(\"BYTE %d\", md);")
+    w(f"  always #{PERIOD // 2} clk = ~clk;")
+    w("  initial begin")
+    w("    clk = 0; btn_n = 0; rx = 1; mrst = 1;")
+    w(f"    #{4 * PERIOD} btn_n = 1; mrst = 0;")
+    w(f"    #{4 * BIT};")
+    t = 0
+
+    def hold(level: int, dur: int) -> None:
+        nonlocal t
+        w(f"    rx = {level}; #{dur};")
+        t += dur
+
+    for word in XS:
+        for b in le_bytes(word):
+            hold(0, BIT)                      # start
+            for i in range(8):
+                hold((b >> i) & 1, BIT)       # data, LSB first
+            hold(1, 2 * BIT)                  # stop + a breath
+    # wait for compute (block4 finishes well under 2000 time units)
+    w("    #4000;")
+    w(f"    #{16 * 12 * BIT};")
+    exp = [b for v in OUTS for b in le_bytes(v)]
+    w(f"    $display(\"EXPECT {' '.join(str(b) for b in exp)}\");")
+    w("    $display(\"DONE\");")
+    w("    $finish;")
+    w("  end")
+    w("endmodule")
+    print("\n".join(lines))
+
+
+if __name__ == "__main__":
+    main()
