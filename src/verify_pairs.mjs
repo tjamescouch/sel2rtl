@@ -46,9 +46,11 @@ const require2 = createRequire(
   path.join(here, '..', '..', 'owaveform', 'packages', 'app', 'package.json'),
 );
 const { compressToEncodedURIComponent } = require2('lz-string');
+// Hosted instance (GitHub Pages deploy of owaveform's single-file build),
+// so printed #src= links work for anyone; OWAVEFORM_URL overrides.
 const base =
   process.env.OWAVEFORM_URL ??
-  'file://' + path.join(here, '..', '..', 'owaveform', 'dist', 'waveform.html');
+  'https://tjamescouch.github.io/owaveform/waveform.html';
 console.log(
   'Open the self-attention head in owaveform:\n  ' +
     base + '#src=' + compressToEncodedURIComponent(design + '\n' + tb),

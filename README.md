@@ -29,7 +29,7 @@ You can also paste `sel2rtl/out/mlp_infer.v` + `sel2rtl/out/mlp_tb.v` directly i
 
 ## CI
 
-`.github/workflows/verify.yml` checks out `sel`, `owaveform` and this repo side by side and runs every pipeline on every push — the bit-exact claims above are continuously true, not a snapshot. Each verify script also runs the identical sources through Icarus Verilog and requires the result lines to agree value-for-value, so every commit proves a three-way agreement: Python integer reference == owaveform == Icarus, two independent simulators among them. The verify scripts also print a zero-install `#src=` link that opens the exact simulated design in owaveform (against the local single-file build by default; set `OWAVEFORM_URL` to a hosted instance for links that travel).
+`.github/workflows/verify.yml` checks out `sel`, `owaveform` and this repo side by side and runs every pipeline on every push — the bit-exact claims above are continuously true, not a snapshot. Each verify script also runs the identical sources through Icarus Verilog and requires the result lines to agree value-for-value, so every commit proves a three-way agreement: Python integer reference == owaveform == Icarus, two independent simulators among them. The verify scripts also print a zero-install `#src=` link that opens the exact simulated design in the hosted owaveform instance (https://tjamescouch.github.io/owaveform/) — the whole design travels in the URL fragment, which never reaches the server; set `OWAVEFORM_URL` to point the links elsewhere.
 
 ## Controller demo: the Riccati equation is a selection
 
