@@ -6,19 +6,26 @@ testbench subset is straight-line initial blocks; the expected bytes are the
 little-endian spelling of the reference logits, printed at the end so the
 verify step can diff simulator against simulator against reference.
 
-Sample-0 inputs and expected outputs are the ones block4_tb.v carries
-(outs [-350, -7, -819, -22] -- see out/block4_ref.json refs[0]).
+Sample-0 inputs are parsed out of the generated out/block4_tb.v and the
+expected logits out of out/block4_ref.json, so the testbench always
+matches the block4.v actually in out/ -- the solve is re-run in CI and
+the quantized weights are not bit-identical across platforms.
 """
+import json
+import pathlib
+import re
 
 DIV = 8          # uart divider under test (217 on the real board)
 PERIOD = 2       # testbench clock period in time units
 BIT = DIV * PERIOD
 
-XS = [2048, 2048, 2048, 1328,
-      -2048, 2048, 2048, -1172,
-      1658, 1342, 2048, 989,
-      -1658, 1342, 2048, 532]
-OUTS = [-350, -7, -819, -22]
+OUT = pathlib.Path(__file__).resolve().parents[2] / "out"
+_tb = (OUT / "block4_tb.v").read_text()
+_stim = re.search(r"x0_0 = (.*?)start = 1;", _tb, re.S).group(1)
+_vals = re.findall(r"(-?)32'sd(\d+)", "x0_0 = " + _stim)
+XS = [int(d) * (-1 if s == "-" else 1) for s, d in _vals]
+assert len(XS) == 16, f"parsed {len(XS)} stimulus words from block4_tb.v"
+OUTS = json.load((OUT / "block4_ref.json").open())["refs"][0]["outs"]
 
 
 def le_bytes(v: int) -> list[int]:
