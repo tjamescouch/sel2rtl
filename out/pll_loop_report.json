@@ -1,0 +1,18 @@
+{
+ "name": "pll_loop",
+ "mode": "post-training",
+ "width": 24,
+ "fraction": 16,
+ "steps": 401,
+ "multipliers_or_tables": 4,
+ "solved_constants": {
+  "kp": 0.2471364999361094,
+  "ki": 0.02573962747698225
+ },
+ "max_error_vs_sel": 0.00589577115806994,
+ "error_bound": 0.01,
+ "registers": [
+  "ph",
+  "om"
+ ]
+}

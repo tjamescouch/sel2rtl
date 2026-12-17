@@ -33,6 +33,34 @@ You can also paste `sel2rtl/out/mlp_infer.v` + `sel2rtl/out/mlp_tb.v` directly i
 
 `emit_verilog` unrolls the net into combinational logic with the weights as literals: fastest to simulate, but the source grows with the parameter count. `emit_verilog_seq` puts the weights in memories and runs an FSM at one MAC per cycle: the source stays small as the net grows, which is the engine style that scales toward attention blocks (where runtime-by-runtime matrix products rule out weights-in-source entirely). Both perform the same operations in the same order with the same shifts, and `verify.mjs` holds **both** to the integer reference bit-for-bit.
 
+## Two modes: compile after training, or compile the training
+
+`src/slice.py` is the start of a compiler for SEL itself (stage 1 of
+the compiler note, 17 Dec 2026): it reads the `.sel` file's own syntax
+tree and lowers a named recurrence to fixed-point Verilog -- a SEL
+recurrence is already a register update, so `ph[t] = ph[t-1] + ...`
+becomes a register and the right-hand side becomes the logic between
+clock edges. No per-model code: examples are a `.sel` file, a sidecar
+config and test inputs. Two modes of compilation:
+
+- **post-training** (`examples_slice/pll.sel`): the sidecar names a
+  selection to solve -- SEL tunes the PLL's gains in software and the
+  witness's values are baked into the datapath as constants. 401 steps
+  bit-exact in Icarus, within 6e-3 of SEL's own float answer.
+- **pre-training** (`examples_slice/learn.sel`): no solve -- the
+  gradient-descent step is itself a recurrence in the program, so the
+  weights are registers and the chip keeps learning. When the target
+  flips at step 300, the hardware re-learns it by step 600. The 16-bit
+  build verifies three ways: integer reference, Icarus and owaveform.
+
+The integer reference and the RTL come from the same lowering, so
+bit-exactness alone cannot catch a lowering bug: every build is also
+checked against SEL's float answer, and a build that drifts past its
+sidecar bound is refused. Unsupported constructs (exp, division, lags
+beyond one, helpers SEL itself cannot evaluate) are refused by name,
+each with a test, and a planted wrong-shift in the RTL is caught at
+step 2. `python3 src/example_slice.py` runs both modes and every check.
+
 ## CI
 
 `.github/workflows/verify.yml` checks out `sel`, `owaveform` and this repo side by side and runs every pipeline on every push — the bit-exact claims above are continuously true, not a snapshot. Each verify script also runs the identical sources through Icarus Verilog and requires the result lines to agree value-for-value, so every commit proves a three-way agreement: Python integer reference == owaveform == Icarus, two independent simulators among them. The verify scripts also print a zero-install `#src=` link that opens the exact simulated design in the hosted owaveform instance (https://tjamescouch.github.io/owaveform/) — the whole design travels in the URL fragment, which never reaches the server; set `OWAVEFORM_URL` to point the links elsewhere.
@@ -53,7 +81,7 @@ The sine LUT exercises signed memories, which owaveform mis-handled until this b
 
 ## Attention head: softmax and division in the datapath
 
-`example_attention.py` trains a single-query attention head **in SEL** on a retrieval task (predict the value of the token with the largest key) and compiles it to Q5.11 Verilog with the two primitives a transformer datapath needs beyond MACs: an exp-LUT softmax (max-subtract, 1024-entry table over [-16, 0)) and a 32-cycle restoring divider (truncating, sign-split, mirrored exactly by the Python reference). Fixed point tracks float to 1.7e-3; 8 retrievals verify bit-for-bit in owaveform.
+`example_attention.py` trains a single-query attention head **in SEL** on a retrieval task (predict the value of the token with the largest key). SEL trains the weights; the datapath below is written by hand -- slice compiles only scalar recurrences so far, and the hand-written emitters retire when it reaches the transformer stage. It compiles to Q5.11 Verilog with the two primitives a transformer datapath needs beyond MACs: an exp-LUT softmax (max-subtract, 1024-entry table over [-16, 0)) and a 32-cycle restoring divider (truncating, sign-split, mirrored exactly by the Python reference). Fixed point tracks float to 1.7e-3; 8 retrievals verify bit-for-bit in owaveform.
 
 The deep bit is **hardware-aware training in one line**: the score hinge in the SEL objective *is* the fixed-point budget. Unconstrained, the head drifts to |score| ~ 9000, which no 32-bit Q-format carries; with `relu(score - cap)^2` at `cap = 12`, training lands at |score| <= 13.4 inside Q5.11's +/-16, and quantization costs almost nothing. Two training lessons are documented in the source: explicit selection unknowns start at zero, and `(q, Wk) = 0` pins a product saddle (supply random starts); and a plain quadratic score penalty finds the uniform-attention trap, while the hinge leaves useful scores free.
 

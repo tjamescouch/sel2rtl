@@ -1,0 +1,13 @@
+-- Pre-training mode: the learning step is itself a recurrence, so the
+-- weights w0, w1 are REGISTERS and the chip keeps updating them, one
+-- gradient-descent step per clock. No solve: the hardware is the
+-- optimizer. The error term is inlined into both updates: SEL has no
+-- same-step helpers, and slice compiles only what SEL can check.
+
+N = 600
+
+learn(x0, x1, yt, lr) = w0
+  where w0[t: 0..N] = w0[t-1] - lr * ((w0[t-1] * x0[t-1] + w1[t-1] * x1[t-1] - yt[t-1]) * x0[t-1])
+        w1[t: 0..N] = w1[t-1] - lr * ((w0[t-1] * x0[t-1] + w1[t-1] * x1[t-1] - yt[t-1]) * x1[t-1])
+        w0[0] = 0
+        w1[0] = 0

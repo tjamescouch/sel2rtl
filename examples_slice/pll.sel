@@ -1,0 +1,15 @@
+-- A phase-locked loop as a SEL recurrence: ph and om are registers,
+-- y is an input sampled on the clock edge, and the right-hand sides
+-- are the logic between them. `tune` finds the gains in software
+-- (post-training mode); slice bakes them into the hardware.
+
+T = 400
+
+loop(y, kp, ki) = ph
+  where ph[t: 0..T] = ph[t-1] + om[t-1] + kp * sin(y[t-1] - ph[t-1])
+        om[t: 0..T] = om[t-1] + ki * sin(y[t-1] - ph[t-1])
+        ph[0] = 0
+        om[0] = 0
+
+tune = @[k: [2] >= 0] (+[t] ((theta[t] - loop(y, k[0], k[1])[t])^2)) / T
+tune via lbfgs start k: [0.2, 0.01]

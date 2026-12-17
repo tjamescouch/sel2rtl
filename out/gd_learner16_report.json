@@ -1,0 +1,15 @@
+{
+ "name": "gd_learner16",
+ "mode": "pre-training",
+ "width": 16,
+ "fraction": 10,
+ "steps": 601,
+ "multipliers_or_tables": 8,
+ "solved_constants": {},
+ "max_error_vs_sel": 0.039804141329280174,
+ "error_bound": 0.05,
+ "registers": [
+  "w0",
+  "w1"
+ ]
+}

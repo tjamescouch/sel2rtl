@@ -80,3 +80,8 @@ jobs:
 
       - name: Transformer on the board (iCESugar-Pro top, both simulators)
         run: cd sel2rtl/boards/icesugar-pro && make sim
+
+      - name: slice, both modes (post-training PLL, pre-training learner)
+        run: |
+          python3 sel2rtl/src/example_slice.py
+          cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/src/verify_slice.mjs
