@@ -1,0 +1,6 @@
+top_tb.v
+top_tb.vvp
+icarus.out
+transformer.json
+transformer_out.config
+transformer.bit

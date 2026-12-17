@@ -19,8 +19,11 @@ sim: top_tb.v
 	@python3 check_icarus.py icarus.out
 	$(TSX) verify_board.mjs
 
-top_tb.v: gen_tb.py
+# always regenerate: the stimulus comes from out/, which CI re-makes
+top_tb.v: gen_tb.py FORCE
 	python3 gen_tb.py > $@
+
+FORCE:
 
 transformer.json: $(SRCS)
 	yosys -p "read_verilog $(SRCS); synth_ecp5 -top top -json $@"
@@ -41,4 +44,4 @@ clean:
 	rm -f top_tb.v top_tb.vvp icarus.out transformer.json \
 	  transformer_out.config transformer.bit
 
-.PHONY: sim bit prog clean
+.PHONY: sim bit prog clean FORCE
