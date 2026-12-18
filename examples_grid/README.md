@@ -1,0 +1,74 @@
+# The grid examples: locational prices, in hardware
+
+Electricity markets price every bus of the network separately: the
+locational marginal price is the cost of serving one more megawatt at
+that bus, and when a line congests, the prices split. This family
+builds that computation — DC power flow in shift-factor form, economic
+dispatch with quadratic costs, dual-ascent LMPs — down to fixed-point
+Verilog, held to the same bar as every other build in this repo: an
+independent reference, a bit-exact integer shadow, and named refusals
+where a proof cannot be had.
+
+## Milestone 0 — the trusted prices (done)
+
+Every later check compares against a reference, so the reference comes
+first and must earn trust on its own:
+
+- **`cases.py`** — the PJM 5-bus system (Li & Bo 2010, via MATPOWER's
+  `case5.m`, "distributed with permission") and the IEEE 14-bus test
+  case (1962, UW archive, via `case14.m`), entered from the published
+  tables in per-unit form, with PTDF (shift-factor) matrices computed
+  from the line reactances. The IEEE 14-bus source data carries **no
+  line limits** (the CDF file gives none), so its base case is
+  uncongested; any congested 14-bus variant in later milestones imposes
+  a limit and says so.
+- **`reference.py`** — an independent DC-OPF solver. Linear-cost cases
+  go through scipy's HiGHS LP and its exact duals; quadratic-cost cases
+  through an exact active-set KKT loop. Every answer must pass a
+  certificate before anything is written: energy balance, line limits,
+  generator bounds, stationarity (each interior generator's marginal
+  cost equals the LMP at its bus), complementary slackness, and 200
+  random feasible perturbations none of which lowers the cost.
+
+What is checked, beyond the certificate:
+
+- **pjm5 lands the published answer.** Dispatch comes out
+  40 / 170 / 323.49 / 0 / 466.51 MW — the Pg column MATPOWER stores in
+  `case5.m` — with line 4–5 binding at its famous 240 MW and LMPs
+  16.98 / 26.38 / 30.00 / 39.94 / 10.00 $/MWh. The assertion is in
+  `reference.py`, not just this caption.
+- **ieee14 is uncongested**: one price, 39.0162 $/MWh at all 14 buses.
+- **`--selftest` exercises the congested quadratic path** (no stock
+  case has both quadratic costs and a binding line): ieee14 with line
+  1–2 capped at 80 MW; the active-set answer matches an independent
+  SLSQP solve of the same QP to the stated tolerance, the cap binds,
+  and congestion separates the prices.
+
+```sh
+python3 sel2rtl/examples_grid/reference.py             # both cases + JSON
+python3 sel2rtl/examples_grid/reference.py --selftest  # congested QP path
+```
+
+The committed `pjm5_reference.json` / `ieee14_reference.json` are the
+reference prices later milestones compare against; CI re-runs the
+solver and fails if they drift.
+
+## The ladder ahead
+
+1. **SEL dual ascent** — the dispatch/LMP iteration written in SEL,
+   converging to the milestone-0 prices in float.
+2. **DC flow in RTL** — shift-factor matrix–vector products through
+   `slice`, bit-exact against the integer reference.
+3. **Uncongested dispatch in RTL** — prices as a register, one bus
+   price proved equal across buses.
+4. **Congested LMPs** — the 5-bus with its 240 MW limit priced in
+   hardware; the 14-bus with an imposed, documented limit.
+5. **Tracking dispatch** — load steps without reset, on the ECP5 board
+   path.
+6. **Release** — README hero, measured cost, the refused proofs named.
+7. *(stretch)* AC corrections.
+
+Expected refusals, stated up front: the dual integrators accumulate
+without a hard bound, so the no-overflow proof will likely refuse them
+— the float shadow is the guarantee there, and the report must name
+the register, as `example_formal.py` already does for its cases.

@@ -132,3 +132,12 @@ jobs:
         run: |
           python3 sel2rtl/src/survey.py
           ! grep -q "an internal error" sel2rtl/docs/slice_survey.md
+
+      # grid milestone 0: the reference prices are pinned -- pjm5 must
+      # land the published MATPOWER answer, the congested-QP path must
+      # match SLSQP, and the committed JSONs must not drift
+      - name: grid reference prices (pjm5 published answer + QP selftest)
+        run: |
+          python3 sel2rtl/examples_grid/reference.py
+          python3 sel2rtl/examples_grid/reference.py --selftest
+          git -C sel2rtl diff --exit-code examples_grid/
