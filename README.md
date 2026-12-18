@@ -155,6 +155,7 @@ decisions and training lessons live in [NOTES.md](NOTES.md):
 | [The board](NOTES.md#the-block-on-a-board) | the block behind a UART on an ECP5, both simulators agreeing before any bitstream exists |
 | [slice examples](examples_slice/README.md) | PLL, FIR, state-space plant, two learners -- compiled from `.sel` + sidecar alone, above |
 | [finance rungs](examples_slice/README.md#finance-the-arithmetic-of-a-trading-decision-at-one-tick-per-clock) | sel's stochastic-finance idiom at one tick per clock: a Kelly bet-sizer landing on Merton's closed form, a solved-gain EWMA filter sitting by the Kalman gain (no-overflow proved), an adaptive hedge ratio that re-tracks a correlation flip |
+| [grid examples](examples_grid/README.md) | an electricity market priced in hardware: DC flow, dispatch and congested locational prices as dual-ascent registers, held to a certified independent OPF reference (pjm5 lands the published answer by assertion); the binding line's 240 MW limit charged at 44.52 $/MWh in a waveform, and a +50 MW load step tracked with no reset to 1.1e-4 $/MWh |
 
 Overflow proofs, the owaveform signedness story and the logit penalty
 are in [NOTES.md](NOTES.md#notes) too.
