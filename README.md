@@ -2,6 +2,13 @@
 
 Compile solved [SEL](https://github.com/tjamescouch/sel) ReLU-MLP models to Q-format fixed-point Verilog and verify them bit-for-bit in [owaveform](https://github.com/tjamescouch/owaveform).
 
+**[Open the shipped XOR net in your browser](https://tjamescouch.github.io/owaveform/waveform.html#src=PTAEEEFcBcHsFoDmBTAdsgTgQ2sgJqAEYCeoAzsgDYBMG0loAFAGYCWAHvvAA6yurRQARXjNYGALY5QAJWQAZAKqgAsvIAKASgBQIUADEOXXv0HNsAY2itYqLA0KtoZAFygAHNomw8kSslAJSm4AfX5mTEZtUFB+bhhQC0oAawAaaNjUeMEMMmh0mLiEgDd7Vjww1ALM7PJWRHQCAG0AZgBGFwAGAF1Qdk7qosEyesbQVo6evrbq2BhajGREOob8cfau3uIBjLnoBaWVsYnN0GIZ3fmExeWTqe5FvFmrnMPSynKQve1NAG4Mm5HNZ3XoAL06IU6-xiAHdWIsgc0NlMABYQqEAw4jVZIyZgiFtaGgOEI7HHZG9NEhQmY5Zk4EU0DgkLUIkkgL03GnKms2mI9Z4pkQlps+Ec0YMwVUkV8zkC06gtqQ0WkiVc1FKjExQFykFMpU02Fi-l6lEGol6eRYYiYUCdJgfVCdTRuaigeAAPlAABZUqBFpRIABeAAqGEgyAy9hh1rIoAAAowAFSaIWQ0BBpiMeAtagAcjIeDa9oAPGWPKmANRMHP5wttACcDdASb6ztA1cYuYLeAArAB2Not6aaVMe8ceIlYMhk0BU+2ZxjM+1e7uF9sAfjT9rca7wWtA0djCeTqeZQ8XXbreHc3tAZZLFY7TD37gAbG7W-0qzW99RqP2w7sG0o6gOOXruFOM6jHOBIZkw55gaAe6bmmQ67teB5HsQcaJimaZupetY9sW97lu4P7Zn+nS9kB7adnuvYNvaX4gWOE6QVG0ENLBLLwUuEJuqumGpluzJuhhPZYZQMY4Se+HMi0-FUdeLRvmRj4Uc+V49r27ifm2lGMW+7hAWxYEcVBs7SvxilISholpkpknrhaYBWjaGCgEOjCOiBbh3p6oDUH6AbBvo9gUFGMnHnhZ6aspe5vg2gEPk+nbEYWDbuIBrbzpRmV4CZpl5QSBWMcOPJGde7gtLlvEtKB4GTlx1kJZmirKtFsm4ae+rUsphXJal5HVT2DbULRpWQmNhbFZVZXaUld7TdQ5U1S0JUNU1lmtTBZoDR15oZOysRkCEhDIHk6aLgdK5zgafwncarDnZd10XkwB1Dh6mZ3U9RoInq73QGEeDsPxr0XVdoNDlu3ZFqAkn7k93WxYwvAUHgKCJCkqaXYg-AZIUzBMLk0D40sRMxDTZylpmKFErT5z3gzmFMzTDxrCWbN5vuHMxO8nx7Kz3l5oQB4xGgBBUBQRBU6gxM00LFQizzoAq5UAuxKTjCa-wlOE4rtPM-TD1dSbNMs+r33azEXMEOrINg+w2vS0r7tS6geDaNL3i+P42heD4fgBNAhBEoCSRpP6eR+vrqCR1iarylM-RJ3SKd6sBKrijiqdbAep26oy5y5wXoAO+Xmt7P8GRBKE4S2r40BRLTAB00eMNHmh+u35OMOTvegO3Cd62UFQG9UMTt-0jDftPI-AfPIGL+32yMNsvdK+vbSb6vO8OxjjzD6PE9fDA48fKrMA6DEqMxNhcYAMRDtH8EAH7R3XhSoE4rD2HlkbJW79MxQljoITMhINbn34PBSWbZ4KMyVsBJB7MlbPzdOTeBvwYHX0qPBQ0NN+hoJIhNXBqDeb1nIRgt0AASPAr1uCUGtIwAARAAZXACodQ8gACido3AOyDAAUk6AQbYojxFnDaFIvAbC-QOz9NsZRIEOYkMzIVRsrJpjwS0TQ2mmDQAMKYSw4g7CuE8P4d5IRjw5F03secORCjK6PGUQMGRANiELmQtebRFDPr6N5IY+hjCyDMNYZw7hvCBHUFsfgRxnRHGyLEfIxRbi6aqK8TEDR7o9z+N0VQosBiaZGJMeEsxFjonWJaPEvAiTknOPSfgdxWT1E+PyZ0HRlDfEkV7N6DmZSwkRPMVEqxAjvR1IaakmRTTXEtMyZ49pej8nUEgoU3pWUEFDNMZEyxMTQC9imTMyRJyUniJcUoxZ5xsl4M+HAsBgz6FsD-mQFERJ3Z+xDoHIAA)** — the whole
+emitted design travels in that link's URL fragment (it never reaches a
+server): the [hosted owaveform](https://tjamescouch.github.io/owaveform/)
+opens with `mlp_infer` + its testbench loaded; press RUN and read the
+logits off the waveforms. Every verify script prints a link like this
+for the design it just proved.
+
 [![verify](https://github.com/tjamescouch/sel2rtl/actions/workflows/verify.yml/badge.svg)](https://github.com/tjamescouch/sel2rtl/actions/workflows/verify.yml)
 
 ![A real transformer-block check run: the emitter proves no accumulator can overflow, then 24 outputs match bit-for-bit between the Python integer reference and the simulated RTL, and Icarus Verilog independently agrees with owaveform on every result line](docs/proof.png)
@@ -27,7 +34,7 @@ owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/src/verify.mjs
 python3 sel2rtl/src/render.py       # optional: regenerate docs/hero.png
 ```
 
-You can also paste `sel2rtl/out/mlp_infer.v` + `sel2rtl/out/mlp_tb.v` directly into the `owaveform` browser UI to inspect the waveforms.
+You can also paste `sel2rtl/out/mlp_infer.v` + `sel2rtl/out/mlp_tb.v` directly into the [hosted owaveform UI](https://tjamescouch.github.io/owaveform/) to inspect the waveforms — or skip the paste with the pre-loaded link at the top of this page.
 
 ## Two engines, one arithmetic
 
