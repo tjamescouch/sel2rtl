@@ -268,7 +268,7 @@ def selftest():
     independent SLSQP solve of the same QP on the primal objective."""
     import dataclasses as dc
 
-    from scipy.optimize import NonlinearConstraint, minimize
+    from scipy.optimize import Bounds, LinearConstraint, minimize
 
     base = CASES["ieee14"]
     lim = base.line_limit.copy()
@@ -281,20 +281,23 @@ def selftest():
 
     ptdf, Cg, d = case.ptdf(), case.gen_map(), case.load
     fun = lambda x: float(case.gen_c2 @ x**2 + case.gen_c1 @ x)  # noqa: E731
+    jac = lambda x: 2.0 * case.gen_c2 * x + case.gen_c1  # noqa: E731
+    D = float(np.sum(d))
+    shift = float(ptdf[0] @ d)
     res = minimize(
-        fun, case.gen_pmax * (float(np.sum(d)) / float(np.sum(case.gen_pmax))),
-        method="SLSQP",
-        bounds=list(zip(np.zeros(case.n_gen), case.gen_pmax)),
+        fun, case.gen_pmax * (D / float(np.sum(case.gen_pmax))),
+        jac=jac, method="trust-constr",
+        bounds=Bounds(np.zeros(case.n_gen), case.gen_pmax),
         constraints=[
-            {"type": "eq", "fun": lambda x: float(np.sum(x) - np.sum(d))},
-            NonlinearConstraint(
-                lambda x: ptdf[0] @ (Cg @ x - d), -lim[0], lim[0]),
+            LinearConstraint(np.ones((1, case.n_gen)), D, D),
+            LinearConstraint((ptdf[0] @ Cg)[None, :],
+                             -lim[0] + shift, lim[0] + shift),
         ],
-        options={"ftol": 1e-12, "maxiter": 500},
+        options={"xtol": 1e-14, "gtol": 1e-12, "maxiter": 3000},
     )
     assert res.success, res.message
     assert abs(res.fun - obj) < 1e-4 * obj, (res.fun, obj)
-    print(f"selftest: active-set {obj:.4f} $/h == SLSQP {res.fun:.4f} $/h; "
+    print(f"selftest: active-set {obj:.4f} $/h == trust-constr {res.fun:.4f} $/h; "
           f"line 1-2 binds at 80 MW; LMP spread "
           f"{np.ptp(lmp) / case.base_mva:.4f} $/MWh; certificate passed")
 
