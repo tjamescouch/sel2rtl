@@ -13,20 +13,26 @@ module gd_learner16(
   wire signed [15:0] p_1s = p_1 >>> 10;
   wire signed [31:0] p_2 = r_w1 * in_x1;
   wire signed [15:0] p_2s = p_2 >>> 10;
-  wire signed [31:0] p_3 = ((p_1s + p_2s) - in_yt) * in_x0;
-  wire signed [15:0] p_3s = p_3 >>> 10;
-  wire signed [31:0] p_4 = 16'sd51 * p_3s;
-  wire signed [15:0] p_4s = p_4 >>> 10;
-  wire signed [15:0] n_w0 = (r_w0 - p_4s);
-  wire signed [31:0] p_5 = r_w0 * in_x0;
+  wire signed [15:0] q_3 = p_1s + p_2s;
+  wire signed [15:0] q_4 = q_3 - in_yt;
+  wire signed [31:0] p_5 = q_4 * in_x0;
   wire signed [15:0] p_5s = p_5 >>> 10;
-  wire signed [31:0] p_6 = r_w1 * in_x1;
+  wire signed [31:0] p_6 = 16'sd51 * p_5s;
   wire signed [15:0] p_6s = p_6 >>> 10;
-  wire signed [31:0] p_7 = ((p_5s + p_6s) - in_yt) * in_x1;
-  wire signed [15:0] p_7s = p_7 >>> 10;
-  wire signed [31:0] p_8 = 16'sd51 * p_7s;
+  wire signed [15:0] q_7 = r_w0 - p_6s;
+  wire signed [15:0] n_w0 = q_7;
+  wire signed [31:0] p_8 = r_w0 * in_x0;
   wire signed [15:0] p_8s = p_8 >>> 10;
-  wire signed [15:0] n_w1 = (r_w1 - p_8s);
+  wire signed [31:0] p_9 = r_w1 * in_x1;
+  wire signed [15:0] p_9s = p_9 >>> 10;
+  wire signed [15:0] q_10 = p_8s + p_9s;
+  wire signed [15:0] q_11 = q_10 - in_yt;
+  wire signed [31:0] p_12 = q_11 * in_x1;
+  wire signed [15:0] p_12s = p_12 >>> 10;
+  wire signed [31:0] p_13 = 16'sd51 * p_12s;
+  wire signed [15:0] p_13s = p_13 >>> 10;
+  wire signed [15:0] q_14 = r_w1 - p_13s;
+  wire signed [15:0] n_w1 = q_14;
   always @(posedge clk) begin
     if (rst) begin
       r_w0 <= 16'sd0;

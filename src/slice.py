@@ -24,6 +24,10 @@ Honesty rules (the compiler-for-SEL note, 17 Dec 2026):
     bit-exactness alone cannot catch a lowering bug -- every build is
     also checked against SEL's own float answer, and that check is the
     one that matters;
+  - EVERY register must track a float run of the same graph (F60): wrap
+    or blow-up in a register the sidecar never names is a refusal, a
+    non-finite error is a refusal, and a constant, base case or stream
+    sample that does not fit the word is refused before anything runs;
   - sin is a 1024-entry table indexed by (x * K) >> 2F mod 1024 with
     K = round(1024/(2*pi) * 2^F): bit-exact between reference and RTL
     by construction, and only approximately 2*pi-periodic for large
@@ -268,6 +272,48 @@ def reference_run(d: Design, stream_vals: dict) -> dict:
     return trace
 
 
+def float_run(d: Design, stream_vals: dict) -> dict:
+    """The same lowered graph in float64, nothing masked: what the fixed
+    datapath approximates. Comparing EVERY register's fixed trace with
+    this catches wrap or drift in registers that the sidecar's
+    float_check never names (F60)."""
+    steps = len(next(iter(stream_vals.values())))
+    state = {n: float(b) for n, _, b in d.regs}
+    trace = {n: [] for n, _, _ in d.regs}
+
+    def ev(op, ins, wv):
+        if op.kind == "const":
+            return float(op.a)
+        if op.kind == "in":
+            return ins[op.a]
+        if op.kind == "reg":
+            return state[op.a]
+        if op.kind == "wire":
+            return wv[op.a]
+        if op.kind == "add":
+            return ev(op.a, ins, wv) + ev(op.b, ins, wv)
+        if op.kind == "sub":
+            return ev(op.a, ins, wv) - ev(op.b, ins, wv)
+        if op.kind == "mul":
+            return ev(op.a, ins, wv) * ev(op.b, ins, wv)
+        if op.kind == "neg":
+            return -ev(op.a, ins, wv)
+        if op.kind == "sin":
+            return math.sin(ev(op.a, ins, wv))
+        raise AssertionError(op.kind)
+
+    for ti in range(steps):
+        ins = {s: float(stream_vals[s][ti]) for s in d.streams}
+        wv = {}
+        for n, op in d.wires:
+            wv[n] = ev(op, ins, wv)
+        nxt = {n: ev(op, ins, wv) for n, op, _ in d.regs}
+        state = nxt
+        for n in state:
+            trace[n].append(state[n])
+    return trace
+
+
 # ------------------------------------------------------------------ verilog
 def emit_verilog(d: Design) -> str:
     w, f = d.width, d.frac
@@ -286,10 +332,21 @@ def emit_verilog(d: Design) -> str:
         if op.kind == "wire":
             return f"w_{op.a}"
         if op.kind in ("add", "sub"):
+            # own wire of the word width: written inline inside a wider
+            # product or the sine index, the carry survives in Verilog
+            # where the reference has already masked it away (F61)
             sym = "+" if op.kind == "add" else "-"
-            return f"({ev(op.a)} {sym} {ev(op.b)})"
+            a, b = ev(op.a), ev(op.b)
+            tmp[0] += 1
+            n = f"q_{tmp[0]}"
+            lines.append(f"  wire signed [{w - 1}:0] {n} = {a} {sym} {b};")
+            return n
         if op.kind == "neg":
-            return f"(-{ev(op.a)})"
+            a = ev(op.a)
+            tmp[0] += 1
+            n = f"q_{tmp[0]}"
+            lines.append(f"  wire signed [{w - 1}:0] {n} = -{a};")
+            return n
         if op.kind == "mul":
             a, b = ev(op.a), ev(op.b)
             tmp[0] += 1
@@ -463,7 +520,39 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
                       consts, w, f, name)
     stream_vals = {s: data[s] for s in d.streams}
     steps = len(next(iter(stream_vals.values())))
+
+    # nothing baked in or fed in may overflow the word (F60)
+    lim = 1 << (w - 1)
+    for cname, cv in d.consts.items():
+        if not (abs(_q(cv, f)) < lim):
+            raise Refuse(f"constant '{cname}' = {cv} does not fit "
+                         f"Q{w - f}.{f}; refusing the build")
+    for rname, _, b in d.regs:
+        if not (abs(_q(b, f)) < lim):
+            raise Refuse(f"the base case of '{rname}' = {b} does not fit "
+                         f"Q{w - f}.{f}; refusing the build")
+    for sname, vals in stream_vals.items():
+        worst = max(abs(float(v)) for v in vals)
+        if not (abs(_q(worst, f)) < lim):
+            raise Refuse(f"stream '{sname}' reaches {worst}, which does "
+                         f"not fit Q{w - f}.{f}; refusing the build")
+
     trace = reference_run(d, stream_vals)
+
+    # every register must track the float run of the SAME graph: wrap or
+    # blow-up in a register the sidecar never names is still a refusal
+    bound = float(sidecar["float_check"]["max_error"])
+    fl = float_run(d, stream_vals)
+    reg_errs = {}
+    for rname in trace:
+        diffs = [abs(g / (1 << f) - fv)
+                 for g, fv in zip(trace[rname], fl[rname])]
+        e = max(diffs) if diffs else 0.0
+        reg_errs[rname] = e
+        if not (e <= bound):
+            raise Refuse(f"the fixed-point '{rname}' drifts {e:.3g} from "
+                         f"the float run of the same graph (bound {bound}); "
+                         "refusing the build")
 
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / f"{name}.v").write_text(emit_verilog(d))
@@ -480,14 +569,14 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
     got = np.array(trace[reg0], dtype=float) / (1 << f)
     m = min(len(fv) - 1, len(got))
     err = float(np.max(np.abs(got[:m] - fv[1:m + 1])))
-    bound = float(sidecar["float_check"]["max_error"])
     report = {"name": name, "mode": "post-training" if "solve" in sidecar
               else "pre-training", "width": w, "fraction": f,
               "steps": steps, "multipliers_or_tables": mul_count(d),
               "solved_constants": solved,
               "max_error_vs_sel": err, "error_bound": bound,
+              "max_error_vs_float": reg_errs,
               "registers": [n for n, _, _ in d.regs]}
-    if err > bound:
+    if not (err <= bound):          # NaN is a refusal, not a pass (F60)
         raise Refuse(f"the RTL's '{reg0}' drifts {err:.3g} from SEL's own "
                      f"answer (bound {bound}); refusing the build")
     (out_dir / f"{name}_report.json").write_text(json.dumps(report, indent=1))

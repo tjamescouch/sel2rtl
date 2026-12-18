@@ -145,6 +145,85 @@ def main():
             assert want in str(e), (label, str(e))
             print(f"refused {label}: {str(e)[:84]}")
 
+    # --------------------------------------- refusals found by review (F60)
+    # a recurrence whose SEL answer blows up: the error is NaN, and NaN
+    # must refuse, not pass a float bound by vacuous comparison
+    nan_sidecar = {"name": "nan_cube", "function": "f", "streams": ["y"],
+                   "constants": {}, "format": {"width": 16, "fraction": 8},
+                   "float_check": {"call": "f(y)", "register": "a",
+                                   "max_error": 0.01}}
+    nan_src = ("f(y) = a\n"
+               "  where a[t: 0..600] = a[t-1]*a[t-1] - a[t-1]*a[t-1]*a[t-1]"
+               " + y[t-1]\n"
+               "        a[0] = 3")
+    (EX / "_nan.sel").write_text(nan_src)
+    try:
+        sl.build(EX / "_nan.sel", nan_sidecar, OUT,
+                 {"y": [1.0] * 601})
+        raise AssertionError("the NaN build was not refused")
+    except sl.Refuse as e:
+        print(f"refused NaN build: {str(e)[:84]}")
+    finally:
+        (EX / "_nan.sel").unlink()
+
+    # a register the sidecar never names wraps: the float run of the
+    # same graph catches it even though the checked register is fine
+    wrap_sidecar = {"name": "wrap_b", "function": "f", "streams": ["y"],
+                    "constants": {}, "format": {"width": 16, "fraction": 8},
+                    "float_check": {"call": "f(y)", "register": "a",
+                                    "max_error": 0.01}}
+    wrap_src = ("f(y) = a\n"
+                "  where a[t: 0..3] = a[t-1] + y[t-1]\n"
+                "        b[t: 0..3] = b[t-1] + 300*y[t-1]\n"
+                "        a[0] = 0\n"
+                "        b[0] = 0")
+    (EX / "_wrap.sel").write_text(wrap_src)
+    try:
+        sl.build(EX / "_wrap.sel", wrap_sidecar, OUT, {"y": [1.0] * 4})
+        raise AssertionError("the wrapped register was not refused")
+    except sl.Refuse as e:
+        assert "'b'" in str(e) or '"b"' in str(e), str(e)
+        print(f"refused unchecked wrap: {str(e)[:84]}")
+    finally:
+        (EX / "_wrap.sel").unlink()
+
+    # a constant that does not fit the word is refused before anything runs
+    big_sidecar = {"name": "big_c", "function": "f", "streams": ["y"],
+                   "constants": {"k": 300.0},
+                   "format": {"width": 16, "fraction": 8},
+                   "float_check": {"call": "f(y, 300.0)", "register": "a",
+                                   "max_error": 0.01}}
+    big_src = ("f(y, k) = a\n"
+               "  where a[t: 0..3] = a[t-1] + k*y[t-1]\n"
+               "        a[0] = 0")
+    (EX / "_big.sel").write_text(big_src)
+    try:
+        sl.build(EX / "_big.sel", big_sidecar, OUT, {"y": [0.0] * 4})
+        raise AssertionError("the oversize constant was not refused")
+    except sl.Refuse as e:
+        assert "'k'" in str(e), str(e)
+        print(f"refused oversize constant: {str(e)[:84]}")
+    finally:
+        (EX / "_big.sel").unlink()
+
+    # ------------------------------------------- overflow agreement (F61)
+    # when values DO wrap, the reference and the RTL must wrap together:
+    # adds used to ride inline inside the wider product, keeping a carry
+    # the reference had masked. Built directly, past the float gate,
+    # because disagreement between the two is the bug being pinned.
+    ov_src = ("f(a, b) = r\n"
+              "  where r[t: 0..3] = 0*r[t-1] + 0.25*(a[t-1] + b[t-1])\n"
+              "        r[0] = 0")
+    dov = sl.read_function(ov_src, "f", ["a", "b"], {}, 16, 8, "ov_wrap")
+    ov_streams = {"a": [100.0] * 4, "b": [100.0] * 4}
+    ov_trace = sl.reference_run(dov, ov_streams)
+    assert ov_trace["r"][0] == -3584, ov_trace["r"][0]   # wrapped, on purpose
+    (OUT / "ov_wrap.v").write_text(sl.emit_verilog(dov))
+    (OUT / "ov_wrap_tb.v").write_text(
+        sl.emit_tb(dov, ov_trace, ov_streams, 4))
+    icarus("ov_wrap", "RTL OK")
+    print("overflow agreement: reference and RTL wrap together (F61)")
+
     print("\nboth modes build from .sel + sidecar only; all checks pass")
 
 

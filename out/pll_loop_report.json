@@ -11,6 +11,10 @@
  },
  "max_error_vs_sel": 0.00589577115806994,
  "error_bound": 0.01,
+ "max_error_vs_float": {
+  "ph": 0.00589577115806994,
+  "om": 0.00037187334065579697
+ },
  "registers": [
   "ph",
   "om"

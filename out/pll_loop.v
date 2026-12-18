@@ -140,18 +140,23 @@ module pll_loop(
     slut[1008]=-6424; slut[1009]=-6023; slut[1010]=-5623; slut[1011]=-5222; slut[1012]=-4821; slut[1013]=-4420; slut[1014]=-4019; slut[1015]=-3617;
     slut[1016]=-3216; slut[1017]=-2814; slut[1018]=-2412; slut[1019]=-2010; slut[1020]=-1608; slut[1021]=-1206; slut[1022]=-804; slut[1023]=-402;
   end
-  wire signed [79:0] s_1a = (in_y - r_ph) * SINK;
-  wire [9:0] s_1i = s_1a >>> 32;
-  wire signed [23:0] s_1 = slut[s_1i];
-  wire signed [47:0] p_2 = 24'sd16196 * s_1;
-  wire signed [23:0] p_2s = p_2 >>> 16;
-  wire signed [23:0] n_ph = ((r_ph + r_om) + p_2s);
-  wire signed [79:0] s_3a = (in_y - r_ph) * SINK;
+  wire signed [23:0] q_1 = r_ph + r_om;
+  wire signed [23:0] q_2 = in_y - r_ph;
+  wire signed [79:0] s_3a = q_2 * SINK;
   wire [9:0] s_3i = s_3a >>> 32;
   wire signed [23:0] s_3 = slut[s_3i];
-  wire signed [47:0] p_4 = 24'sd1687 * s_3;
+  wire signed [47:0] p_4 = 24'sd16196 * s_3;
   wire signed [23:0] p_4s = p_4 >>> 16;
-  wire signed [23:0] n_om = (r_om + p_4s);
+  wire signed [23:0] q_5 = q_1 + p_4s;
+  wire signed [23:0] n_ph = q_5;
+  wire signed [23:0] q_6 = in_y - r_ph;
+  wire signed [79:0] s_7a = q_6 * SINK;
+  wire [9:0] s_7i = s_7a >>> 32;
+  wire signed [23:0] s_7 = slut[s_7i];
+  wire signed [47:0] p_8 = 24'sd1687 * s_7;
+  wire signed [23:0] p_8s = p_8 >>> 16;
+  wire signed [23:0] q_9 = r_om + p_8s;
+  wire signed [23:0] n_om = q_9;
   always @(posedge clk) begin
     if (rst) begin
       r_ph <= 24'sd0;

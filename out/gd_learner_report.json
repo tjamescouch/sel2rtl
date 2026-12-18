@@ -8,6 +8,10 @@
  "solved_constants": {},
  "max_error_vs_sel": 0.0006348298058426738,
  "error_bound": 0.005,
+ "max_error_vs_float": {
+  "w0": 0.0006348298058426738,
+  "w1": 0.0006040300885769012
+ },
  "registers": [
   "w0",
   "w1"
