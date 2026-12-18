@@ -1,0 +1,175 @@
+"""equiv: the emitted Verilog equals the op graph, for ALL values.
+
+The float-shadow and bit-exact checks hold the emitter on test streams;
+this pass closes the remaining gap with a one-step equivalence proof.
+Each slice build is one combinational step between registers, so a
+single-step check is a COMPLETE proof of the machine:
+
+    yosys reads the emitted Verilog -- its own, independent
+    interpretation of the text's semantics -- and exports the
+    transition relation to SMT2; this module renders the lowered op
+    graph to SMT2 in canonical full-width form; z3 then shows that for
+    EVERY register state and EVERY input value (all 2^n of them, no
+    declared bounds needed: both sides wrap identically), every
+    register's next state agrees.
+
+A planted bug must be caught for the proof to count: the driver flips
+one constant in the Verilog text and requires the check to turn sat.
+
+Scope, honestly: builds whose graphs use the sine LUT are not yet
+proved here (the table would need an exact Array encoding); they are
+reported as a named gap, and keep the empirical referees.
+"""
+from __future__ import annotations
+
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import slice as sl  # noqa: E402
+
+
+def _bv(v: int, w: int) -> str:
+    return "#b" + format(v & ((1 << w) - 1), f"0{w}b")
+
+
+def _eqs(d, top, rend):
+    eqs = []
+    for n, op, _ in d.regs:
+        eqs.append(f"(= (|{top}_n r_{n}| sp) {rend.ev(op)})")
+    for p, dd in d.sdelay.items():
+        eqs.append(f"(= (|{top}_n d_{p}_1| sp) (|{top}_n in_{p}| s))")
+        for j in range(2, dd + 1):
+            eqs.append(f"(= (|{top}_n d_{p}_{j}| sp) "
+                       f"(|{top}_n d_{p}_{j - 1}| s))")
+    for n, dd in d.rdelay.items():
+        eqs.append(f"(= (|{top}_n dr_{n}_1| sp) (|{top}_n r_{n}| s))")
+        for j in range(2, dd + 1):
+            eqs.append(f"(= (|{top}_n dr_{n}_{j}| sp) "
+                       f"(|{top}_n dr_{n}_{j - 1}| s))")
+    return eqs
+
+
+class _Render:
+    """Render Ops to SMT2 define-funs over the yosys state datatype.
+    Shared subgraphs (the lowering reuses Op objects) become one
+    definition each, so the text stays linear in the graph size."""
+
+    def __init__(self, d, top):
+        self.d, self.top, self.w, self.f = d, top, d.width, d.frac
+        self.defs: list[str] = []
+        self.memo: dict[int, str] = {}
+        self.n = 0
+
+    def acc(self, name: str) -> str:
+        return f"(|{self.top}_n {name}| s)"
+
+    def ev(self, op) -> str:
+        if id(op) in self.memo:
+            return self.memo[id(op)]
+        w, f = self.w, self.f
+        k = op.kind
+        if k == "const":
+            e = _bv(sl._mask(sl._q(op.a, f), w), w)
+        elif k == "in":
+            e = self.acc(f"in_{op.a}") if not op.b else self.acc(f"d_{op.a}_{op.b}")
+        elif k == "reg":
+            e = self.acc(f"r_{op.a}") if not op.b else self.acc(f"dr_{op.a}_{op.b}")
+        elif k == "add":
+            e = f"(bvadd {self.ev(op.a)} {self.ev(op.b)})"
+        elif k == "sub":
+            e = f"(bvsub {self.ev(op.a)} {self.ev(op.b)})"
+        elif k == "neg":
+            e = f"(bvneg {self.ev(op.a)})"
+        elif k == "relu":
+            a = self.ev(op.a)
+            e = f"(ite (bvslt {a} {_bv(0, w)}) {_bv(0, w)} {a})"
+        elif k == "mul":
+            # canonical full width: exact 2w-bit product, round to
+            # nearest, arithmetic shift, take the low word -- precisely
+            # the reference's _mask((a*b + half) >> f, w)
+            a = f"((_ sign_extend {w}) {self.ev(op.a)})"
+            b = f"((_ sign_extend {w}) {self.ev(op.b)})"
+            e = (f"((_ extract {w - 1} 0) (bvashr (bvadd (bvmul {a} {b}) "
+                 f"{_bv(1 << (f - 1), 2 * w)}) {_bv(f, 2 * w)}))")
+        else:
+            raise sl.Refuse(f"equiv cannot yet render '{k}' (the sine "
+                            "LUT needs an exact Array encoding)")
+        self.n += 1
+        name = f"|g_{self.n}|"
+        self.defs.append(f"(define-fun {name} ((s |{self.top}_s|)) "
+                         f"(_ BitVec {w}) {e})")
+        self.memo[id(op)] = f"({name} s)"
+        return self.memo[id(op)]
+
+
+def _z3_bin() -> str:
+    # pip's z3-solver ships a z3 CLI next to the running interpreter
+    cand = pathlib.Path(sys.executable).parent / "z3"
+    if cand.exists():
+        return str(cand)
+    found = shutil.which("z3")
+    if found:
+        return found
+    raise RuntimeError("no z3 binary (pip install z3-solver provides one)")
+
+
+def prove_emitter(name: str, verilog: str, d) -> dict:
+    """Prove next-state equality between the emitted Verilog (as yosys
+    reads it) and the lowered op graph, for all register states and all
+    input values. Returns a report dict with status
+    'proved' | 'FAILED' | 'skipped' | 'gap'."""
+    top = name
+    if shutil.which("yosys") is None:
+        return {"name": name, "status": "skipped", "why": "yosys not installed"}
+    with tempfile.TemporaryDirectory() as td:
+        tdp = pathlib.Path(td)
+        (tdp / "m.v").write_text(verilog)
+        smt2 = tdp / "m.smt2"
+        r = subprocess.run(
+            ["yosys", "-q", "-p",
+             # proc only, no optimizer: width-narrowing (wreduce)
+             # reshapes multipliers, and proving two differently-shaped
+             # multipliers equal is the classic bit-blast cliff. The
+             # claim checked is yosys's INTERPRETATION of the text
+             # (frontend + process semantics), not its optimizer.
+             f"read_verilog m.v; hierarchy -top {top}; proc; "
+             f"write_smt2 -wires {smt2.name}"],
+            cwd=td, capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(f"yosys failed on {name}:\n{r.stderr[-2000:]}")
+
+        try:
+            rend = _Render(d, top)
+            eqs = _eqs(d, top, rend)
+        except sl.Refuse as e:
+            return {"name": name, "status": "gap", "why": str(e)}
+
+        harness = "\n".join([
+            smt2.read_text(),
+            *rend.defs,
+            f"(declare-const s |{top}_s|)",
+            f"(declare-const sp |{top}_s|)",
+            f"(assert (|{top}_t| s sp))",
+            f"(assert (not (|{top}_n rst| s)))",
+            "(assert (not (and " + " ".join(eqs) + ")))",
+            "(check-sat)",
+        ])
+        hpath = tdp / "h.smt2"
+        hpath.write_text(harness)
+        z = subprocess.run([_z3_bin(), "-smt2", hpath.name], cwd=td,
+                           capture_output=True, text=True)
+        verdict = z.stdout.strip().splitlines()[-1] if z.stdout.strip() else z.stderr[:200]
+    n_regs = len(d.regs) + sum(d.sdelay.values()) + sum(d.rdelay.values())
+    if verdict == "unsat":
+        return {"name": name, "status": "proved", "registers": n_regs,
+                "claim": "for every register state and every input "
+                         "value, the emitted Verilog (as yosys reads "
+                         "it) and the op graph compute the same next "
+                         "state"}
+    return {"name": name, "status": "FAILED", "verdict": verdict}

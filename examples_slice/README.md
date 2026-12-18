@@ -52,4 +52,8 @@ integrator and the kelly wealth product can truly drift under an
 adversarial in-range stream, and the state-space plant is stable only
 through correlations a box cannot carry -- those builds refuse by
 named register and keep the per-build float-shadow check as their
-guarantee. Both sides of the boundary are asserted in CI.
+guarantee. Separately, the emitter itself is proved on every sin-free
+build: yosys reads the emitted Verilog and z3 shows next-state
+equality with the op graph for ALL register states and input values
+(`src/example_equiv.py`). Both sides of every boundary are asserted
+in CI.

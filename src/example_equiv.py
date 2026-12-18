@@ -1,0 +1,94 @@
+"""The emitter, proved: emitted Verilog == op graph, for all values.
+
+    python3 sel2rtl/src/example_equiv.py    # after the build drivers
+
+For every sin-free slice build: yosys reads out/<name>.v (its own,
+independent interpretation of the Verilog text) and exports the
+transition relation to SMT2; equiv.py renders the lowered op graph in
+canonical full-width form; z3 proves every register's next state equal
+for ALL register states and ALL input values -- no declared bounds,
+both sides wrap identically. One step is the whole machine, so the
+single-step proof is complete.
+
+The proof must be falsifiable to count: a planted bug (one constant
+nudged by one LSB in the Verilog text) must turn the check sat.
+
+pll_loop is the named gap: its sine LUT needs an exact Array encoding
+before this proof covers it; it keeps the empirical referees.
+"""
+import json
+import pathlib
+import re
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+ROOT = HERE.parent
+EX = ROOT / "examples_slice"
+OUT = ROOT / "out"
+
+sys.path.insert(0, str(HERE))
+import equiv  # noqa: E402
+import slice as sl  # noqa: E402
+
+# (sidecar, sel, build, format override or None)
+BUILDS = [
+    ("fir.json", "fir.sel", "fir8", None),
+    ("ss.json", "ss.sel", "ss2", None),
+    ("learnvec.json", "learnvec.sel", "lms4", None),
+    ("learnvec.json", "learnvec.sel", "lms416", (16, 10)),
+    ("learn.json", "learn.sel", "gd_learner", None),
+    ("learn.json", "learn.sel", "gd_learner16", (16, 10)),
+    ("kelly.json", "kelly.sel", "kelly", None),
+    ("ewma.json", "ewma.sel", "ewma", None),
+    ("ewma.json", "ewma.sel", "ewma16", (16, 10)),
+    ("bhedge.json", "bhedge.sel", "bhedge", None),
+    ("pll.json", "pll.sel", "pll_loop", None),   # expected gap: sin LUT
+]
+
+
+def design_for(sc_name, sel_name, build, fmt):
+    sidecar = json.loads((EX / sc_name).read_text())
+    consts = dict(sidecar.get("constants", {}))
+    rep = OUT / f"{build}_report.json"
+    if rep.exists():
+        consts.update(json.loads(rep.read_text())["solved_constants"])
+    elif "solve" in sidecar:
+        raise SystemExit(f"{build}: run the build drivers first")
+    w, f = fmt or (int(sidecar["format"]["width"]),
+                   int(sidecar["format"]["fraction"]))
+    return sl.read_function((EX / sel_name).read_text(), sidecar["function"],
+                            sidecar["streams"], consts, w, f, build)
+
+
+def main():
+    proved = []
+    for sc_name, sel_name, build, fmt in BUILDS:
+        d = design_for(sc_name, sel_name, build, fmt)
+        verilog = (OUT / f"{build}.v").read_text()
+        r = equiv.prove_emitter(build, verilog, d)
+        if r["status"] == "proved":
+            proved.append(build)
+            print(f"PROVED  {build}: {r['registers']} registers, {r['claim']}")
+        elif r["status"] == "gap":
+            assert build == "pll_loop", r
+            print(f"gap     {build}: {r['why'][:100]}")
+        else:
+            raise SystemExit(f"{build}: {r}")
+
+    # the proof is only as good as its ability to fail: plant a bug
+    sc_name, sel_name, build, fmt = BUILDS[0]
+    d = design_for(sc_name, sel_name, build, fmt)
+    verilog = (OUT / f"{build}.v").read_text()
+    m = re.search(r"16'sd(\d+)", verilog)
+    bugged = verilog[:m.start()] + f"16'sd{int(m.group(1)) + 1}" + verilog[m.end():]
+    r = equiv.prove_emitter(build, bugged, d)
+    assert r["status"] == "FAILED" and r["verdict"] == "sat", r
+    print(f"planted bug (one LSB in one constant of {build}): caught, as it must be")
+
+    assert len(proved) == len(BUILDS) - 1, proved
+    print(f"\nthe emitter is proved on {len(proved)} builds, "
+          "for all register states and inputs; pll_loop is the named gap")
+
+
+if __name__ == "__main__":
+    main()

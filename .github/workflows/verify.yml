@@ -4,6 +4,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  schedule:
+    # the drift alarm: re-run everything against upstream HEAD nightly.
+    # A red nightly means sel or owaveform moved under us; a red push
+    # means this repo broke -- the two can now be told apart.
+    - cron: "17 6 * * *"
 
 jobs:
   bit-exact:
@@ -27,6 +32,20 @@ jobs:
           repository: tjamescouch/owaveform
           path: owaveform
 
+      # push/PR runs are reproducible: pin upstream to the recorded
+      # SHAs. The scheduled run skips this and stays at HEAD.
+      - name: Pin upstream (push/PR only)
+        if: github.event_name != 'schedule'
+        run: |
+          source sel2rtl/.github/upstream.lock
+          git -C sel checkout --quiet "$SEL_SHA"
+          git -C owaveform checkout --quiet "$OWAVEFORM_SHA"
+
+      - name: Record the upstream SHAs this run proves against
+        run: |
+          echo "sel       $(git -C sel rev-parse HEAD) ($(git -C sel log -1 --format=%cs))"
+          echo "owaveform $(git -C owaveform rev-parse HEAD) ($(git -C owaveform log -1 --format=%cs))"
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -39,8 +58,8 @@ jobs:
         with:
           node-version: 20
 
-      - name: Install Icarus Verilog (second simulator)
-        run: sudo apt-get update && sudo apt-get install -y iverilog
+      - name: Install Icarus Verilog (second simulator) and yosys (equivalence)
+        run: sudo apt-get update && sudo apt-get install -y iverilog yosys
 
       - name: Install sel
         run: pip install ./sel z3-solver
@@ -99,6 +118,9 @@ jobs:
 
       - name: formal no-overflow contracts (z3 induction, per build)
         run: python3 sel2rtl/src/example_formal.py
+
+      - name: emitter equivalence (yosys + z3, all values, per build)
+        run: python3 sel2rtl/src/example_equiv.py
 
       # the survey tracks sel's corpus, which moves on its own: CI runs
       # it (a crash or an internal error is a failure) but does not pin
