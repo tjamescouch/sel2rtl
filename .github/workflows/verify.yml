@@ -38,8 +38,11 @@ jobs:
         if: github.event_name != 'schedule'
         run: |
           source sel2rtl/.github/upstream.lock
-          git -C sel checkout --quiet "$SEL_SHA"
-          git -C owaveform checkout --quiet "$OWAVEFORM_SHA"
+          # the checkouts are shallow: fetch each pinned SHA explicitly
+          git -C sel fetch --quiet --depth 1 origin "$SEL_SHA"
+          git -C sel checkout --quiet FETCH_HEAD
+          git -C owaveform fetch --quiet --depth 1 origin "$OWAVEFORM_SHA"
+          git -C owaveform checkout --quiet FETCH_HEAD
 
       - name: Record the upstream SHAs this run proves against
         run: |
