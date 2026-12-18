@@ -82,6 +82,14 @@ def main():
          "f(x) = y\n  where y[t: 0..9] = 0.5*y[t-1] + x[t-1]\n"
          "        y[0] = 40",
          "base case"),
+        # F116: a reversed bound is an empty input range, and every
+        # obligation over an empty range is vacuously true -- the old
+        # check proved ANY program with it
+        ("a reversed bound (empty input range)",
+         {"x": [1.0, -1.0]},
+         "f(x) = y\n  where y[t: 0..9] = 0.5*y[t-1] + 0.1*x[t-1]\n"
+         "        y[0] = 0",
+         "empty"),
     ]
     for label, bounds, src, needle in probes:
         path = EX / "_illposed.sel"

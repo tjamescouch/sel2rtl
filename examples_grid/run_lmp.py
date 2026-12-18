@@ -53,6 +53,8 @@ CFG = {
 def icarus(name: str) -> None:
     iv = shutil.which("iverilog")
     if not iv:
+        if __import__("os").environ.get("SEL2RTL_REQUIRE_ICARUS"):
+            raise SystemExit("iverilog is required (SEL2RTL_REQUIRE_ICARUS)")
         print(f"[skip] iverilog not found; {name} unchecked in Icarus")
         return
     subprocess.run([iv, "-o", str(OUT / f"{name}.vvp"),

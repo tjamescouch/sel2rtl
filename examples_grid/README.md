@@ -27,16 +27,22 @@ first and must earn trust on its own:
   through an exact active-set KKT loop. Every answer must pass a
   certificate before anything is written: energy balance, line limits,
   generator bounds, stationarity (each interior generator's marginal
-  cost equals the LMP at its bus), complementary slackness, and 200
-  random feasible perturbations none of which lowers the cost.
+  cost equals the LMP at its bus), the sign conditions at the bounds
+  (a generator at its ceiling is cheap for its bus, one at zero too
+  dear), a price decomposition at **every** bus (LMP minus the line
+  terms must be one constant energy price), complementary slackness,
+  and 200 random feasible perturbations — feasible ones, drawn until
+  200 are accepted — none of which lowers the cost. `--selftest` also
+  tampers one price at a time, at every bus of pjm5 and the congested
+  ieee14, and the certificate must refuse each.
 
 What is checked, beyond the certificate:
 
 - **pjm5 lands the published answer.** Dispatch comes out
   40 / 170 / 323.49 / 0 / 466.51 MW — the Pg column MATPOWER stores in
   `case5.m` — with line 4–5 binding at its famous 240 MW and LMPs
-  16.98 / 26.38 / 30.00 / 39.94 / 10.00 $/MWh. The assertion is in
-  `reference.py`, not just this caption.
+  16.98 / 26.38 / 30.00 / 39.94 / 10.00 $/MWh. Both assertions —
+  dispatch and LMPs — are in `reference.py`, not just this caption.
 - **ieee14 is uncongested**: one price, 39.0162 $/MWh at all 14 buses.
 - **`--selftest` exercises the congested quadratic path** (no stock
   case has both quadratic costs and a binding line): ieee14 with line

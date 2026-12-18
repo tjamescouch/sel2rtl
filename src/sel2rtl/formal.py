@@ -137,6 +137,11 @@ def _ill_posed(d, bounds_q):
     w, f = d.width, d.frac
     lim = 1 << (w - 1)
     for nm, (lo, hi) in bounds_q.items():
+        if lo > hi:
+            # an empty input range makes every obligation vacuously true:
+            # the proof would hold for ANY program (F116)
+            return (f"the declared bound of '{nm}' is empty: its lower "
+                    f"bound exceeds its upper bound")
         if lo < -lim or hi >= lim:
             return (f"the declared bound of '{nm}' does not fit "
                     f"Q{w - f}.{f}: the word holds [{-lim / (1 << f)}, "

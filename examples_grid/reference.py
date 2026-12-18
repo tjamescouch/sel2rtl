@@ -203,14 +203,40 @@ def certify(case: Case, ptdf, g, flow, lmp, mu, obj, tol=1e-7):
             assert abs(mc - lmp[case.gen_bus[i]]) < 1e-5, (
                 f"stationarity: {case.gen_name[i]} mc={mc} "
                 f"lmp={lmp[case.gen_bus[i]]}")
+        elif g[i] >= case.gen_pmax[i] - tol:
+            # at its ceiling a generator must be cheap for its bus, and
+            # at zero too dear -- the sign conditions of the KKT
+            # multipliers on the bound (F122)
+            mc = 2.0 * case.gen_c2[i] * g[i] + case.gen_c1[i]
+            assert mc <= lmp[case.gen_bus[i]] + 1e-5, (
+                f"at pmax but mc {mc} > lmp {lmp[case.gen_bus[i]]}: "
+                f"{case.gen_name[i]}")
+        else:
+            mc = case.gen_c1[i]
+            assert mc >= lmp[case.gen_bus[i]] - 1e-5, (
+                f"at zero but mc {mc} < lmp {lmp[case.gen_bus[i]]}: "
+                f"{case.gen_name[i]}")
+    # EVERY bus price decomposes as lam + line terms: lmp - sum_k mu_k
+    # PTDF[k] must be one constant (the energy price) across all buses.
+    # The stationarity test above only reaches buses with an interior
+    # generator, so a wrong price at any other bus slipped through (F122)
+    lam_vec = lmp.astype(float).copy()
+    for k, m in mu.items():
+        lam_vec -= m * ptdf[k]
+    assert float(np.max(lam_vec) - np.min(lam_vec)) < 1e-5, (
+        f"prices do not decompose as lam + line terms: {lam_vec}")
     # complementary slackness: a priced line is a binding line
     for k, m in mu.items():
         assert abs(abs(flow[k]) - fmax[k]) < 1e-6, f"slackness on line {k}"
-    # no random feasible perturbation does better
+    # no random feasible perturbation does better: 200 FEASIBLE ones,
+    # drawing until accepted -- skipped draws used to count (F122)
     rng = np.random.default_rng(0)
     Cg = case.gen_map()
     rows = [k for k in range(case.n_line) if np.isfinite(fmax[k])]
-    for _ in range(200):
+    accepted = 0
+    for _ in range(100000):
+        if accepted == 200:
+            break
         dg = rng.normal(size=case.n_gen) * 0.01
         dg -= dg.mean()                     # stay balanced
         g2 = g + dg
@@ -221,11 +247,16 @@ def certify(case: Case, ptdf, g, flow, lmp, mu, obj, tol=1e-7):
             continue
         o2 = float(case.gen_c2 @ g2**2 + case.gen_c1 @ g2)
         assert o2 >= obj - 1e-9, f"perturbation improved: {o2} < {obj}"
+        accepted += 1
+    assert accepted == 200, f"only {accepted} feasible perturbations"
 
 
 # MATPOWER's case5.m stores the solved dispatch in its Pg column
 # (40, 170, 323.49, 0, 466.51 MW); the reference must land on it.
 PJM5_PUBLISHED_PG_MW = np.array([40.0, 170.0, 323.49, 0.0, 466.51])
+# ... and the LMPs the README quotes must be asserted, not just printed
+# (F122): the five bus prices of the congested pjm5 solve, $/MWh
+PJM5_PUBLISHED_LMP = np.array([16.9774, 26.3845, 30.0000, 39.9427, 10.0000])
 
 
 def report(case: Case):
@@ -234,6 +265,8 @@ def report(case: Case):
     if case.name == "pjm5":
         assert np.allclose(g * base, PJM5_PUBLISHED_PG_MW, atol=5e-3), (
             "pjm5 dispatch must match the published answer")
+        assert np.allclose(lmp / base, PJM5_PUBLISHED_LMP, atol=5e-4), (
+            f"pjm5 LMPs must match the published answer: {lmp / base}")
     print(f"== {case.name}: cost {obj:.2f} $/h")
     for i in range(case.n_gen):
         print(f"  {case.gen_name[i]:<10} bus {case.gen_bus[i] + 1:>2} "
@@ -298,9 +331,25 @@ def selftest():
     )
     assert res.success, res.message
     assert abs(res.fun - obj) < 1e-4 * obj, (res.fun, obj)
+
+    # the certificate must catch a tampered price at ANY bus, not only
+    # at buses with a strictly-interior generator (F122)
+    for c in (CASES["pjm5"], case):
+        gg, ff, ll, mm, oo = solve(c)
+        for b in range(c.n_bus):
+            bad_lmp = ll.copy()
+            bad_lmp[b] = -999.0 * c.base_mva
+            try:
+                certify(c, c.ptdf(), gg, ff, bad_lmp, mm, oo)
+                raise AssertionError(
+                    f"{c.name}: a -999 price at bus {b + 1} passed")
+            except AssertionError as e:
+                if "passed" in str(e):
+                    raise
     print(f"selftest: active-set {obj:.4f} $/h == trust-constr {res.fun:.4f} $/h; "
           f"line 1-2 binds at 80 MW; LMP spread "
-          f"{np.ptp(lmp) / case.base_mva:.4f} $/MWh; certificate passed")
+          f"{np.ptp(lmp) / case.base_mva:.4f} $/MWh; certificate passed, "
+          "and a tampered price at every single bus is refused")
 
 
 if __name__ == "__main__":
