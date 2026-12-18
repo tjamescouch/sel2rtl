@@ -101,10 +101,37 @@ on its 240 MW limit — congestion you can watch in a waveform.
 python3 sel2rtl/examples_grid/run_flow.py
 ```
 
+## Milestone 3 — the price is a register (done)
+
+`dispatch14.sel` compiles the uncongested dual ascent for the IEEE
+14-bus case: one Q8.16 register holding the price in $/MWh, five
+generators bidding their marginal curves back, the balance residual
+driving the update. The input stream is the **load deviation**, so a
+zero stream is the market at rest and a step is a tracking problem.
+Checked, after slice's own referees (integer reference, Icarus 256
+steps bit-exact, SEL float within 5.1e-5):
+
+- at rest the register reads 39.0126 $/MWh against the milestone-0
+  reference 39.0162 (bar 0.01: the flat region of the bid stack —
+  dual slope 0.136 — is where first-order ascent crawls, exactly the
+  plan's named risk, measured here); since the case is uncongested that
+  one register is the price at all 14 buses (the reference LMP vector
+  is asserted uniform, not assumed);
+- dispatch at rest within 0.05 MW of the reference, generator by
+  generator;
+- **+30 MW at step 128, no reset**: the price walks to 40.1014 $/MWh
+  against a fresh certified reference solve of the stepped case,
+  40.1015 — off by 1.4e-5. Above the 40 $/MWh kink three more units
+  turn marginal and the dual slope is 1.64; the Jacobi delay makes the
+  loop second order, so stability needs √(α·slope) < 1 — α = 0.5, and
+  the stated reason sits as a comment on the constant.
+
+```sh
+python3 sel2rtl/examples_grid/run_dispatch.py
+```
+
 ## The ladder ahead
 
-3. **Uncongested dispatch in RTL** — prices as a register, one bus
-   price proved equal across buses.
 4. **Congested LMPs** — the 5-bus with its 240 MW limit priced in
    hardware; the 14-bus with an imposed, documented limit.
 5. **Tracking dispatch** — load steps without reset, on the ECP5 board

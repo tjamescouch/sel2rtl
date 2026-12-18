@@ -142,4 +142,5 @@ jobs:
           python3 sel2rtl/examples_grid/reference.py --selftest
           python3 sel2rtl/examples_grid/run_dual.py
           python3 sel2rtl/examples_grid/run_flow.py
+          python3 sel2rtl/examples_grid/run_dispatch.py
           git -C sel2rtl diff --exit-code examples_grid/
