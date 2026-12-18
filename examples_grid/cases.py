@@ -138,4 +138,13 @@ IEEE14 = _case(
     ],
 )
 
-CASES = {c.name: c for c in (PJM5, IEEE14)}
+# PJM5 with a small quadratic term (0.01 $/MW^2h) on every generator:
+# the dual-ascent examples need strictly convex costs to converge
+# pointwise, and the regularization moves the prices only slightly.
+# Its reference comes from the same active-set solver, certificate and
+# all; the published-answer pin stays on the pure linear case above.
+PJM5Q = dataclasses.replace(
+    PJM5, name="pjm5q",
+    gen_c2=np.full(5, 0.01 * PJM5.base_mva * PJM5.base_mva))
+
+CASES = {c.name: c for c in (PJM5, PJM5Q, IEEE14)}

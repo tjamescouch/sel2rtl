@@ -77,87 +77,99 @@ def _lp(case: Case, ptdf, Cg, d, fmax, rows):
 
 
 def _qp_active_set(case: Case, ptdf, Cg, d, fmax, rows):
-    """Strictly convex quadratic costs: exact active-set on the KKT system.
-
-    Active sets: L = binding line rows (at +/- limit), B = generators
-    fixed at a bound. Solve for the free generators from stationarity +
-    balance + binding-line equalities; iterate until no violation and
-    no wrong-signed multiplier. Small cases only -- every step is one
-    dense solve."""
+    """Strictly convex quadratic costs: primal active-set QP (Nocedal &
+    Wright 16.5). Iterates stay feasible: start from a feasible vertex
+    (the same constraints under the linear cost alone), solve the
+    equality-constrained subproblem on the working set, walk until a
+    blocking constraint joins, and at a stationary point drop the most
+    negative multiplier -- or, when none is negative, the multipliers
+    ARE the prices. Small cases only: dense solves throughout."""
     ng = case.n_gen
-    Q = 2.0 * case.gen_c2
-    if np.any(Q <= 0):
+    if np.any(case.gen_c2 <= 0):
         raise RuntimeError("active-set path needs strictly convex costs")
+    Q = np.diag(2.0 * case.gen_c2)
+    c = case.gen_c1
     H = (ptdf @ Cg)[rows] if len(rows) else np.zeros((0, ng))
-    base_flow = (ptdf @ (-d))[rows] if len(rows) else np.zeros(0)
+    f0 = (ptdf @ (-d))[rows] if len(rows) else np.zeros(0)
     D = float(np.sum(d))
 
-    fixed: dict[int, float] = {}          # gen index -> bound value
-    binding: dict[int, float] = {}        # row index in `rows` -> signed limit
-    for _ in range(200):
-        free = [i for i in range(ng) if i not in fixed]
-        bl = sorted(binding)
-        nf, nb = len(free), len(bl)
-        # unknowns: g_free, lam, mu[bl]
-        n = nf + 1 + nb
-        K = np.zeros((n, n))
-        r = np.zeros(n)
-        for a, i in enumerate(free):
-            K[a, a] = Q[i]
-            K[a, nf] = -1.0               # -lam
-            for b, lrow in enumerate(bl):
-                K[a, nf + 1 + b] = H[lrow, i]
-            r[a] = -case.gen_c1[i]
-        K[nf, :nf] = 1.0
-        r[nf] = D - sum(fixed.values())
-        for b, lrow in enumerate(bl):
-            K[nf + 1 + b, :nf] = H[lrow][free]
-            r[nf + 1 + b] = (binding[lrow] - base_flow[lrow]
-                             - sum(H[lrow, i] * v for i, v in fixed.items()))
-        sol = np.linalg.solve(K, r)
-        g = np.zeros(ng)
-        for a, i in enumerate(free):
-            g[i] = sol[a]
-        for i, v in fixed.items():
-            g[i] = v
-        lam = float(sol[nf])
-        mu = {lrow: float(sol[nf + 1 + b]) for b, lrow in enumerate(bl)}
+    # every inequality as a_j^T g <= b_j, labeled for the price assembly
+    A_list, b_list, kind = [], [], []
+    for i in range(ng):
+        e = np.zeros(ng)
+        e[i] = 1.0
+        A_list.append(e.copy()); b_list.append(case.gen_pmax[i])
+        kind.append(("up", i))
+        A_list.append(-e); b_list.append(0.0)
+        kind.append(("lo", i))
+    for k in range(len(rows)):
+        A_list.append(H[k].copy()); b_list.append(fmax[rows[k]] - f0[k])
+        kind.append(("l+", k))
+        A_list.append(-H[k]); b_list.append(fmax[rows[k]] + f0[k])
+        kind.append(("l-", k))
+    A = np.array(A_list)
+    b = np.array(b_list)
 
-        # drop phase: a fixed gen whose multiplier has the wrong sign, or
-        # a binding line with a wrong-signed mu, leaves the active set
-        changed = False
-        for i, v in list(fixed.items()):
-            grad = Q[i] * v + case.gen_c1[i] - lam + sum(
-                mu[lrow] * H[lrow, i] for lrow in bl)
-            if (v == 0.0 and grad < -1e-9) or (v > 0.0 and grad > 1e-9):
-                del fixed[i]
-                changed = True
-        for lrow in list(binding):
-            want = 1.0 if binding[lrow] > 0 else -1.0
-            if mu[lrow] * want < -1e-9:
-                del binding[lrow]
-                changed = True
-        if changed:
+    from scipy.optimize import linprog
+    res = linprog(c, A_ub=A, b_ub=b, A_eq=np.ones((1, ng)), b_eq=[D],
+                  method="highs")
+    if not res.success:
+        raise RuntimeError(f"{case.name}: no feasible start: {res.message}")
+    g = res.x
+
+    # working set: active rows, kept linearly independent with balance
+    W: list[int] = []
+    E = np.ones((1, ng))
+    for j in range(len(b)):
+        if abs(A[j] @ g - b[j]) < 1e-9:
+            E2 = np.vstack([E, A[j]])
+            if np.linalg.matrix_rank(E2) == E2.shape[0]:
+                W.append(j)
+                E = E2
+
+    for _ in range(500):
+        Ew = np.vstack([np.ones((1, ng)), A[W]]) if W else np.ones((1, ng))
+        m = Ew.shape[0]
+        K = np.zeros((ng + m, ng + m))
+        K[:ng, :ng] = Q
+        K[:ng, ng:] = Ew.T
+        K[ng:, :ng] = Ew
+        rhs = np.concatenate([-(Q @ g + c), np.zeros(m)])
+        sol = np.linalg.solve(K, rhs)
+        p_step = sol[:ng]
+        if np.max(np.abs(p_step)) < 1e-11:
+            # stationary on the working set: Qg + c + Ew^T y = 0
+            lam = -float(sol[ng])
+            mu_w = sol[ng + 1:]
+            if len(mu_w) == 0 or float(np.min(mu_w)) >= -1e-9:
+                lmp = lam * np.ones(case.n_bus)
+                mu_net: dict[int, float] = {}
+                for j, m_j in zip(W, mu_w):
+                    t, k = kind[j]
+                    if t == "l+":
+                        lmp -= m_j * ptdf[rows[k]]
+                        mu_net[rows[k]] = mu_net.get(rows[k], 0.0) - m_j
+                    elif t == "l-":
+                        lmp += m_j * ptdf[rows[k]]
+                        mu_net[rows[k]] = mu_net.get(rows[k], 0.0) + m_j
+                return g, lmp, {k: float(v) for k, v in mu_net.items()
+                                if abs(v) > 1e-9}
+            W.pop(int(np.argmin(mu_w)))
             continue
-        # add phase: worst violated bound or line limit
-        viol_g = [(min(g[i], case.gen_pmax[i] - g[i]), i) for i in range(ng)
-                  if i not in fixed]
-        viol_g = [(s, i) for s, i in viol_g if s < -1e-9]
-        flow = H @ g + base_flow if len(rows) else np.zeros(0)
-        viol_l = [(fmax[rows[k]] - abs(flow[k]), k) for k in range(len(rows))
-                  if k not in binding]
-        viol_l = [(s, k) for s, k in viol_l if s < -1e-9]
-        if not viol_g and not viol_l:
-            lmp = lam * np.ones(case.n_bus)
-            for b, lrow in enumerate(bl):
-                lmp -= mu[lrow] * ptdf[rows[lrow]]
-            return g, lmp, {rows[k]: mu[k] for k in mu if abs(mu[k]) > 1e-9}
-        if viol_g and (not viol_l or min(viol_g)[0] <= min(viol_l)[0]):
-            i = min(viol_g)[1]
-            fixed[i] = 0.0 if g[i] < case.gen_pmax[i] / 2 else case.gen_pmax[i]
-        else:
-            k = min(viol_l)[1]
-            binding[k] = fmax[rows[k]] if flow[k] > 0 else -fmax[rows[k]]
+        # walk to the nearest blocking constraint
+        alpha, block = 1.0, None
+        Ap = A @ p_step
+        for j in range(len(b)):
+            if j in W or Ap[j] <= 1e-12:
+                continue
+            aj = max((b[j] - A[j] @ g) / Ap[j], 0.0)
+            if aj < alpha - 1e-15:
+                alpha, block = aj, j
+        g = g + alpha * p_step
+        if block is not None:
+            E2 = np.vstack([np.ones((1, ng)), A[W], A[block]])
+            if np.linalg.matrix_rank(E2) == E2.shape[0]:
+                W.append(block)
     raise RuntimeError("active set did not settle")
 
 
@@ -236,10 +248,10 @@ def report(case: Case):
     out = {
         "case": case.name,
         "base_mva": base,
-        "dispatch_mw": [round(float(v * base), 6) for v in g],
-        "flow_mw": [round(float(v * base), 6) for v in flow],
-        "lmp_usd_per_mwh": [round(float(v / base), 6) for v in lmp],
-        "binding_lines": {str(k): round(float(v), 6) for k, v in mu.items()},
+        "dispatch_mw": [round(float(v * base), 6) + 0.0 for v in g],
+        "flow_mw": [round(float(v * base), 6) + 0.0 for v in flow],
+        "lmp_usd_per_mwh": [round(float(v / base), 6) + 0.0 for v in lmp],
+        "binding_lines": {str(k): round(float(v), 6) + 0.0 for k, v in mu.items()},
         "objective_usd_per_h": round(obj, 6),
     }
     path = HERE / f"{case.name}_reference.json"

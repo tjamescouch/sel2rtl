@@ -53,10 +53,39 @@ The committed `pjm5_reference.json` / `ieee14_reference.json` are the
 reference prices later milestones compare against; CI re-runs the
 solver and fails if they drift.
 
+## Milestone 1 — the iteration, in SEL (done)
+
+Dual ascent is the loop the hardware will eventually run, so it is
+written once, as SEL recurrences, and never mirrored: `gen_dual.py`
+renders `dual5.sel` from the case data (prices need strictly convex
+costs, so the case is **pjm5q** — pjm5 with 0.01 $/MW²h on every
+generator, reference solved by the same certified solver), and
+`run_dual.py` evaluates it with sel itself. Every right-hand side reads
+t−1, both projections are `relu`, and the returned series is the LMP
+vector:
+
+```
+g[t]   = pmax − relu(pmax − relu(c2inv ⊙ (lmp_at_gen[t−1] − c1)))
+lam[t] = lam[t−1] + α (D − Σ g[t−1])
+mu±[t] = relu(mu±[t−1] ± β (flow[t−1] ∓ fmax))
+lmp[t] = lam[t]·1 − PTDFᵀ(mu⁺[t] − mu⁻[t])
+```
+
+What is checked: the final prices sit within 1e-5 $/MWh of the
+milestone-0 reference (measured 4.5e-7, the reference JSON's own
+rounding floor); the congestion spread across buses matches; and the
+convergence **speed** is pinned both ways — inside 1e-3 $/MWh by
+t = 400 (measured t = 174 of 1200 at α = 60, β = 120), and *not*
+converged by t = 100, so the pin catches a silently easier problem as
+well as a slower one. That measured rate is the plan's named risk
+(first-order methods crawl); on the 5-bus it is a non-issue.
+
+```sh
+python3 sel2rtl/examples_grid/run_dual.py
+```
+
 ## The ladder ahead
 
-1. **SEL dual ascent** — the dispatch/LMP iteration written in SEL,
-   converging to the milestone-0 prices in float.
 2. **DC flow in RTL** — shift-factor matrix–vector products through
    `slice`, bit-exact against the integer reference.
 3. **Uncongested dispatch in RTL** — prices as a register, one bus
