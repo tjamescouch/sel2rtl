@@ -530,3 +530,18 @@ endmodule
      "test_partners": make(123, T_TESTS)[2].tolist(),
      "test_features": make(123, T_TESTS)[0].tolist()}))
 print(f"Wrote {out_dir / 'block4.v'} and {out_dir / 'block4_tb.v'}")
+
+# ---------------------------------------------- the sequential engine (v2)
+# One shared multiplier instead of 256: the micro-op engine for the board.
+# block_seq traces int_block onto a schedule, proves the schedule replays
+# int_block exactly on every test and the 200-sample sweep, and emits the
+# engine with the same ports as block4.
+import block_seq
+
+P = dict(S=S, NF=NF, DH=DH, H=H, FRAC=FRAC, ZSHIFT=ZSHIFT, Q26=Q26, SC=SC,
+         ELO=ELO, ELUT=ELUT, RLUT=RLUT)
+W = {"UQS": UQS, "WKQ": WKQ, "UVQ": UVQ, "U1Q": U1Q, "U2Q": U2Q,
+     "WRQ": WRQ}
+nops, nwords = block_seq.build(int_block, W, P, tests_q, Fgq, out_dir)
+print(f"Wrote {out_dir / 'block4_seq.v'}: {nops} micro-ops, "
+      f"{nwords} scratch words, one multiplier")

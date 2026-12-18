@@ -78,8 +78,10 @@ def main() -> None:
                 for i in range(8):
                     hold((b >> i) & 1, BIT)   # data, LSB first
                 hold(1, 2 * BIT)              # stop + a breath
-        # wait for compute (block4 finishes well under 2000 time units)
-        w("    #4000;")
+        # wait for compute: the sequential engine takes ~5 cycles per
+        # micro-op plus the divider and normalize iterations -- well
+        # under 16000 time units per packet
+        w("    #16000;")
         w(f"    #{16 * 12 * BIT};")
         exp += [b for v in outs for b in le_bytes(v)]
     w(f"    $display(\"EXPECT {' '.join(str(b) for b in exp)}\");")

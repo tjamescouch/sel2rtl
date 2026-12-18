@@ -22,7 +22,7 @@ const src =
   read('top_tb.v');
 
 // the kernel roots at a module named 'top' unless told otherwise
-const out = simulate(elaborate(parse(src), 'top_tb'), { maxTime: 40000 }).output;
+const out = simulate(elaborate(parse(src), 'top_tb'), { maxTime: 80000 }).output;
 const bytes = out.filter((l) => l.startsWith('BYTE')).map((l) => Number(l.split(/\s+/)[1]));
 const expectLine = out.find((l) => l.startsWith('EXPECT'));
 if (!expectLine) throw new Error('testbench printed no EXPECT line');

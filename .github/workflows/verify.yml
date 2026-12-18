@@ -77,6 +77,9 @@ jobs:
         run: |
           python3 sel2rtl/src/example_block.py
           cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/src/verify_block.mjs
+      - name: transformer block, sequential engine (owaveform kernel + Icarus)
+        run: |
+          cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/src/verify_block_seq.mjs
 
       - name: Transformer on the board (iCESugar-Pro top, both simulators)
         run: cd sel2rtl/boards/icesugar-pro && make sim

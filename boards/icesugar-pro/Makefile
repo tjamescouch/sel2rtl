@@ -9,7 +9,7 @@
 # The bitstream flow needs yosys, nextpnr-ecp5 and ecppack on PATH
 # (OSS CAD Suite). Nothing before `make bit` does.
 
-SRCS = uart.v top.v ../../out/block4.v
+SRCS = uart.v top.v ../../out/block4_seq.v
 TSX  = ../../../owaveform/tools/bench/node_modules/.bin/tsx
 
 sim: top_tb.v
