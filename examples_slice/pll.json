@@ -1,10 +1,35 @@
 {
-  "name": "pll_loop",
-  "function": "loop",
-  "streams": ["y"],
-  "format": {"width": 24, "fraction": 16},
-  "solve": {"target": "tune", "data": ["y", "theta"],
-            "bind": {"kp": "k[0]", "ki": "k[1]"}},
-  "float_check": {"call": "loop(y, {kp}, {ki})", "register": "ph",
-                  "max_error": 0.01}
+ "name": "pll_loop",
+ "function": "loop",
+ "streams": [
+  "y"
+ ],
+ "format": {
+  "width": 24,
+  "fraction": 16
+ },
+ "solve": {
+  "target": "tune",
+  "data": [
+   "y",
+   "theta"
+  ],
+  "bind": {
+   "kp": "k[0]",
+   "ki": "k[1]"
+  }
+ },
+ "float_check": {
+  "call": "loop(y, {kp}, {ki})",
+  "register": "ph",
+  "max_error": 0.01
+ },
+ "formal": {
+  "bounds": {
+   "y": [
+    -16.0,
+    16.0
+   ]
+  }
+ }
 }

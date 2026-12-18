@@ -1,21 +1,37 @@
 {
-  "name": "gd_learner",
-  "function": "learn",
-  "streams": [
-    "x0",
-    "x1",
-    "yt"
-  ],
-  "constants": {
-    "lr": 0.05
-  },
-  "format": {
-    "width": 24,
-    "fraction": 16
-  },
-  "float_check": {
-    "call": "learn(x0, x1, yt, {lr})",
-    "register": "w0",
-    "max_error": 0.005
+ "name": "gd_learner",
+ "function": "learn",
+ "streams": [
+  "x0",
+  "x1",
+  "yt"
+ ],
+ "constants": {
+  "lr": 0.05
+ },
+ "format": {
+  "width": 24,
+  "fraction": 16
+ },
+ "float_check": {
+  "call": "learn(x0, x1, yt, {lr})",
+  "register": "w0",
+  "max_error": 0.005
+ },
+ "formal": {
+  "bounds": {
+   "x0": [
+    -1.0,
+    1.0
+   ],
+   "x1": [
+    -1.0,
+    1.0
+   ],
+   "yt": [
+    -2.0,
+    2.0
+   ]
   }
+ }
 }

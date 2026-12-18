@@ -43,7 +43,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y iverilog
 
       - name: Install sel
-        run: pip install ./sel
+        run: pip install ./sel z3-solver
 
       - name: Install owaveform (generates the parser)
         run: cd owaveform && pnpm install --frozen-lockfile
@@ -88,6 +88,9 @@ jobs:
         run: |
           python3 sel2rtl/src/example_slice.py
           cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/src/verify_slice.mjs
+
+      - name: formal no-overflow contracts (z3 induction, per build)
+        run: python3 sel2rtl/src/example_formal.py
 
       # the survey tracks sel's corpus, which moves on its own: CI runs
       # it (a crash or an internal error is a failure) but does not pin
