@@ -21,7 +21,7 @@ The sine LUT exercises signed memories, which owaveform mis-handled until this b
 
 ## Attention head: softmax and division in the datapath
 
-`example_attention.py` trains a single-query attention head **in SEL** on a retrieval task (predict the value of the token with the largest key). SEL trains the weights; the datapath below is written by hand -- slice compiles only scalar recurrences so far, and the hand-written emitters retire when it reaches the transformer stage. It compiles to Q5.11 Verilog with the two primitives a transformer datapath needs beyond MACs: an exp-LUT softmax (max-subtract, 1024-entry table over [-16, 0)) and a 32-cycle restoring divider (truncating, sign-split, mirrored exactly by the Python reference). Fixed point tracks float to 1.7e-3; 8 retrievals verify bit-for-bit in owaveform.
+`example_attention.py` trains a single-query attention head **in SEL** on a retrieval task (predict the value of the token with the largest key). SEL trains the weights; the datapath below is written by hand -- slice compiles recurrences (scalar and, since stage 2, value-level vectors and matrices) but still refuses `exp`, division by a signal and indexed families, so the hand-written emitters stand until it reaches the transformer stage. It compiles to Q5.11 Verilog with the two primitives a transformer datapath needs beyond MACs: an exp-LUT softmax (max-subtract, 1024-entry table over [-16, 0)) and a 32-cycle restoring divider (truncating, sign-split, mirrored exactly by the Python reference). Fixed point tracks float to 1.7e-3; 8 retrievals verify bit-for-bit in owaveform.
 
 The deep bit is **hardware-aware training in one line**: the score hinge in the SEL objective *is* the fixed-point budget. Unconstrained, the head drifts to |score| ~ 9000, which no 32-bit Q-format carries; with `relu(score - cap)^2` at `cap = 12`, training lands at |score| <= 13.4 inside Q5.11's +/-16, and quantization costs almost nothing. Two training lessons are documented in the source: explicit selection unknowns start at zero, and `(q, Wk) = 0` pins a product saddle (supply random starts); and a plain quadratic score penalty finds the uniform-attention trap, while the hinge leaves useful scores free.
 
@@ -82,9 +82,15 @@ because the trained weights are not bit-identical across platforms.
 `make sim` gates on Icarus and the owaveform kernel printing the same
 logits as the reference, and CI re-runs the whole chain -- solve,
 emit, both simulators -- on every push. `make bit` runs yosys,
-nextpnr-ecp5 and ecppack, but does not yet complete: block4 synthesizes
-to 259 hardware multipliers and the LFE5U-25F has 28, so the datapath
-needs its multiplications time-shared before a bitstream exists.
+nextpnr-ecp5 and ecppack and completes: the unrolled block4 could
+never be placed (256 hardware multipliers against the LFE5U-25F's 28),
+so the build targets the sequential micro-op engine (`block_seq.py`),
+which runs the same computation through one shared multiplier -- 3
+MULT18X18D, 14% logic -- and closed timing at 47 MHz on the first real
+attempt. The numbers and the engine's story live in the
+[board README](boards/icesugar-pro/README.md). No logits have come off
+a physical board yet; until they do, two agreeing simulators plus a
+placed-and-routed bitstream is the honest ceiling.
 
 ## Notes
 

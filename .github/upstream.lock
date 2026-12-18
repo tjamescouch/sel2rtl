@@ -1,0 +1,6 @@
+# Upstream commits the push/PR verify job is proved against.
+# The nightly "drift" job ignores these and runs at HEAD -- a red
+# nightly means upstream moved, a red push means this repo broke.
+# Bump by editing these lines (CI prints the SHAs it used).
+SEL_SHA=047dfab13d0b66c410f053ab11280c581374a8ca
+OWAVEFORM_SHA=09527f9d19f210acb12a03d0b67cef84a1c604b5
