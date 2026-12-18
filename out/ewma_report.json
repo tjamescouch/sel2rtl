@@ -1,0 +1,19 @@
+{
+ "name": "ewma",
+ "mode": "post-training",
+ "width": 24,
+ "fraction": 16,
+ "steps": 601,
+ "multipliers_or_tables": 1,
+ "solved_constants": {
+  "a": 0.1649574758758641
+ },
+ "max_error_vs_sel": 7.104614337816173e-05,
+ "error_bound": 0.002,
+ "max_error_vs_float": {
+  "m": 7.104614337816173e-05
+ },
+ "registers": [
+  "m"
+ ]
+}

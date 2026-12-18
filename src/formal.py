@@ -210,6 +210,25 @@ def prove(sel_path, sidecar, consts, data_example=None):
 
     iv, diverged = _ival_prop(d, bounds_q)
     if iv is None:
+        # interval arithmetic loses dependencies (m + a*(p - m) reads m
+        # twice and the width grows by 1+a per pass even though the true
+        # map is a contraction). z3 reasons exactly, so try candidate
+        # boxes and let it check inductiveness directly: hull of the
+        # base cases, 0 and the stream bounds, doubled k times.
+        M = max(max(abs(lo), abs(hi)) for lo, hi in bounds_q.values())
+        bases = {n: sl._mask(sl._q(b, f), w) for n, _, b in d.regs}
+        lim = 1 << (w - 1)
+        for k in range(7):
+            m = M << k
+            if m >= lim:
+                break
+            cand = {n: (min(bases[n], -m), max(bases[n], m))
+                    for n in bases}
+            ok, _ = _z3_step(d, bounds_q, cand)
+            if ok:
+                iv = cand
+                break
+    if iv is None:
         return {"name": name, "status": "unprovable",
                 "why": f"the interval of '{diverged}' never closes under "
                        "abs-sum (interval) reasoning -- either the "

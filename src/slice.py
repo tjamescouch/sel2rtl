@@ -108,6 +108,10 @@ def _fold(expr, ctx, ienv, modc):
     if isinstance(expr, N.Neg):
         v = _fold(expr.expr, ctx, ienv, modc)
         return None if v is None else -v
+    if isinstance(expr, N.Call) and isinstance(expr.fn, N.Name) \
+            and expr.fn.id == "sqrt" and len(expr.args) == 1:
+        v = _fold(expr.args[0], ctx, ienv, modc)
+        return None if v is None or v < 0 else math.sqrt(v)
     if isinstance(expr, N.BinOp) and expr.op in ("+", "-", "*", "/", "^"):
         a = _fold(expr.left, ctx, ienv, modc)
         b = _fold(expr.right, ctx, ienv, modc)
@@ -280,6 +284,13 @@ def lower(expr, ctx, where_of: str, ienv, modc):
                      "vector")
     if isinstance(expr, N.Call):
         fn = expr.fn.id if isinstance(expr.fn, N.Name) else None
+        if fn == "sqrt" and len(expr.args) == 1:
+            c = _fold(expr.args[0], ctx, ienv, modc)
+            if c is None or c < 0:
+                raise Refuse(f"cannot compile the call to 'sqrt' (in the "
+                             f"definition of '{where_of}'): only sqrt of a "
+                             "non-negative constant folds at compile time")
+            return Op("const", math.sqrt(c))
         if fn in ("sin", "relu") and len(expr.args) == 1:
             a = lower(expr.args[0], ctx, where_of, ienv, modc)
             return ([Op(fn, x) for x in a] if _shape(a) is not None

@@ -89,6 +89,14 @@ jobs:
           python3 sel2rtl/src/example_slice.py
           cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/src/verify_slice.mjs
 
+      - name: finance rungs (kelly / ewma / bhedge from .sel + sidecar)
+        run: python3 sel2rtl/src/example_finance.py
+        env:
+          SEL2RTL_REQUIRE_ICARUS: "1"
+
+      - name: finance three-way (owaveform + Icarus on the 16-bit ewma)
+        run: owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/src/verify_finance.mjs
+
       - name: formal no-overflow contracts (z3 induction, per build)
         run: python3 sel2rtl/src/example_formal.py
 

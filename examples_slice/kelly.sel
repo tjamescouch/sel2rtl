@@ -1,0 +1,24 @@
+-- How much of the book to bet, at one tick per clock. sel's own kelly
+-- example (examples/files/wiener/kelly.sel): a fraction f rides a
+-- geometric Brownian market, the rest earns the risk-free rate, and
+-- the selection maximises the expected log of terminal wealth over the
+-- discretised Wiener process. Merton's closed form says
+-- f* = (mu - rf) / sig^2 -- the solve must land there, and then the
+-- witness's fraction is baked into the datapath: the chip compounds
+-- the wealth recurrence tick by tick, bit-exact. sqrt(dt) folds at
+-- compile time (the hardware never computes a square root).
+
+T  = 64
+zs[t: 0..T-1] = 0
+
+dt  = 1 / T
+mu  = 0.12
+sig = 0.35
+rf  = 0.02
+
+wealth(z, f) = w
+  where w[t: 0..T] = w[t-1] * (1 + rf * dt + f * ((mu - rf) * dt + sig * sqrt(dt) * z[t-1]))
+        w[0] = 1
+
+grow = @+[f: R] E[zn ~ N(zs, 1)] log(wealth(zn, f)[T])
+grow via lbfgs samples 4096

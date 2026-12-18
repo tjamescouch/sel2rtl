@@ -1,0 +1,21 @@
+-- The signal a desk actually computes: an exponentially weighted
+-- moving average of the tick stream, with the smoothing constant
+-- SOLVED rather than picked -- the selection minimises one-step-ahead
+-- squared prediction error on the recorded path (post-training mode),
+-- and the chip then filters at one tick per clock. On a random-walk
+-- level under observation noise the optimum is the steady-state
+-- Kalman gain, and the driver pins both: the solve lands on it, and
+-- beats every neighbour on a brute-force grid. The update
+-- m[t] = m[t-1] + a (p[t-1] - m[t-1]) is a contraction for 0 < a < 1,
+-- which is why this build's no-overflow contract PROVES where the
+-- learners' cannot.
+
+N = 600
+
+filt(p, a) = m
+  where m[t: 0..N] = m[t-1] + a * (p[t-1] - m[t-1])
+        m[0] = 2    -- seeded at the opening print, so the solve tunes
+                    -- tracking, not recovery from a wrong start
+
+tune = @[a: R >= 0] (+[t] ((p[t] - filt(p, a)[t])^2)) / N
+tune via lbfgs start a: 0.2

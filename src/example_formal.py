@@ -28,12 +28,18 @@ BUILDS = [
     ("learnvec.json", "learnvec.sel", "lms4"),
     ("learn.json", "learn.sel", "gd_learner"),
     ("pll.json", "pll.sel", "pll_loop"),
+    ("kelly.json", "kelly.sel", "kelly"),
+    ("ewma.json", "ewma.sel", "ewma"),
+    ("bhedge.json", "bhedge.sel", "bhedge"),
 ]
 
-# the honest split, asserted: feedforward datapaths prove; state that
-# can drift (or needs a correlation-carrying invariant) refuses by name
-EXPECT_PROVED = {"fir8"}
-EXPECT_UNPROVABLE = {"ss2", "lms4", "gd_learner", "pll_loop"}
+# the honest split, asserted: feedforward datapaths and contractions
+# prove; state that can drift (a learner's weights, an integrator, a
+# compounding product) or that needs a correlation-carrying invariant
+# refuses by name
+EXPECT_PROVED = {"fir8", "ewma"}
+EXPECT_UNPROVABLE = {"ss2", "lms4", "gd_learner", "pll_loop",
+                     "kelly", "bhedge"}
 
 
 def main():

@@ -1,0 +1,31 @@
+{
+ "name": "kelly",
+ "function": "wealth",
+ "streams": [
+  "z"
+ ],
+ "format": {
+  "width": 24,
+  "fraction": 18
+ },
+ "solve": {
+  "target": "grow",
+  "data": [],
+  "bind": {
+   "f": "f"
+  }
+ },
+ "float_check": {
+  "call": "wealth(z, {f})",
+  "register": "w",
+  "max_error": 0.002
+ },
+ "formal": {
+  "bounds": {
+   "z": [
+    -3.0,
+    3.0
+   ]
+  }
+ }
+}

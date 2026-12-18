@@ -1,0 +1,12 @@
+-- An adaptive hedge ratio, pre-training mode: no solve, the LMS update
+-- is a recurrence in the program, so the ratio is a REGISTER and the
+-- chip keeps re-hedging as the market drifts -- when the correlation
+-- between the two return streams flips mid-stream, the register
+-- follows it. The driver measures what that buys: the variance of the
+-- hedged book against hedging with the first regime's static OLS beta.
+
+N = 600
+
+track(dx, dy, lr) = b
+  where b[t: 0..N] = b[t-1] + lr * ((dy[t-1] - b[t-1] * dx[t-1]) * dx[t-1])
+        b[0] = 0

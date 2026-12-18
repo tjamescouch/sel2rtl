@@ -94,11 +94,14 @@ empirical: it tracks one test stream. `src/formal.py` proves the
 universal claim by z3 induction on the lowered op graph -- for EVERY
 stream within the sidecar's declared `formal.bounds`, at every step, no
 intermediate exceeds the word, so the mask never changes a value. The
-FIR proves (4 bits of headroom, for all streams of any length); a
-learner's weights and a PLL's integrator can drift under an adversarial
-in-range stream, and the state-space plant needs an invariant that
-carries correlations between registers, so those four builds refuse by
-named register and keep the float-shadow check as their guarantee. CI
+FIR and the EWMA filter prove (4 bits of headroom, for all streams of
+any length; when interval propagation loses dependencies, exact z3
+checks candidate invariants directly); a learner's weights, a PLL's
+integrator and a compounding wealth product can drift under an
+adversarial in-range stream, and the state-space plant needs an
+invariant that carries correlations between registers, so those builds
+refuse by named register and keep the float-shadow check as their
+guarantee. CI
 asserts the split exactly: what proves, proves; what cannot, says why
 (`src/example_formal.py`).
 
@@ -132,7 +135,8 @@ decisions and training lessons live in [NOTES.md](NOTES.md):
 | [Layernorm](NOTES.md#layernorm-the-rsqrt-primitive) | exact centering + Q26 variance + rsqrt LUT/Newton; max error 1.4e-3, measured |
 | [Transformer block](NOTES.md#a-transformer-block-end-to-end) | the whole stack in Q5.11, error budget measured against four yardsticks, 24 outputs bit-exact |
 | [The board](NOTES.md#the-block-on-a-board) | the block behind a UART on an ECP5, both simulators agreeing before any bitstream exists |
-| slice examples (`examples_slice/`) | PLL, FIR, state-space plant, two learners -- compiled from `.sel` + sidecar alone, above |
+| [slice examples](examples_slice/README.md) | PLL, FIR, state-space plant, two learners -- compiled from `.sel` + sidecar alone, above |
+| [finance rungs](examples_slice/README.md#finance-the-arithmetic-of-a-trading-decision-at-one-tick-per-clock) | sel's stochastic-finance idiom at one tick per clock: a Kelly bet-sizer landing on Merton's closed form, a solved-gain EWMA filter sitting by the Kalman gain (no-overflow proved), an adaptive hedge ratio that re-tracks a correlation flip |
 
 Overflow proofs, the owaveform signedness story and the logit penalty
 are in [NOTES.md](NOTES.md#notes) too.

@@ -1,0 +1,17 @@
+{
+ "name": "bhedge",
+ "mode": "pre-training",
+ "width": 24,
+ "fraction": 16,
+ "steps": 601,
+ "multipliers_or_tables": 3,
+ "solved_constants": {},
+ "max_error_vs_sel": 0.0010851811103065323,
+ "error_bound": 0.005,
+ "max_error_vs_float": {
+  "b": 0.0010851811103065323
+ },
+ "registers": [
+  "b"
+ ]
+}

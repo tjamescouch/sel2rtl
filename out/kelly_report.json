@@ -1,0 +1,19 @@
+{
+ "name": "kelly",
+ "mode": "post-training",
+ "width": 24,
+ "fraction": 18,
+ "steps": 65,
+ "multipliers_or_tables": 6,
+ "solved_constants": {
+  "f": 0.8062685759473126
+ },
+ "max_error_vs_sel": 0.0007255786912998552,
+ "error_bound": 0.002,
+ "max_error_vs_float": {
+  "w": 0.0007255786912998552
+ },
+ "registers": [
+  "w"
+ ]
+}

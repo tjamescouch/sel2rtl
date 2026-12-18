@@ -1,0 +1,10 @@
+{
+  "name": "ewma",
+  "function": "filt",
+  "streams": ["p"],
+  "format": {"width": 24, "fraction": 16},
+  "solve": {"target": "tune", "data": ["p"], "bind": {"a": "a"}},
+  "float_check": {"call": "filt(p, {a})", "register": "m",
+                  "max_error": 0.002},
+  "formal": {"bounds": {"p": [0.0, 4.0]}}
+}
