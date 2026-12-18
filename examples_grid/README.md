@@ -41,8 +41,8 @@ What is checked, beyond the certificate:
 - **`--selftest` exercises the congested quadratic path** (no stock
   case has both quadratic costs and a binding line): ieee14 with line
   1–2 capped at 80 MW; the active-set answer matches an independent
-  SLSQP solve of the same QP to the stated tolerance, the cap binds,
-  and congestion separates the prices.
+  trust-constr solve of the same QP to the stated tolerance, the cap
+  binds, and congestion separates the prices.
 
 ```sh
 python3 sel2rtl/examples_grid/reference.py             # both cases + JSON
@@ -84,10 +84,25 @@ well as a slower one. That measured rate is the plan's named risk
 python3 sel2rtl/examples_grid/run_dual.py
 ```
 
+## Milestone 2 — DC flow in RTL (done)
+
+`flow5.sel` is the shift-factor product as hardware: the whole 6×5
+PTDF matrix baked into Q8.16 constants, one multiply-add row per line,
+one flow vector per clock. slice holds the build to its usual referees
+— the exact integer reference in the generated testbench, Icarus
+(65 steps bit-exact), and SEL's own float answer (max drift 5.6e-05,
+bound 1e-3). On top of that, `run_flow.py` drives the stream to the
+operating point the market actually solved to (milestone-0 dispatch
+minus load) and reads the flows off the RTL trace: all six lines within
+0.005 MW of `pjm5_reference.json`, the binding line carrying −240.00 MW
+on its 240 MW limit — congestion you can watch in a waveform.
+
+```sh
+python3 sel2rtl/examples_grid/run_flow.py
+```
+
 ## The ladder ahead
 
-2. **DC flow in RTL** — shift-factor matrix–vector products through
-   `slice`, bit-exact against the integer reference.
 3. **Uncongested dispatch in RTL** — prices as a register, one bus
    price proved equal across buses.
 4. **Congested LMPs** — the 5-bus with its 240 MW limit priced in

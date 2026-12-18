@@ -265,7 +265,8 @@ def selftest():
     """Exercise the congested quadratic path (no stock case binds a line
     with quadratic costs): ieee14 with line 1-2 capped at 80 MW. The
     active-set answer must satisfy the certificate AND match an
-    independent SLSQP solve of the same QP on the primal objective."""
+    independent trust-constr solve of the same QP on the primal
+    objective."""
     import dataclasses as dc
 
     from scipy.optimize import Bounds, LinearConstraint, minimize
