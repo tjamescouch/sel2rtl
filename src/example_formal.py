@@ -20,7 +20,7 @@ EX = ROOT / "examples_slice"
 OUT = ROOT / "out"
 
 sys.path.insert(0, str(HERE))
-import formal  # noqa: E402
+from sel2rtl import formal  # noqa: E402
 
 BUILDS = [
     ("fir.json", "fir.sel", "fir8"),

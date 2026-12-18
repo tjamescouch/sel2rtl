@@ -27,8 +27,8 @@ EX = ROOT / "examples_slice"
 OUT = ROOT / "out"
 
 sys.path.insert(0, str(HERE))
-import equiv  # noqa: E402
-import slice as sl  # noqa: E402
+from sel2rtl import equiv  # noqa: E402
+from sel2rtl import slice as sl  # noqa: E402
 
 # (sidecar, sel, build, format override or None)
 BUILDS = [

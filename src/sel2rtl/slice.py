@@ -65,7 +65,9 @@ import math
 import pathlib
 import sys
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "sel" / "src"))
+_dev_sel = pathlib.Path(__file__).resolve().parent.parent.parent.parent / "sel" / "src"
+if _dev_sel.is_dir():  # sibling dev checkout; installed sel wins otherwise
+    sys.path.insert(0, str(_dev_sel))
 
 import sel  # noqa: E402
 import sel.nodes as N  # noqa: E402

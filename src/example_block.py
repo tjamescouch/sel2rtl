@@ -536,7 +536,7 @@ print(f"Wrote {out_dir / 'block4.v'} and {out_dir / 'block4_tb.v'}")
 # block_seq traces int_block onto a schedule, proves the schedule replays
 # int_block exactly on every test and the 200-sample sweep, and emits the
 # engine with the same ports as block4.
-import block_seq
+from sel2rtl import block_seq
 
 P = dict(S=S, NF=NF, DH=DH, H=H, FRAC=FRAC, ZSHIFT=ZSHIFT, Q26=Q26, SC=SC,
          ELO=ELO, ELUT=ELUT, RLUT=RLUT)

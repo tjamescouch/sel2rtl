@@ -36,15 +36,12 @@ Soundness notes:
 """
 from __future__ import annotations
 
-import pathlib
-import sys
 
 import z3
 
-HERE = pathlib.Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
 
-import slice as sl  # noqa: E402
+
+from sel2rtl import slice as sl  # noqa: E402
 
 WIDE = 64        # evaluation width: wide enough that 24-bit words never wrap
 

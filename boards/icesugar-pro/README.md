@@ -36,7 +36,7 @@ make prog        # drag-and-drop: copies onto the iCELink USB volume
 ```
 
 The core is `out/block4_seq.v`, the sequential micro-op engine
-(`src/block_seq.py`): the unrolled block4 synthesized to 256 hardware
+(`src/sel2rtl/block_seq.py`): the unrolled block4 synthesized to 256 hardware
 multipliers against the LFE5U-25F's 28 and 135% of its logic, and
 could never be placed (F26). The engine runs the same computation --
 the schedule ROM is transcribed from the `int_block` integer

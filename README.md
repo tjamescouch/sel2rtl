@@ -42,7 +42,7 @@ You can also paste `sel2rtl/out/mlp_infer.v` + `sel2rtl/out/mlp_tb.v` directly i
 
 ## Two modes: compile after training, or compile the training
 
-`src/slice.py` is a compiler for SEL itself (stage 2 of the compiler
+`src/sel2rtl/slice.py` is a compiler for SEL itself (stage 2 of the compiler
 note; stage 1 was 17 Dec 2026): it reads the `.sel` file's own syntax
 tree and lowers a named recurrence to fixed-point Verilog -- a SEL
 recurrence is already a register update, so `ph[t] = ph[t-1] + ...`
@@ -94,7 +94,7 @@ the three 16-bit builds verify three ways (integer reference, Icarus,
 owaveform).
 
 **Formal, where formal is honest.** The float-shadow check is
-empirical: it tracks one test stream. `src/formal.py` proves the
+empirical: it tracks one test stream. `src/sel2rtl/formal.py` proves the
 universal claim by z3 induction on the lowered op graph -- for EVERY
 stream within the sidecar's declared `formal.bounds`, at every step, no
 intermediate exceeds the word, so the mask never changes a value. The

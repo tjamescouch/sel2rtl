@@ -35,7 +35,7 @@ EX = ROOT / "examples_slice"
 OUT = ROOT / "out"
 
 sys.path.insert(0, str(HERE))
-import slice as sl  # noqa: E402
+from sel2rtl import slice as sl  # noqa: E402
 
 
 def icarus(name: str, expect: str):

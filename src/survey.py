@@ -19,7 +19,7 @@ import sys
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-import slice as sl  # noqa: E402
+from sel2rtl import slice as sl  # noqa: E402
 import sel  # noqa: E402
 import sel.nodes as N  # noqa: E402
 from sel.parser import parse  # noqa: E402
