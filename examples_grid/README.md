@@ -49,9 +49,13 @@ python3 sel2rtl/examples_grid/reference.py             # both cases + JSON
 python3 sel2rtl/examples_grid/reference.py --selftest  # congested QP path
 ```
 
-The committed `pjm5_reference.json` / `ieee14_reference.json` are the
-reference prices later milestones compare against; CI re-runs the
-solver and fails if they drift.
+The committed `*_reference.json` files are the reference prices later
+milestones compare against; CI re-runs the solver and fails if they
+drift. Two more cases join as the ladder needs them: **pjm5q** (pjm5
+with 0.01 $/MW²h on every generator, since dual ascent needs strictly
+convex costs) and **ieee14c** (ieee14 with an **imposed** 80 MW cap on
+line 1-2 — the source data has no limits, and cases.py says so), both
+certified by the same solver.
 
 ## Milestone 1 — the iteration, in SEL (done)
 
@@ -130,12 +134,36 @@ steps bit-exact, SEL float within 5.1e-5):
 python3 sel2rtl/examples_grid/run_dispatch.py
 ```
 
+## Milestone 4 — congested LMPs in hardware (done)
+
+`lmp5.sel` / `lmp14.sel` run the full projected dual ascent: the energy
+price and both line-multiplier vectors as Q8.16 registers, every
+projection a relu, 58 (resp. 37) multiplier sites. Icarus runs 2000
+(resp. 1001) steps bit-exact. The runner reads the market off the
+registers and holds it to the certified references:
+
+- **pjm5q**: five bus prices within 7.8e-5 $/MWh at rest; the mu
+  register for line 4–5's *lower* limit charged at 44.52 $/MWh with
+  line 1–2's registers empty — congestion located, not just present —
+  and the reconstructed flow on 240 MW; then +50 MW of load at step
+  1200 with no reset walks all five prices to a fresh certified
+  reference of the stepped case within 1.1e-4 $/MWh.
+- **ieee14c**: fourteen bus prices within 5.6e-4 $/MWh; the imposed
+  80 MW cap priced at 14.10 $/MWh on line 1–2's upper side, every other
+  register empty.
+
+The binding-side check is generic: the runner asserts that *exactly*
+the reference's binding lines carry charge, on the certified side, at
+the certified price.
+
+```sh
+python3 sel2rtl/examples_grid/run_lmp.py
+```
+
 ## The ladder ahead
 
-4. **Congested LMPs** — the 5-bus with its 240 MW limit priced in
-   hardware; the 14-bus with an imposed, documented limit.
 5. **Tracking dispatch** — load steps without reset, on the ECP5 board
-   path.
+   path (the no-reset half is done: see milestones 3 and 4).
 6. **Release** — README hero, measured cost, the refused proofs named.
 7. *(stretch)* AC corrections.
 

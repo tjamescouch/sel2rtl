@@ -147,4 +147,14 @@ PJM5Q = dataclasses.replace(
     PJM5, name="pjm5q",
     gen_c2=np.full(5, 0.01 * PJM5.base_mva * PJM5.base_mva))
 
-CASES = {c.name: c for c in (PJM5, PJM5Q, IEEE14)}
+# The IEEE 14-bus source data has no line limits, so a congested
+# variant must impose one and say so: IEEE14C caps line 1-2 (the
+# heaviest-loaded line, 149.5 MW in the uncongested base case) at
+# 80 MW. The number is ours, not the archive's; it exists to make the
+# 14-bus case price congestion, and every artifact that uses it says
+# "imposed".
+_lim = IEEE14.line_limit.copy()
+_lim[0] = 80.0 / IEEE14.base_mva
+IEEE14C = dataclasses.replace(IEEE14, name="ieee14c", line_limit=_lim)
+
+CASES = {c.name: c for c in (PJM5, PJM5Q, IEEE14, IEEE14C)}
