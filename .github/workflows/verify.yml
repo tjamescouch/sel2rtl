@@ -84,7 +84,15 @@ jobs:
       - name: Transformer on the board (iCESugar-Pro top, both simulators)
         run: cd sel2rtl/boards/icesugar-pro && make sim
 
-      - name: slice, both modes (post-training PLL, pre-training learner)
+      - name: slice, both modes (PLL, FIR, state-space, scalar + vector learners)
         run: |
           python3 sel2rtl/src/example_slice.py
           cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/src/verify_slice.mjs
+
+      # the survey tracks sel's corpus, which moves on its own: CI runs
+      # it (a crash or an internal error is a failure) but does not pin
+      # the table -- the committed doc is a dated snapshot
+      - name: slice survey over sel's examples corpus
+        run: |
+          python3 sel2rtl/src/survey.py
+          ! grep -q "an internal error" sel2rtl/docs/slice_survey.md

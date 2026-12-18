@@ -1,0 +1,24 @@
+-- An 8-tap FIR filter, compiled from the SEL recurrence that defines
+-- it. `fit` solves the taps in software against a measured response
+-- (post-training mode); slice bakes the witness's whole VECTOR into
+-- the datapath as constants -- one multiplier per tap -- and the deep
+-- samples x[t-1-i] become a delay line of registers.
+--
+-- The stream must end in silence: SEL indexes a stream cyclically
+-- where the hardware's pre-history is zeros, so the two answers agree
+-- on every step exactly when the last max-lag samples are zero.
+-- slice refuses the build otherwise.
+
+T = 300
+K = 7
+
+-- The 0 * y[t-1] term is SEL's price of admission: a definition that
+-- reads none of its own past is a map, not a recurrence, and SEL
+-- refuses to run it. In hardware it is a multiply by the constant
+-- zero feeding the output register -- stated, not hidden.
+fir(x, h) = y
+  where y[t: 0..T] = 0.0 * y[t-1] + (+[i: 0..K] (h[i] * x[t-1-i]))
+        y[0] = 0
+
+fit = @[h: [8]] (+[t] ((target[t] - fir(x, h)[t])^2)) / T
+fit via lbfgs

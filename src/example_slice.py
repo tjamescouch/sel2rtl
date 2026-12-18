@@ -61,6 +61,56 @@ def pll_data():
     return {"y": y.tolist(), "theta": theta.tolist()}
 
 
+def fir_true_taps():
+    # a smooth 8-tap lowpass, the "measured system" fit recovers
+    return [0.08, 0.15, 0.22, 0.26, 0.22, 0.15, 0.08, 0.03]
+
+
+def fir_data():
+    rng = np.random.default_rng(3)
+    T = 301
+    h = np.array(fir_true_taps())
+    x = rng.uniform(-1, 1, T)
+    x[-8:] = 0.0                     # the silence the deep lags require
+    target = np.zeros(T)
+    for t in range(T):
+        acc = 0.0
+        for i in range(8):
+            j = t - 1 - i
+            acc += h[i] * (x[j] if j >= 0 else 0.0)
+        target[t] = acc
+    return {"x": x.tolist(), "target": target.tolist()}
+
+
+def ss_true():
+    return ([[0.9, 0.1], [-0.15, 0.85]], [[0.5], [0.25]])
+
+
+def ss_data():
+    rng = np.random.default_rng(5)
+    T = 401
+    A, B = (np.array(m) for m in ss_true())
+    u = rng.uniform(-1, 1, (T, 1))
+    xs = np.zeros((T, 2))
+    for t in range(1, T):
+        xs[t] = A @ xs[t - 1] + (B @ u[t - 1])
+    return {"u": u.tolist(), "xs": xs.tolist()}
+
+
+def lms_targets():
+    return [0.6, -0.3, 0.2, -0.5], [-0.4, 0.7, -0.2, 0.3]
+
+
+def lms_data():
+    rng = np.random.default_rng(11)
+    N = 601
+    x = rng.uniform(-1, 1, (N, 4))
+    wa, wb = (np.array(w) for w in lms_targets())
+    w_true = np.where(np.arange(N)[:, None] < 300, wa, wb)
+    yt = (w_true * x).sum(axis=1)
+    return {"x": x.tolist(), "yt": yt.tolist()}
+
+
 def learn_data():
     rng = np.random.default_rng(7)
     N = 601
@@ -125,14 +175,90 @@ def main():
           f"{rep['max_error_vs_sel']:.2g} (bound {rep['error_bound']})")
     icarus("gd_learner16", "RTL OK")
 
+    # ------------------------- post-training with a VECTOR witness: FIR
+    sidecar = json.loads((EX / "fir.json").read_text())
+    data = fir_data()
+    rep = sl.build(EX / "fir.sel", sidecar, OUT, data)
+    taps = rep["solved_constants"]["h"]
+    true = fir_true_taps()
+    worst_tap = max(abs(a - b) for a, b in zip(taps, true))
+    assert worst_tap < 1e-3, worst_tap
+    print(f"post-training fir8: 8 solved taps match the generating filter "
+          f"to {worst_tap:.2g}; max error vs SEL "
+          f"{rep['max_error_vs_sel']:.2g} (bound {rep['error_bound']})")
+    icarus("fir8", "RTL OK")
+
+    # a deep-lag build whose stream does not end in silence is refused:
+    # SEL indexes cyclically, the hardware's pre-history is zeros
+    loud = dict(data)
+    loud["x"] = list(data["x"])
+    loud["x"][-1] = 0.5
+    try:
+        sl.build(EX / "fir.sel", sidecar, OUT, loud)
+        raise AssertionError("a loud-tailed stream was not refused")
+    except sl.Refuse as e:
+        assert "cyclically" in str(e), str(e)
+        print(f"refused loud tail: {str(e)[:84]}")
+
+    # --------------------- pre-training with VECTOR state: the LMS learner
+    sidecar = json.loads((EX / "learnvec.json").read_text())
+    data = lms_data()
+    rep = sl.build(EX / "learnvec.sel", sidecar, OUT, data)
+    print(f"pre-training lms4: {rep['steps']} steps, 4 weight registers, "
+          f"max error vs SEL {rep['max_error_vs_sel']:.2g} "
+          f"(bound {rep['error_bound']})")
+    icarus("lms4", "RTL OK")
+
+    # the chip re-learns with vector state: target flips at step 300
+    d = sl.read_function((EX / "learnvec.sel").read_text(), "learn",
+                         sidecar["streams"], {"lr": 0.05}, 24, 16, "lms4")
+    tr = sl.reference_run(d, sl._flatten_streams(sidecar["streams"], data))
+    S = 1 << 16
+    w_true_a, w_true_b = lms_targets()
+    mid = [tr[f"w__{i}"][298] / S for i in range(4)]
+    end = [tr[f"w__{i}"][-1] / S for i in range(4)]
+    assert all(abs(m - w) < 0.05 for m, w in zip(mid, w_true_a)), mid
+    assert all(abs(e - w) < 0.05 for e, w in zip(end, w_true_b)), end
+    print(f"on-chip re-learning, 4 registers: {[round(m, 2) for m in mid]} "
+          f"at step 299 -> {[round(e, 2) for e in end]} after the flip")
+
+    # a 16-bit build of the vector learner: 16x16 products fit
+    # owaveform's 32-bit evaluator, so the three-way check (reference,
+    # Icarus, owaveform) runs on this one too -- verify_slice.mjs
+    sidecar16 = json.loads((EX / "learnvec.json").read_text())
+    sidecar16["name"] = "lms416"
+    sidecar16["format"] = {"width": 16, "fraction": 10}
+    sidecar16["float_check"]["max_error"] = 0.05
+    rep = sl.build(EX / "learnvec.sel", sidecar16, OUT, data)
+    print(f"16-bit lms4 (for owaveform): max error vs SEL "
+          f"{rep['max_error_vs_sel']:.2g} (bound {rep['error_bound']})")
+    icarus("lms416", "RTL OK")
+
+    # ------------- post-training with MATRIX witnesses: the plant model
+    sidecar = json.loads((EX / "ss.json").read_text())
+    data = ss_data()
+    rep = sl.build(EX / "ss.sel", sidecar, OUT, data)
+    A_hat = np.array(rep["solved_constants"]["Am"])
+    A_true = np.array(ss_true()[0])
+    worst_A = float(np.max(np.abs(A_hat - A_true)))
+    assert worst_A < 1e-4, worst_A
+    print(f"post-training ss2: identified A matches the plant to "
+          f"{worst_A:.2g}; max error vs SEL {rep['max_error_vs_sel']:.2g} "
+          f"(bound {rep['error_bound']})")
+    icarus("ss2", "RTL OK")
+
     # ---------------------------------------------------- refusals, by name
     refusals = [
         ("exp", "f(y) = a\n  where a[t: 0..9] = exp(a[t-1]) + y[t-1]\n        a[0] = 0",
          "the call to 'exp'"),
-        ("lag two", "f(y) = a\n  where a[t: 0..9] = a[t-2] + y[t-1]\n        a[0] = 0",
+        ("unfoldable lag", "f(y) = a\n  where a[t: 0..9] = a[t-h] + y[t-1]\n        a[0] = 0",
          "cannot compile the lag"),
-        ("division", "f(y) = a\n  where a[t: 0..9] = a[t-1] / 2 + y[t-1]\n        a[0] = 0",
-         "cannot compile '/'"),
+        ("division by state",
+         "f(y) = a\n  where a[t: 0..9] = y[t-1] / a[t-1] + 1\n        a[0] = 1",
+         "division by a stream or state"),
+        ("an indexed family",
+         "f(y) = a\n  where a[i: 0..2, t: 0..9] = a[i, t-1] + y[t-1]\n        a[i, 0] = 0",
+         "carry the vector whole"),
         ("same-step helper",
          "f(y) = a\n  where e[t: 0..9] = y[t-1] + 1\n        a[t: 0..9] = a[t-1] + e[t]\n        a[0] = 0",
          "has no base case"),
@@ -144,6 +270,22 @@ def main():
         except sl.Refuse as e:
             assert want in str(e), (label, str(e))
             print(f"refused {label}: {str(e)[:84]}")
+
+    # what stage 2 stopped refusing, pinned the other way: a[t-2] is a
+    # delay register now, and /2 is a multiply by the reciprocal -- the
+    # lowering must agree with SEL on both
+    deep_src = ("f(y) = a\n"
+                "  where a[t: 0..9] = a[t-2] + y[t-1] - y[t-3] / 2\n"
+                "        a[0] = 0")
+    dd = sl.read_function(deep_src, "f", ["y"], {}, 24, 16, "deep")
+    ys = [0.5, -0.25, 1.0, 0.75, -0.5, 0.25, 1.0, 0.0, 0.0, 0.0]
+    tr = sl.reference_run(dd, {"y": ys})
+    flr = sl.float_run(dd, {"y": ys})
+    worst = max(abs(g / 65536.0 - fv)
+                for g, fv in zip(tr["a"], flr["a"]))
+    assert worst < 1e-3, worst
+    print(f"deep lags + constant division compile: a[t-2], y[t-3], /2 "
+          f"(drift vs float {worst:.2g})")
 
     # --------------------------------------- refusals found by review (F60)
     # a recurrence whose SEL answer blows up: the error is NaN, and NaN

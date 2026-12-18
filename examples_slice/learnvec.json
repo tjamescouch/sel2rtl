@@ -1,0 +1,9 @@
+{
+  "name": "lms4",
+  "function": "learn",
+  "streams": [{"name": "x", "size": 4}, "yt"],
+  "constants": {"lr": 0.05},
+  "format": {"width": 24, "fraction": 16},
+  "float_check": {"call": "learn(x, yt, {lr})", "register": "w__0",
+                  "max_error": 0.005}
+}

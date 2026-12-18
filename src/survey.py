@@ -1,0 +1,204 @@
+"""survey: run slice's frontend over every .sel file in sel's own
+examples corpus and report, function by function, what lowers to a
+fixed-point op graph and what is refused -- by name.
+
+    python3 sel2rtl/src/survey.py          # rewrites docs/slice_survey.md
+
+This is the honest form of "arbitrary SEL programs": not a claim, a
+generated table. A row that compiles means the STRUCTURE lowers (the
+recurrence, its ops, its indexing); building real hardware still needs
+a sidecar (word format, streams, data) and the referee checks a build
+runs. Parameters are guessed by usage -- indexed ones become streams,
+bare ones become constants -- so a refusal can name the guess, not the
+program; the table says which.
+"""
+import collections
+import pathlib
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import slice as sl  # noqa: E402
+import sel  # noqa: E402
+import sel.nodes as N  # noqa: E402
+from sel.parser import parse  # noqa: E402
+
+SEL_ROOT = pathlib.Path(sel.__file__).resolve().parent.parent.parent
+EXAMPLES = SEL_ROOT / "examples" / "files"
+
+
+def _uses_index(fn, pname):
+    """Is parameter pname ever read as pname[...] inside fn's where/body?"""
+    hit = [False]
+
+    def walk(e):
+        if e is None or isinstance(e, (str, float, int)):
+            return
+        if isinstance(e, N.Index) and isinstance(e.base, N.Name) \
+                and e.base.id == pname:
+            hit[0] = True
+        for f in getattr(e, "__dataclass_fields__", {}):
+            v = getattr(e, f)
+            if isinstance(v, (list, tuple)):
+                for x in v:
+                    walk(x)
+            else:
+                walk(v)
+
+    walk(fn.body)
+    for d in fn.where or []:
+        walk(d.body)
+    return hit[0]
+
+
+def candidates(src):
+    """(function, has_recurrence) pairs: functions whose where-block
+    holds at least one BindIn-indexed definition."""
+    mod = parse(src)
+    out = []
+    for d in mod:
+        if getattr(d, "params", None) is None or not getattr(d, "where", None):
+            continue
+        rec = any(dd.index and isinstance(dd.index[0], (N.BindIn, N.Name))
+                  for dd in d.where if dd.index is not None
+                  and dd.params is None)
+        if rec:
+            out.append(d)
+    return out
+
+
+def classify(msg):
+    """Fold a refusal message onto its construct, for the summary."""
+    for key, label in [
+        ("cannot compile the call to", "an uncompiled function"),
+        ("cannot compile '", "an uncompiled operator"),
+        ("cannot compile a ", "an uncompiled node"),
+        ("cannot compile the lag", "a non-constant lag"),
+        ("division by a stream", "division by a signal"),
+        ("carry the vector whole", "an indexed family"),
+        ("indexes; a recurrence carries", "an indexed family"),
+        ("has no base case", "a same-step helper"),
+        ("used without an index", "a whole-array read"),
+        ("shape mismatch", "a shape mismatch"),
+        ("neither a stream nor a constant", "a parameter guess"),
+        ("unknown name", "a name outside the function"),
+        ("does not fold", "a non-constant bound or index"),
+        ("only simple name", "computed indexing"),
+        ("takes one index", "element indexing"),
+        ("samples the input being applied", "a same-step sample"),
+        ("refers to the value being computed", "a same-step read"),
+        ("sum's body must be scalar", "a vector-bodied sum"),
+        ("needs a lo..hi range", "an inferred range"),
+        ("must be a constant", "a non-constant base case"),
+        ("must fold to constants", "a non-constant base case"),
+        ("must be [0] = value", "a shifted base case"),
+        ("must share one time index", "two time indexes"),
+        ("only indexed definitions", "a plain helper definition"),
+        ("only a sum over one", "a multi-index sum"),
+        ("only a constant matrix", "a function application"),
+        ("is a scalar constant and cannot be indexed", "a parameter guess"),
+    ]:
+        if key in msg:
+            return label
+    return "other"
+
+
+def main():
+    rows = []
+    counts = collections.Counter()
+    files = sorted(EXAMPLES.rglob("*.sel"))
+    for f in files:
+        src = f.read_text()
+        try:
+            fns = candidates(src)
+        except Exception as e:  # noqa: BLE001 -- a parse error is a row
+            rows.append((f, "(parse)", f"parse error: {e}"))
+            counts["a parse error"] += 1
+            continue
+        for fn in fns:
+            streams = [p for p in fn.params if _uses_index(fn, p)]
+            consts = {p: 0.5 for p in fn.params if p not in streams}
+            try:
+                d = sl.read_function(src, fn.name, streams, consts,
+                                     24, 16, "probe")
+                rows.append((f, fn.name,
+                             f"compiles: {len(d.regs)} register(s), "
+                             f"{sl.mul_count(d)} multiplier/table site(s)"))
+                counts["compiles"] += 1
+            except sl.Refuse as e:
+                rows.append((f, fn.name, f"refused: {e}"))
+                counts[classify(str(e))] += 1
+            except Exception as e:  # noqa: BLE001 -- surveys never crash
+                rows.append((f, fn.name, f"error: {type(e).__name__}: {e}"))
+                counts["an internal error"] += 1
+
+    total = sum(counts.values())
+    lines = [
+        "# slice over sel's examples corpus",
+        "",
+        "Generated by `src/survey.py` -- run it to regenerate; do not edit.",
+        "",
+        f"Every function with a recurrence in `sel/examples/files` "
+        f"({len(files)} files), fed to slice's frontend with its "
+        "parameters guessed by usage (indexed -> stream, bare -> "
+        "constant 0.5). **A `compiles` row means the structure lowers "
+        "to a fixed-point op graph**; real hardware still needs a "
+        "sidecar and the referee checks a build runs. A refusal names "
+        "the first construct slice cannot vouch for -- sometimes that "
+        "construct is the parameter guess, not the program.",
+        "",
+        f"## Summary ({total} functions)",
+        "",
+        "| outcome | functions |",
+        "|---|---|",
+    ]
+    for key, n in counts.most_common():
+        lines.append(f"| {key} | {n} |")
+    lines += [
+        "",
+        "## Every function",
+        "",
+        "| file | function | outcome |",
+        "|---|---|---|",
+    ]
+    for f, fname, msg in rows:
+        rel = f.relative_to(EXAMPLES)
+        msg = msg.replace("|", "\\|")
+        if len(msg) > 140:
+            msg = msg[:137] + "..."
+        lines.append(f"| {rel} | {fname} | {msg} |")
+    # ---- what DOES compile, as built: the shipped corpus's reports
+    import json
+    reports = sorted((HERE.parent / "out").glob("*_report.json"))
+    lines += [
+        "",
+        "## The shipped corpus, as built",
+        "",
+        "`src/example_slice.py` builds these from .sel + sidecar alone "
+        "(reports read from `out/`; every build is held to the integer "
+        "reference bit-for-bit in Icarus and to SEL's own float answer):",
+        "",
+        "| build | mode | format | steps | registers | mul/table sites "
+        "| max error vs SEL |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for r in reports:
+        j = json.loads(r.read_text())
+        lines.append(
+            f"| {j['name']} | {j['mode']} | Q{j['width'] - j['fraction']}."
+            f"{j['fraction']} | {j['steps']} | {len(j['registers'])} | "
+            f"{j['multipliers_or_tables']} | {j['max_error_vs_sel']:.2g} |")
+    if not reports:
+        lines.append("| (run example_slice.py first) | | | | | | |")
+
+    out = HERE.parent / "docs" / "slice_survey.md"
+    out.write_text("\n".join(lines) + "\n")
+    print(f"{total} functions surveyed; "
+          f"{counts['compiles']} compile; wrote {out.relative_to(HERE.parent)}")
+    for key, n in counts.most_common(8):
+        print(f"  {key}: {n}")
+
+
+if __name__ == "__main__":
+    main()

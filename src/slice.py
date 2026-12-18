@@ -1,4 +1,4 @@
-"""slice: compile a SEL recurrence into fixed-point Verilog -- stage 1.
+"""slice: compile a SEL recurrence into fixed-point Verilog -- stage 2.
 
 A SEL recurrence is already a register update: in
 
@@ -11,10 +11,26 @@ fixed-point op graph, and emits the integer reference and the Verilog
 from that one lowering. Two modes:
 
   post-training  the sidecar names a selection to SOLVE; the witness's
-                 values become hardware constants (gains, weights).
+                 values become hardware constants (gains, weights,
+                 filter taps -- scalars or whole vectors).
   pre-training   no solve: the learning step is itself a recurrence in
                  the program, so the weights become registers and the
                  chip keeps updating them, one step per clock.
+
+Stage 2 (18 Dec 2026) widens what one lowering covers:
+  - VECTOR STATE: w[i: 0..K, t: 0..N] unrolls to per-element registers
+    at lowering time, so every backend still sees scalars;
+  - SUMS: +[i: lo..hi] unrolls to an adder chain (masked two's-
+    complement addition is associative, so the chain's shape cannot
+    split the referees);
+  - DEEP LAGS: x[t-1-k] and a[t-2] become delay-line registers, reset
+    to zero for streams and to the base case for state;
+  - VECTOR STREAMS: a stream may carry a vector per step (declared
+    with a size in the sidecar), one input port per element;
+  - relu, literal powers (x^2), and division by a CONSTANT, lowered to
+    a multiply by the reciprocal -- the same graph runs in the
+    reference, the float shadow and the RTL, and the check against
+    SEL's own float answer judges the approximation.
 
 Honesty rules (the compiler-for-SEL note, 17 Dec 2026):
   - it reads the program: change the equation, the hardware changes;
@@ -31,11 +47,15 @@ Honesty rules (the compiler-for-SEL note, 17 Dec 2026):
   - sin is a 1024-entry table indexed by (x * K) >> 2F mod 1024 with
     K = round(1024/(2*pi) * 2^F): bit-exact between reference and RTL
     by construction, and only approximately 2*pi-periodic for large
-    arguments -- stated here, not hidden.
+    arguments -- stated here, not hidden;
+  - SEL indexes a stream cyclically, the hardware's pre-history is
+    zeros: they agree on every step exactly when the stream's last
+    max-lag samples are zero, so a deep-lag build whose streams do not
+    end in silence is refused rather than checked on a subset.
 
-Supported today: scalar recurrences over + - * and sin, same-step
-helper wires, streams sampled at t-1, constants from the sidecar or a
-witness. Everything else is a refusal, each with a test.
+Still refused, each with a test: two space indexes on one definition,
+a lag that does not fold to a constant, division by a stream or by
+state, exp, same-step helpers (SEL refuses them too).
 """
 from __future__ import annotations
 
@@ -61,73 +81,284 @@ class Refuse(Exception):
 # ---------------------------------------------------------------- op graph
 @dataclasses.dataclass(frozen=True)
 class Op:
-    kind: str                  # const | in | reg | wire | add | sub | mul | neg | sin
+    kind: str    # const | in | reg | add | sub | mul | neg | sin | relu
     a: object = None
-    b: object = None
+    b: object = None          # for in/reg: the extra delay (int, 0 = none)
 
 
-def _is_prev(idx, tname):
-    return (isinstance(idx, N.BinOp) and idx.op == "-"
-            and isinstance(idx.left, N.Name) and idx.left.id == tname
-            and isinstance(idx.right, N.Num) and idx.right.text == "1")
+def _elem(name: str, e: int) -> str:
+    return f"{name}__{e}"
 
 
-def _is_now(idx, tname):
-    return isinstance(idx, N.Name) and idx.id == tname
+# ------------------------------------------------------------- small folds
+def _fold(expr, ctx, ienv, modc):
+    """Evaluate expr to a float using space binders (ienv), module
+    constants (modc) and sidecar scalars; None when it does not fold."""
+    if isinstance(expr, N.Num):
+        return float(expr.text)
+    if isinstance(expr, N.Name):
+        if expr.id in ienv:
+            return float(ienv[expr.id])
+        if expr.id in modc:
+            return float(modc[expr.id])
+        k = ctx.get(expr.id)
+        if k is not None and k[0] == "const":
+            return float(k[1])
+        return None
+    if isinstance(expr, N.Neg):
+        v = _fold(expr.expr, ctx, ienv, modc)
+        return None if v is None else -v
+    if isinstance(expr, N.BinOp) and expr.op in ("+", "-", "*", "/", "^"):
+        a = _fold(expr.left, ctx, ienv, modc)
+        b = _fold(expr.right, ctx, ienv, modc)
+        if a is None or b is None:
+            return None
+        if expr.op == "+":
+            return a + b
+        if expr.op == "-":
+            return a - b
+        if expr.op == "*":
+            return a * b
+        if expr.op == "/":
+            return a / b if b != 0 else None
+        return a ** b
+    return None
 
 
-def lower(expr, ctx, where_of: str):
-    """SEL expression -> op tree. ctx: name -> ('const', v) | ('stream',)
-    | ('reg',) | ('wire',); where_of names the definition for refusals."""
+def _fold_int(expr, ctx, ienv, modc):
+    v = _fold(expr, ctx, ienv, modc)
+    if v is None or not float(v).is_integer():
+        return None
+    return int(v)
+
+
+def _lag_of(idx, tname, ctx, ienv, modc):
+    """idx == tname - k for a constant k >= 0 -> k; else None.
+    Handles t, t-1, t-1-i and t-(1+i) with i a bound space index."""
+    if isinstance(idx, N.Name) and idx.id == tname:
+        return 0
+    if isinstance(idx, N.BinOp) and idx.op == "-":
+        inner = _lag_of(idx.left, tname, ctx, ienv, modc)
+        if inner is not None:
+            k = _fold_int(idx.right, ctx, ienv, modc)
+            if k is not None:
+                return inner + k
+    return None
+
+
+def _domain(bind, ctx, ienv, modc, where_of):
+    d = bind.domain
+    if not (isinstance(d, N.BinOp) and d.op == ".."):
+        raise Refuse(f"the index '{bind.name}' (in '{where_of}') needs a "
+                     "lo..hi range to compile")
+    lo = _fold_int(d.left, ctx, ienv, modc)
+    hi = _fold_int(d.right, ctx, ienv, modc)
+    if lo is None or hi is None or hi < lo:
+        raise Refuse(f"the range of '{bind.name}' (in '{where_of}') does not "
+                     "fold to constants")
+    return lo, hi
+
+
+# ----------------------------------------------------------------- lowering
+# A lowered value is a scalar Op or, for SEL's value-level vectors
+# (w[t] a [4], x[t-1] a row), a LIST of Ops -- one per element. The
+# unrolling happens here, so every backend still sees scalars.
+
+def _shape(v):
+    return len(v) if isinstance(v, list) else None
+
+
+def _zip2(a, b, f, where_of, what):
+    sa, sb = _shape(a), _shape(b)
+    if sa is None and sb is None:
+        return f(a, b)
+    if sa is not None and sb is not None:
+        if sa != sb:
+            raise Refuse(f"shape mismatch in {what} (in the definition of "
+                         f"'{where_of}'): [{sa}] against [{sb}]")
+        return [f(x, y) for x, y in zip(a, b)]
+    if sa is None:
+        return [f(a, y) for y in b]
+    return [f(x, b) for x in a]
+
+
+def _sumtree(terms):
+    out = terms[0]
+    for t_ in terms[1:]:
+        out = Op("add", out, t_)
+    return out
+
+
+def lower(expr, ctx, where_of: str, ienv, modc):
+    """SEL expression -> op tree (or a list of them, for a vector).
+    ctx: name -> ('const', v) | ('constv', [v...]) | ('constm', [[v]])
+    | ('stream', size|None) | ('reg', size|None); ienv binds sum
+    indexes to ints; where_of names the definition for refusals."""
     if isinstance(expr, N.Num):
         return Op("const", float(expr.text))
+    if isinstance(expr, N.Vec):
+        return [lower(it, ctx, where_of, ienv, modc) for it in expr.items]
     if isinstance(expr, N.Name):
+        if expr.id in ienv:
+            return Op("const", float(ienv[expr.id]))
+        if expr.id in modc:
+            return Op("const", float(modc[expr.id]))
         k = ctx.get(expr.id)
         if k is None:
             raise Refuse(f"unknown name '{expr.id}' in the definition of '{where_of}'")
         if k[0] == "const":
             return Op("const", k[1])
+        if k[0] == "constv":
+            return [Op("const", float(x)) for x in k[1]]
         raise Refuse(f"'{expr.id}' used without an index in the definition of "
                      f"'{where_of}' -- streams and state are sampled as x[t-1]")
     if isinstance(expr, N.Index):
-        if not isinstance(expr.base, N.Name) or len(expr.args) != 1:
-            raise Refuse(f"only simple x[t-1] / x[t] indexing compiles "
-                         f"(in the definition of '{where_of}')")
-        name, idx, tname = expr.base.id, expr.args[0], ctx["__t__"][1]
-        k = ctx.get(name)
-        if k is None:
-            raise Refuse(f"unknown name '{name}' in the definition of '{where_of}'")
-        if _is_prev(idx, tname):
-            if k[0] == "stream":
-                return Op("in", name)
-            if k[0] in ("reg", "wire"):
-                return Op("reg", name)     # previous value: always the register
-        if _is_now(idx, tname):
-            if k[0] == "wire":
-                return Op("wire", name)
-            raise Refuse(f"'{name}[{tname}]' refers to the value being computed "
-                         f"this step; only helper wires may be read at [{tname}] "
-                         f"(in the definition of '{where_of}')")
-        raise Refuse(f"cannot compile the lag in '{name}[...]' (in the definition "
-                     f"of '{where_of}'): only [{tname}-1] and [{tname}] are supported")
+        return _lower_index(expr, ctx, where_of, ienv, modc)
     if isinstance(expr, N.BinOp):
         if expr.op in ("+", "-", "*"):
-            a = lower(expr.left, ctx, where_of)
-            b = lower(expr.right, ctx, where_of)
+            a = lower(expr.left, ctx, where_of, ienv, modc)
+            b = lower(expr.right, ctx, where_of, ienv, modc)
             kind = {"+": "add", "-": "sub", "*": "mul"}[expr.op]
-            return Op(kind, a, b)
+            return _zip2(a, b, lambda x, y: Op(kind, x, y), where_of,
+                         f"'{expr.op}'")
+        if expr.op == ".":
+            a = lower(expr.left, ctx, where_of, ienv, modc)
+            b = lower(expr.right, ctx, where_of, ienv, modc)
+            if _shape(a) is None or _shape(a) != _shape(b):
+                raise Refuse(f"'.' needs two vectors of one length (in the "
+                             f"definition of '{where_of}')")
+            return _sumtree([Op("mul", x, y) for x, y in zip(a, b)])
+        if expr.op == "/":
+            c = _fold(expr.right, ctx, ienv, modc)
+            if c is None:
+                raise Refuse(f"cannot compile division by a stream or state "
+                             f"(in the definition of '{where_of}'): only "
+                             "division by a constant compiles, as a multiply "
+                             "by its reciprocal")
+            if c == 0.0:
+                raise Refuse(f"division by zero in the definition of '{where_of}'")
+            a = lower(expr.left, ctx, where_of, ienv, modc)
+            r = Op("const", 1.0 / c)
+            return _zip2(a, r, lambda x, y: Op("mul", x, y), where_of, "'/'")
+        if expr.op == "^":
+            n = _fold_int(expr.right, ctx, ienv, modc)
+            if n is None or n < 1 or n > 8:
+                raise Refuse(f"cannot compile '^' (in the definition of "
+                             f"'{where_of}'): only literal integer powers "
+                             "1..8 compile, as repeated multiplies")
+            a = lower(expr.left, ctx, where_of, ienv, modc)
+
+            def pw(x):
+                out = x
+                for _ in range(n - 1):
+                    out = Op("mul", out, x)
+                return out
+            return [pw(x) for x in a] if _shape(a) is not None else pw(a)
         raise Refuse(f"cannot compile '{expr.op}' (in the definition of "
-                     f"'{where_of}'): supported operators are + - *")
+                     f"'{where_of}'): supported operators are + - * / ^ .")
     if isinstance(expr, N.Neg):
-        return Op("neg", lower(expr.expr, ctx, where_of))
+        a = lower(expr.expr, ctx, where_of, ienv, modc)
+        return ([Op("neg", x) for x in a] if _shape(a) is not None
+                else Op("neg", a))
+    if isinstance(expr, N.App):
+        # juxtaposition: a constant MATRIX applied to a vector
+        if isinstance(expr.fn, N.Name):
+            k = ctx.get(expr.fn.id)
+            if k is not None and k[0] == "constm":
+                v = lower(expr.arg, ctx, where_of, ienv, modc)
+                rows = k[1]
+                if _shape(v) != len(rows[0]):
+                    raise Refuse(f"'{expr.fn.id}' is a {len(rows)}x"
+                                 f"{len(rows[0])} matrix applied to a "
+                                 f"[{_shape(v)}] vector (in the definition "
+                                 f"of '{where_of}')")
+                return [_sumtree([Op("mul", Op("const", float(c)), x)
+                                  for c, x in zip(row, v)]) for row in rows]
+        raise Refuse(f"cannot compile the application of "
+                     f"'{getattr(expr.fn, 'id', '?')}' (in the definition of "
+                     f"'{where_of}'): only a constant matrix applies to a "
+                     "vector")
     if isinstance(expr, N.Call):
         fn = expr.fn.id if isinstance(expr.fn, N.Name) else None
-        if fn == "sin" and len(expr.args) == 1:
-            return Op("sin", lower(expr.args[0], ctx, where_of))
+        if fn in ("sin", "relu") and len(expr.args) == 1:
+            a = lower(expr.args[0], ctx, where_of, ienv, modc)
+            return ([Op(fn, x) for x in a] if _shape(a) is not None
+                    else Op(fn, a))
         raise Refuse(f"cannot compile the call to '{fn}' (in the definition of "
-                     f"'{where_of}'): sin is the only supported function")
+                     f"'{where_of}'): sin and relu are the supported functions")
+    if isinstance(expr, N.Binder) and getattr(expr, "kind", None) == "sum":
+        binds = expr.binds
+        if len(binds) != 1 or not isinstance(binds[0], N.BindIn):
+            raise Refuse(f"only a sum over one i: lo..hi index compiles "
+                         f"(in the definition of '{where_of}')")
+        b = binds[0]
+        lo, hi = _domain(b, ctx, ienv, modc, where_of)
+        terms = []
+        for e in range(lo, hi + 1):
+            ienv2 = dict(ienv)
+            ienv2[b.name] = e
+            t_ = lower(expr.body, ctx, where_of, ienv2, modc)
+            if _shape(t_) is not None:
+                raise Refuse(f"a sum's body must be scalar (in the "
+                             f"definition of '{where_of}')")
+            terms.append(t_)
+        return _sumtree(terms)
     raise Refuse(f"cannot compile a {type(expr).__name__} node "
                  f"(in the definition of '{where_of}')")
+
+
+def _lower_index(expr, ctx, where_of, ienv, modc):
+    if not isinstance(expr.base, N.Name):
+        raise Refuse(f"only simple name[...] indexing compiles "
+                     f"(in the definition of '{where_of}')")
+    name, tname = expr.base.id, ctx["__t__"][1]
+    k = ctx.get(name)
+    if k is None:
+        raise Refuse(f"unknown name '{name}' in the definition of '{where_of}'")
+    if len(expr.args) != 1:
+        raise Refuse(f"'{name}' takes one index (in the definition of "
+                     f"'{where_of}'): a vector is carried whole, w[t-1], "
+                     "not element by element")
+
+    if k[0] == "constv":
+        e = _fold_int(expr.args[0], ctx, ienv, modc)
+        if e is None:
+            raise Refuse(f"the index of '{name}' (in the definition of "
+                         f"'{where_of}') does not fold to a constant")
+        if not (0 <= e < len(k[1])):
+            raise Refuse(f"'{name}[{e}]' is out of range (in the definition "
+                         f"of '{where_of}'): '{name}' has {len(k[1])} entries")
+        return Op("const", float(k[1][e]))
+    if k[0] == "const":
+        raise Refuse(f"'{name}' is a scalar constant and cannot be indexed "
+                     f"(in the definition of '{where_of}')")
+    if k[0] == "constm":
+        raise Refuse(f"'{name}' is a constant matrix: apply it to a vector, "
+                     f"{name} v (in the definition of '{where_of}')")
+
+    g = _lag_of(expr.args[0], tname, ctx, ienv, modc)
+    if g is None:
+        raise Refuse(f"cannot compile the lag in '{name}[...]' (in the "
+                     f"definition of '{where_of}'): the time index must "
+                     f"be {tname} minus a constant")
+    size = k[1]
+    if k[0] == "stream":
+        if g < 1:
+            raise Refuse(f"'{name}[{tname}]' samples the input being applied "
+                         f"this step (in the definition of '{where_of}'): "
+                         f"streams are sampled at {tname}-1 or earlier")
+        if size is None:
+            return Op("in", name, g - 1)
+        return [Op("in", _elem(name, e), g - 1) for e in range(size)]
+    if k[0] == "reg":
+        if g < 1:
+            raise Refuse(f"'{name}[{tname}]' refers to the value being computed "
+                         f"this step; state is sampled at {tname}-1 or earlier "
+                         f"(in the definition of '{where_of}')")
+        if size is None:
+            return Op("reg", name, g - 1)
+        return [Op("reg", _elem(name, e), g - 1) for e in range(size)]
+    raise AssertionError(k[0])
 
 
 # ------------------------------------------------------------------ front
@@ -136,81 +367,175 @@ class Design:
     name: str
     width: int
     frac: int
-    streams: list
-    consts: dict               # name -> float
-    wires: list                # (name, Op) in evaluation order
-    regs: list                 # (name, Op, base_float)
+    streams: list              # flattened port names, in port order
+    consts: dict               # name -> float | [float...]
+    regs: list                 # (flat name, Op, base_float)
+    sdelay: dict               # flat stream name -> extra delays needed
+    rdelay: dict               # flat reg name -> extra delays needed
     src: str
+
+
+def _module_consts(mod):
+    """Top-level `K = 4` definitions: the numbers range bounds fold over."""
+    out = {}
+    for d in mod:
+        if (getattr(d, "params", None) is None
+                and getattr(d, "index", None) is None
+                and getattr(d, "name", None) is not None
+                and getattr(d, "body", None) is not None):
+            v = _fold(d.body, {}, {}, out)
+            if v is not None:
+                out[d.name] = v
+    return out
+
+
+def _stream_decl(s):
+    """A sidecar stream entry: 'x' (scalar) or {'name': 'x', 'size': 4}."""
+    if isinstance(s, str):
+        return s, None
+    return s["name"], int(s["size"])
 
 
 def read_function(src: str, fn_name: str, streams: list, consts: dict,
                   width: int, frac: int, name: str) -> Design:
     mod = parse(src)
+    modc = _module_consts(mod)
     fns = [d for d in mod if getattr(d, "name", None) == fn_name
            and getattr(d, "params", None) is not None]
     if not fns:
         raise Refuse(f"no function named '{fn_name}' in the program")
     fn = fns[0]
+    snames = [_stream_decl(s)[0] for s in streams]
     for p in fn.params:
-        if p not in streams and p not in consts:
+        if p not in snames and p not in consts:
             raise Refuse(f"parameter '{p}' of '{fn_name}' is neither a stream "
                          "nor a constant in the sidecar")
 
+    # classify the where-block: one time index per recurrence. A vector
+    # is carried WHOLE (w[t-1] is a [4]) -- that is SEL's own idiom;
+    # SEL refuses the indexed-family spelling w[i: .., t: ..] too.
     bodies, bases, order = {}, {}, []
     tname = None
     for d in fn.where:
         if d.params is not None or d.index is None:
             raise Refuse(f"only indexed definitions compile; '{d.name}' "
                          f"(in '{fn_name}') is not one")
-        idx = d.index[0]
-        if isinstance(idx, N.BindIn):
+        idx = list(d.index)
+        if len(idx) != 1:
+            raise Refuse(f"'{d.name}' (in '{fn_name}') has {len(idx)} "
+                         "indexes; a recurrence carries one time index -- "
+                         "for vector state carry the vector whole: "
+                         f"{d.name}[t] = ... with {d.name}[0] = [...], as "
+                         "SEL itself requires")
+        # the time index may carry a domain (x[t: 0..T]) or not (x[t]
+        # with the range inferred): the hardware runs as long as the
+        # stream does either way
+        tn = (idx[0].name if isinstance(idx[0], N.BindIn)
+              else idx[0].id if isinstance(idx[0], N.Name) else None)
+        if tn is not None:
             if tname is None:
-                tname = idx.name
-            elif idx.name != tname:
-                raise Refuse(f"all recurrences must share one index; '{d.name}' "
-                             f"uses '{idx.name}', others use '{tname}'")
+                tname = tn
+            elif tn != tname:
+                raise Refuse(f"all recurrences must share one time index; "
+                             f"'{d.name}' uses '{tn}', others use '{tname}'")
             bodies[d.name] = d.body
             order.append(d.name)
-        elif isinstance(idx, N.Num) and idx.text == "0":
+        elif isinstance(idx[0], N.Num) and idx[0].text == "0":
             bases[d.name] = d.body
         else:
             raise Refuse(f"the base case of '{d.name}' must be [0] = value")
     if tname is None:
         raise Refuse(f"'{fn_name}' has no recurrence to compile")
 
-    # every recurrence is a register. A same-step helper (e[t] used by
-    # w[t]) is refused because SEL itself refuses to evaluate it -- and
-    # a build that SEL cannot evaluate cannot be checked against SEL's
-    # own answer, which is the check that matters. Inline the helper.
-    regs = [n for n in order if n in bases]
+    # every recurrence is a register (a same-step helper is refused
+    # because SEL itself refuses to evaluate it -- and a build SEL
+    # cannot evaluate cannot be checked against SEL's own answer)
     for n in order:
         if n not in bases:
             raise Refuse(f"'{n}' (in '{fn_name}') has no base case: same-step "
                          "helpers cannot be checked against SEL's own answer "
                          "(SEL refuses them too) -- inline the expression")
-    wires = []
 
     ctx = {"__t__": ("t", tname)}
     for s in streams:
-        ctx[s] = ("stream",)
+        nm, size = _stream_decl(s)
+        ctx[nm] = ("stream", size)
     for c, v in consts.items():
-        ctx[c] = ("const", float(v))
-    for n in regs:
-        ctx[n] = ("reg",)
+        if isinstance(v, (list, tuple)) and v and isinstance(v[0], (list, tuple)):
+            ctx[c] = ("constm", [[float(x) for x in row] for row in v])
+        elif isinstance(v, (list, tuple)):
+            ctx[c] = ("constv", [float(x) for x in v])
+        else:
+            ctx[c] = ("const", float(v))
 
+    # a register's shape comes from its base case: a number is a
+    # scalar, a [..] literal a vector of that length
     base_vals = {}
-    for n in regs:
+    for n in order:
         b = bases[n]
-        op = lower(b, ctx, f"{n}[0]")
-        if op.kind != "const":
-            raise Refuse(f"the base case of '{n}' must be a constant")
-        base_vals[n] = op.a
+        if isinstance(b, N.Vec):
+            vals = []
+            for it in b.items:
+                v = _fold(it, ctx, {}, modc)
+                if v is None:
+                    raise Refuse(f"the base case of '{n}' must fold to "
+                                 "constants")
+                vals.append(v)
+            base_vals[n] = vals
+            ctx[n] = ("reg", len(vals))
+        else:
+            v = _fold(b, ctx, {}, modc)
+            if v is None:
+                raise Refuse(f"the base case of '{n}' must be a constant")
+            base_vals[n] = v
+            ctx[n] = ("reg", None)
 
-    wire_ops = [(n, lower(bodies[n], ctx, n)) for n in wires]
-    reg_ops = [(n, lower(bodies[n], ctx, n), base_vals[n]) for n in regs]
-    return Design(name=name, width=width, frac=frac, streams=list(streams),
-                  consts={k: float(v) for k, v in consts.items()},
-                  wires=wire_ops, regs=reg_ops, src=src)
+    # lower each body; a vector register becomes one register per element
+    reg_ops = []
+    for n in order:
+        op = lower(bodies[n], ctx, n, {}, modc)
+        size = ctx[n][1]
+        if size is None:
+            if _shape(op) is not None:
+                raise Refuse(f"'{n}' (in '{fn_name}') has a scalar base case "
+                             f"but its step is a [{_shape(op)}] vector")
+            reg_ops.append((n, op, base_vals[n]))
+        else:
+            if _shape(op) != size:
+                got = _shape(op) if _shape(op) is not None else "a scalar"
+                raise Refuse(f"'{n}' (in '{fn_name}') has a [{size}] base "
+                             f"case but its step is {got}")
+            for e in range(size):
+                reg_ops.append((_elem(n, e), op[e], base_vals[n][e]))
+
+    # flatten stream ports in declaration order
+    ports = []
+    for s in streams:
+        nm, size = _stream_decl(s)
+        if size is None:
+            ports.append(nm)
+        else:
+            ports += [_elem(nm, e) for e in range(size)]
+
+    # how much history each port and register must keep
+    sdelay, rdelay = {}, {}
+
+    def walk(op):
+        if not isinstance(op, Op):
+            return
+        if op.kind == "in" and op.b:
+            sdelay[op.a] = max(sdelay.get(op.a, 0), op.b)
+        if op.kind == "reg" and op.b:
+            rdelay[op.a] = max(rdelay.get(op.a, 0), op.b)
+        walk(op.a)
+        walk(op.b)
+
+    for _, op, _ in reg_ops:
+        walk(op)
+
+    return Design(name=name, width=width, frac=frac, streams=ports,
+                  consts=dict(consts),
+                  regs=reg_ops, sdelay=sdelay, rdelay=rdelay, src=src)
 
 
 # -------------------------------------------------------- integer reference
@@ -236,36 +561,40 @@ def reference_run(d: Design, stream_vals: dict) -> dict:
     K = _q(SINN / (2 * math.pi), f)
     steps = len(next(iter(stream_vals.values())))
     state = {n: _mask(_q(b, f), w) for n, _, b in d.regs}
+    shist = {s: [0] * dd for s, dd in d.sdelay.items()}  # most recent first
+    rhist = {n: [state[n]] * dd for n, dd in d.rdelay.items()}
     trace = {n: [] for n, _, _ in d.regs}
 
-    def ev(op, ins, wv):
+    def ev(op, ins):
         if op.kind == "const":
             return _mask(_q(op.a, f), w)
         if op.kind == "in":
-            return ins[op.a]
+            return ins[op.a] if not op.b else shist[op.a][op.b - 1]
         if op.kind == "reg":
-            return state[op.a]
-        if op.kind == "wire":
-            return wv[op.a]
+            return state[op.a] if not op.b else rhist[op.a][op.b - 1]
         if op.kind == "add":
-            return _mask(ev(op.a, ins, wv) + ev(op.b, ins, wv), w)
+            return _mask(ev(op.a, ins) + ev(op.b, ins), w)
         if op.kind == "sub":
-            return _mask(ev(op.a, ins, wv) - ev(op.b, ins, wv), w)
+            return _mask(ev(op.a, ins) - ev(op.b, ins), w)
         if op.kind == "mul":
-            return _mask((ev(op.a, ins, wv) * ev(op.b, ins, wv)) >> f, w)
+            return _mask((ev(op.a, ins) * ev(op.b, ins)) >> f, w)
         if op.kind == "neg":
-            return _mask(-ev(op.a, ins, wv), w)
+            return _mask(-ev(op.a, ins), w)
+        if op.kind == "relu":
+            v = ev(op.a, ins)
+            return v if v > 0 else 0
         if op.kind == "sin":
-            x = ev(op.a, ins, wv)
+            x = ev(op.a, ins)
             return lut[((x * K) >> (2 * f)) & (SINN - 1)]
         raise AssertionError(op.kind)
 
     for t in range(steps):
         ins = {s: _mask(_q(stream_vals[s][t], f), w) for s in d.streams}
-        wv = {}
-        for n, op in d.wires:
-            wv[n] = ev(op, ins, wv)
-        nxt = {n: ev(op, ins, wv) for n, op, _ in d.regs}
+        nxt = {n: ev(op, ins) for n, op, _ in d.regs}
+        for s in shist:
+            shist[s] = [ins[s]] + shist[s][:-1]
+        for n in rhist:
+            rhist[n] = [state[n]] + rhist[n][:-1]
         state = nxt
         for n in state:
             trace[n].append(state[n])
@@ -279,35 +608,39 @@ def float_run(d: Design, stream_vals: dict) -> dict:
     float_check never names (F60)."""
     steps = len(next(iter(stream_vals.values())))
     state = {n: float(b) for n, _, b in d.regs}
+    shist = {s: [0.0] * dd for s, dd in d.sdelay.items()}
+    rhist = {n: [state[n]] * dd for n, dd in d.rdelay.items()}
     trace = {n: [] for n, _, _ in d.regs}
 
-    def ev(op, ins, wv):
+    def ev(op, ins):
         if op.kind == "const":
             return float(op.a)
         if op.kind == "in":
-            return ins[op.a]
+            return ins[op.a] if not op.b else shist[op.a][op.b - 1]
         if op.kind == "reg":
-            return state[op.a]
-        if op.kind == "wire":
-            return wv[op.a]
+            return state[op.a] if not op.b else rhist[op.a][op.b - 1]
         if op.kind == "add":
-            return ev(op.a, ins, wv) + ev(op.b, ins, wv)
+            return ev(op.a, ins) + ev(op.b, ins)
         if op.kind == "sub":
-            return ev(op.a, ins, wv) - ev(op.b, ins, wv)
+            return ev(op.a, ins) - ev(op.b, ins)
         if op.kind == "mul":
-            return ev(op.a, ins, wv) * ev(op.b, ins, wv)
+            return ev(op.a, ins) * ev(op.b, ins)
         if op.kind == "neg":
-            return -ev(op.a, ins, wv)
+            return -ev(op.a, ins)
+        if op.kind == "relu":
+            v = ev(op.a, ins)
+            return v if v > 0.0 else 0.0
         if op.kind == "sin":
-            return math.sin(ev(op.a, ins, wv))
+            return math.sin(ev(op.a, ins))
         raise AssertionError(op.kind)
 
     for ti in range(steps):
         ins = {s: float(stream_vals[s][ti]) for s in d.streams}
-        wv = {}
-        for n, op in d.wires:
-            wv[n] = ev(op, ins, wv)
-        nxt = {n: ev(op, ins, wv) for n, op, _ in d.regs}
+        nxt = {n: ev(op, ins) for n, op, _ in d.regs}
+        for s in shist:
+            shist[s] = [ins[s]] + shist[s][:-1]
+        for n in rhist:
+            rhist[n] = [state[n]] + rhist[n][:-1]
         state = nxt
         for n in state:
             trace[n].append(state[n])
@@ -321,16 +654,16 @@ def emit_verilog(d: Design) -> str:
     K = _q(SINN / (2 * math.pi), f)
     tmp, lines = [0], []
 
+    def lit(v):
+        return f"{w}'sd{v}" if v >= 0 else f"-{w}'sd{-v}"
+
     def ev(op) -> str:
         if op.kind == "const":
-            v = _mask(_q(op.a, f), w)
-            return f"{w}'sd{v}" if v >= 0 else f"-{w}'sd{-v}"
+            return lit(_mask(_q(op.a, f), w))
         if op.kind == "in":
-            return f"in_{op.a}"
+            return f"in_{op.a}" if not op.b else f"d_{op.a}_{op.b}"
         if op.kind == "reg":
-            return f"r_{op.a}"
-        if op.kind == "wire":
-            return f"w_{op.a}"
+            return f"r_{op.a}" if not op.b else f"dr_{op.a}_{op.b}"
         if op.kind in ("add", "sub"):
             # own wire of the word width: written inline inside a wider
             # product or the sine index, the carry survives in Verilog
@@ -346,6 +679,13 @@ def emit_verilog(d: Design) -> str:
             tmp[0] += 1
             n = f"q_{tmp[0]}"
             lines.append(f"  wire signed [{w - 1}:0] {n} = -{a};")
+            return n
+        if op.kind == "relu":
+            a = ev(op.a)
+            tmp[0] += 1
+            n = f"q_{tmp[0]}"
+            lines.append(f"  wire signed [{w - 1}:0] {n} = "
+                         f"({a} < {w}'sd0) ? {w}'sd0 : {a};")
             return n
         if op.kind == "mul":
             a, b = ev(op.a), ev(op.b)
@@ -371,8 +711,7 @@ def emit_verilog(d: Design) -> str:
             f"// Q{w - f}.{f}; sin: {SINN}-entry table, index (x*K)>>2F mod {SINN}\n"
             f"module {d.name}(\n" + ",\n".join(ports) + "\n);\n")
     body = []
-    if any(_has_sin(op) for _, op in d.wires) or \
-       any(_has_sin(op) for _, op, _ in d.regs):
+    if any(_has_sin(op) for _, op, _ in d.regs):
         body.append(f"  localparam signed [31:0] SINK = {K};")
         body.append(f"  reg signed [{w - 1}:0] slut [0:{SINN - 1}];")
         body.append("  integer gi;")
@@ -382,9 +721,16 @@ def emit_verilog(d: Design) -> str:
             body.append(f"    {vals}")
         body.append("  end")
 
-    for n, op in d.wires:
-        rhs = ev(op)
-        lines.append(f"  wire signed [{w - 1}:0] w_{n} = {rhs};")
+    # delay lines: a stream's history starts silent, a register's at
+    # its base case -- the same pre-history the reference assumes
+    for s, dd in sorted(d.sdelay.items()):
+        for j in range(1, dd + 1):
+            body.append(f"  reg signed [{w - 1}:0] d_{s}_{j};")
+    base_of = {n: b for n, _, b in d.regs}
+    for n, dd in sorted(d.rdelay.items()):
+        for j in range(1, dd + 1):
+            body.append(f"  reg signed [{w - 1}:0] dr_{n}_{j};")
+
     nxt = []
     for n, op, _ in d.regs:
         rhs = ev(op)
@@ -393,12 +739,25 @@ def emit_verilog(d: Design) -> str:
 
     seq = ["  always @(posedge clk) begin", "    if (rst) begin"]
     for n, _, b in d.regs:
-        v = _mask(_q(b, d.frac), w)
-        lit = f"{w}'sd{v}" if v >= 0 else f"-{w}'sd{-v}"
-        seq.append(f"      r_{n} <= {lit};")
+        seq.append(f"      r_{n} <= {lit(_mask(_q(b, d.frac), w))};")
+    for s, dd in sorted(d.sdelay.items()):
+        for j in range(1, dd + 1):
+            seq.append(f"      d_{s}_{j} <= {lit(0)};")
+    for n, dd in sorted(d.rdelay.items()):
+        bl = lit(_mask(_q(base_of[n], d.frac), w))
+        for j in range(1, dd + 1):
+            seq.append(f"      dr_{n}_{j} <= {bl};")
     seq.append("    end else begin")
     for n in nxt:
         seq.append(f"      r_{n} <= n_{n};")
+    for s, dd in sorted(d.sdelay.items()):
+        seq.append(f"      d_{s}_1 <= in_{s};")
+        for j in range(2, dd + 1):
+            seq.append(f"      d_{s}_{j} <= d_{s}_{j - 1};")
+    for n, dd in sorted(d.rdelay.items()):
+        seq.append(f"      dr_{n}_1 <= r_{n};")
+        for j in range(2, dd + 1):
+            seq.append(f"      dr_{n}_{j} <= dr_{n}_{j - 1};")
     seq += ["    end", "  end"]
     return head + "\n".join(body + lines + seq) + "\nendmodule\n"
 
@@ -420,8 +779,6 @@ def mul_count(d: Design) -> int:
         walk(op.a)
         walk(op.b)
 
-    for _, op in d.wires:
-        walk(op)
     for _, op, _ in d.regs:
         walk(op)
     return n[0]
@@ -456,8 +813,9 @@ def emit_tb(d: Design, trace: dict, stream_vals: dict, steps: int) -> str:
         f'      if (o_{n} !== e_{n}[t]) begin errors = errors + 1; '
         f'if (errors < 5) $display("MISMATCH {n} at step %0d: got %0d want %0d", '
         f't, o_{n}, e_{n}[t]); end' for n in trace)
-    step_fmt = "STEP %0d: " + " ".join(f"{n}=%0d" for n in trace)
-    step_args = ", ".join(f"o_{n}" for n in trace)
+    shown = list(trace)[:6]
+    step_fmt = "STEP %0d: " + " ".join(f"{n}=%0d" for n in shown)
+    step_args = ", ".join(f"o_{n}" for n in shown)
     checks += (f'\n      if ((t & 63) == 0) $display("{step_fmt}", t, {step_args});')
     outs = "\n".join(f"  wire signed [{w - 1}:0] o_{n};" for n in trace)
     return f"""// generated testbench: the RTL vs the integer reference, bit for bit
@@ -491,10 +849,29 @@ endmodule
 
 
 # ------------------------------------------------------------------ build
+def _flatten_streams(streams, data):
+    """Sidecar stream declarations + data -> per-port sample lists."""
+    vals = {}
+    for s in streams:
+        nm, size = _stream_decl(s)
+        if size is None:
+            vals[nm] = [float(x) for x in data[nm]]
+        else:
+            rows = data[nm]
+            for row in rows:
+                if len(row) != size:
+                    raise Refuse(f"stream '{nm}' declares size {size} but a "
+                                 f"step carries {len(row)} values")
+            for e in range(size):
+                vals[_elem(nm, e)] = [float(row[e]) for row in rows]
+    return vals
+
+
 def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
           data: dict) -> dict:
     """Compile one example. Returns the report dict. `data` maps stream
-    names (and any solve-data names) to float lists."""
+    names (and any solve-data names) to float lists (lists of rows for
+    a vector stream)."""
     src = sel_path.read_text()
     fmt = sidecar["format"]
     w, f = int(fmt["width"]), int(fmt["fraction"])
@@ -503,6 +880,7 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
 
     solved = {}
     if "solve" in sidecar:                      # ---- post-training mode
+        import numpy as np
         sc = sidecar["solve"]
         p = sel.Program(src, data={k: data[k] for k in sc.get("data", [])})
         wit = p.run(sc["target"])
@@ -512,21 +890,36 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
         for cname, expr in sc["bind"].items():
             base, idx = (expr.split("[")[0],
                          int(expr.split("[")[1].rstrip("]")) if "[" in expr else None)
-            v = wit.values[base]
-            consts[cname] = float(v if idx is None else v[idx])
+            v = np.asarray(wit.values[base], dtype=float)
+            if idx is not None:
+                consts[cname] = float(v.ravel()[idx])
+            elif v.ndim == 0:
+                consts[cname] = float(v)
+            elif v.ndim == 1:
+                consts[cname] = [float(x) for x in v]
+            else:               # a matrix witness stays a matrix
+                consts[cname] = [[float(x) for x in row] for row in v]
             solved[cname] = consts[cname]
 
     d = read_function(src, sidecar["function"], sidecar["streams"],
                       consts, w, f, name)
-    stream_vals = {s: data[s] for s in d.streams}
+    stream_vals = _flatten_streams(sidecar["streams"], data)
     steps = len(next(iter(stream_vals.values())))
 
     # nothing baked in or fed in may overflow the word (F60)
     lim = 1 << (w - 1)
+    def _flat(v):
+        if isinstance(v, (list, tuple)):
+            for x in v:
+                yield from _flat(x)
+        else:
+            yield v
+
     for cname, cv in d.consts.items():
-        if not (abs(_q(cv, f)) < lim):
-            raise Refuse(f"constant '{cname}' = {cv} does not fit "
-                         f"Q{w - f}.{f}; refusing the build")
+        for x in _flat(cv):
+            if not (abs(_q(x, f)) < lim):
+                raise Refuse(f"constant '{cname}' = {x} does not fit "
+                             f"Q{w - f}.{f}; refusing the build")
     for rname, _, b in d.regs:
         if not (abs(_q(b, f)) < lim):
             raise Refuse(f"the base case of '{rname}' = {b} does not fit "
@@ -536,6 +929,20 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
         if not (abs(_q(worst, f)) < lim):
             raise Refuse(f"stream '{sname}' reaches {worst}, which does "
                          f"not fit Q{w - f}.{f}; refusing the build")
+
+    # SEL indexes a stream cyclically; the hardware's pre-history is
+    # zeros. A build that reads x[t-1-k] agrees with SEL on EVERY step
+    # exactly when the stream's last k samples are zero -- so that is
+    # required, not worked around with a warmup carve-out.
+    for sname, dd in d.sdelay.items():
+        tail = stream_vals[sname][-dd:]
+        if any(abs(float(x)) > 0.0 for x in tail):
+            raise Refuse(
+                f"'{name}' reads '{sname}' up to {dd + 1} steps back, and "
+                f"SEL indexes a stream cyclically where the hardware's "
+                f"pre-history is zeros: the last {dd} samples of "
+                f"'{sname}' must be zero for the two answers to agree "
+                "on every step")
 
     trace = reference_run(d, stream_vals)
 
@@ -564,8 +971,16 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
     p2 = sel.Program(src, data={k: v for k, v in data.items()})
     import numpy as np
 
-    fv = np.asarray(p2.eval(call), dtype=float).ravel()
+    fv = np.asarray(p2.eval(call), dtype=float)
     reg0 = sidecar["float_check"]["register"]
+    if "__" in reg0 and reg0 not in trace:
+        raise Refuse(f"float_check register '{reg0}' is not a register of "
+                     "the build")
+    if fv.ndim == 2:            # a vector register's series is t-major:
+        # w[t] is a [n], so SEL's answer is (steps, n)
+        col = int(reg0.split("__")[1]) if "__" in reg0 else 0
+        fv = fv[:, col]
+    fv = fv.ravel()
     got = np.array(trace[reg0], dtype=float) / (1 << f)
     m = min(len(fv) - 1, len(got))
     err = float(np.max(np.abs(got[:m] - fv[1:m + 1])))

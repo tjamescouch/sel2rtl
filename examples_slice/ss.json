@@ -1,0 +1,10 @@
+{
+  "name": "ss2",
+  "function": "plant",
+  "streams": [{"name": "u", "size": 1}],
+  "format": {"width": 24, "fraction": 16},
+  "solve": {"target": "ident", "data": ["u", "xs"],
+            "bind": {"Am": "A", "Bm": "B"}},
+  "float_check": {"call": "plant(u, {Am}, {Bm})", "register": "x__0",
+                  "max_error": 0.005}
+}

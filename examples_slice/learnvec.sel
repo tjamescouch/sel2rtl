@@ -1,0 +1,12 @@
+-- Pre-training with VECTOR state, in SEL's own idiom: w[t] carries a
+-- [4] whole -- the dot product that predicts and the broadcast that
+-- steps every weight are value-level ops, and slice unrolls them to
+-- four registers and an adder chain at compile time. No solve: the
+-- chip is the optimizer, one gradient-descent step per clock -- flip
+-- the target weights mid-stream and the registers follow.
+
+N = 600
+
+learn(x, yt, lr) = w
+  where w[t: 0..N] = w[t-1] - lr * (((w[t-1] . x[t-1]) - yt[t-1]) * x[t-1])
+        w[0] = [0.0, 0.0, 0.0, 0.0]

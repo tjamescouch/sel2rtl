@@ -1,0 +1,15 @@
+-- A linear state-space plant, identified from data and compiled. The
+-- dynamics line is the same recurrence sel's own mpc example drives:
+-- x[t] = Am x[t-1] + Bm u[t-1], the matrices applied by juxtaposition
+-- -- slice lowers each matrix-vector product to rows of multiply-add.
+-- `ident` solves A and B from a recorded trajectory (post-training);
+-- the identified model becomes the hardware observer.
+
+T = 400
+
+plant(u, Am, Bm) = x
+  where x[t: 0..T] = Am x[t-1] + Bm u[t-1]
+        x[0] = [0.0, 0.0]
+
+ident = @[A: [2, 2], B: [2, 1]] (+[t] ||xs[t] - plant(u, A, B)[t]||^2) / T
+ident via lbfgs

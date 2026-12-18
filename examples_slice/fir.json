@@ -1,0 +1,10 @@
+{
+  "name": "fir8",
+  "function": "fir",
+  "streams": ["x"],
+  "format": {"width": 16, "fraction": 10},
+  "solve": {"target": "fit", "data": ["x", "target"],
+            "bind": {"h": "h"}},
+  "float_check": {"call": "fir(x, {h})", "register": "y",
+                  "max_error": 0.02}
+}
