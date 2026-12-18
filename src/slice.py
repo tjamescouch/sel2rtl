@@ -588,7 +588,10 @@ def reference_run(d: Design, stream_vals: dict) -> dict:
         if op.kind == "sub":
             return _mask(ev(op.a, ins) - ev(op.b, ins), w)
         if op.kind == "mul":
-            return _mask((ev(op.a, ins) * ev(op.b, ins)) >> f, w)
+            # round to nearest (half toward +inf): flooring alone biases
+            # every product -half an LSB, which accumulates in learners
+            return _mask((ev(op.a, ins) * ev(op.b, ins)
+                          + (1 << (f - 1))) >> f, w)
         if op.kind == "neg":
             return _mask(-ev(op.a, ins), w)
         if op.kind == "relu":
@@ -703,7 +706,8 @@ def emit_verilog(d: Design) -> str:
             tmp[0] += 1
             n = f"p_{tmp[0]}"
             lines.append(f"  wire signed [{2 * w - 1}:0] {n} = {a} * {b};")
-            lines.append(f"  wire signed [{w - 1}:0] {n}s = {n} >>> {f};")
+            lines.append(f"  wire signed [{2 * w - 1}:0] {n}r = {n} + {2 * w}'sd{1 << (f - 1)};")
+            lines.append(f"  wire signed [{w - 1}:0] {n}s = {n}r >>> {f};")
             return f"{n}s"
         if op.kind == "sin":
             x = ev(op.a)

@@ -45,14 +45,14 @@ Every function with a recurrence in `sel/examples/files` (80 files), fed to slic
 
 | build | mode | format | steps | registers | mul/table sites | max error vs SEL |
 |---|---|---|---|---|---|---|
-| bhedge | pre-training | Q8.16 | 601 | 1 | 3 | 0.0011 |
-| ewma16 | post-training | Q6.10 | 601 | 1 | 1 | 0.0044 |
-| ewma | post-training | Q8.16 | 601 | 1 | 1 | 7.1e-05 |
-| fir8 | post-training | Q6.10 | 301 | 1 | 9 | 0.0071 |
-| gd_learner16 | pre-training | Q6.10 | 601 | 2 | 8 | 0.04 |
-| gd_learner | pre-training | Q8.16 | 601 | 2 | 8 | 0.00063 |
-| kelly | post-training | Q6.18 | 65 | 1 | 6 | 0.00073 |
-| lms416 | pre-training | Q6.10 | 601 | 4 | 24 | 0.035 |
-| lms4 | pre-training | Q8.16 | 601 | 4 | 24 | 0.00054 |
-| pll_loop | post-training | Q8.16 | 401 | 2 | 4 | 0.0059 |
-| ss2 | post-training | Q8.16 | 401 | 2 | 6 | 0.00021 |
+| bhedge | pre-training | Q8.16 | 601 | 1 | 3 | 8.9e-05 |
+| ewma16 | post-training | Q6.10 | 601 | 1 | 1 | 0.0015 |
+| ewma | post-training | Q8.16 | 601 | 1 | 1 | 2.8e-05 |
+| fir8 | post-training | Q6.10 | 301 | 1 | 9 | 0.0026 |
+| gd_learner16 | pre-training | Q6.10 | 601 | 2 | 8 | 0.0076 |
+| gd_learner | pre-training | Q8.16 | 601 | 2 | 8 | 8.5e-05 |
+| kelly | post-training | Q6.18 | 65 | 1 | 6 | 0.00011 |
+| lms416 | pre-training | Q6.10 | 601 | 4 | 24 | 0.004 |
+| lms4 | pre-training | Q8.16 | 601 | 4 | 24 | 6.2e-05 |
+| pll_loop | post-training | Q8.16 | 401 | 2 | 4 | 0.0053 |
+| ss2 | post-training | Q8.16 | 401 | 2 | 6 | 8.7e-05 |

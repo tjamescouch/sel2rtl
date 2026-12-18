@@ -80,8 +80,9 @@ def _ival_prop(d, bounds_q, max_iters=256):
         if op.kind == "mul":
             (a, b), (c, e) = ev(op.a), ev(op.b)
             ps = [a * c, a * e, b * c, b * e]
-            # >> f rounds toward -inf in both reference and RTL
-            return (min(ps) >> f, max(ps) >> f)
+            # round to nearest, matching reference and RTL
+            h = 1 << (f - 1)
+            return ((min(ps) + h) >> f, (max(ps) + h) >> f)
         if op.kind == "neg":
             (a, b) = ev(op.a)
             return (-b, -a)
@@ -155,7 +156,8 @@ def _z3_step(d, bounds_q, iv):
             elif op.kind == "sub":
                 v = ev(op.a) - ev(op.b)
             elif op.kind == "mul":
-                v = (ev(op.a) * ev(op.b)) >> f
+                v = (ev(op.a) * ev(op.b)
+                     + z3.BitVecVal(1 << (f - 1), WIDE)) >> f
             elif op.kind == "neg":
                 v = -ev(op.a)
             elif op.kind == "relu":
