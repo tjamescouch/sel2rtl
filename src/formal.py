@@ -109,13 +109,60 @@ def _ival_prop(d, bounds_q, max_iters=256):
     return None, widest
 
 
-# ------------------------------------------------------------- z3 check
-def _z3_step(d, bounds_q, iv):
-    """One symbolic step: registers anywhere in iv, streams anywhere in
-    bounds. Returns (ok, where) -- ok=True means z3 PROVED that every
-    intermediate fits the word and every next-state stays inside iv."""
+# ------------------------------------------------------------- fit checks
+def _graph_consts(d):
+    """Every const op value in the lowered graph, in Q ticks, with the
+    source value -- shared DAG nodes visited once."""
+    w, f = d.width, d.frac
+    seen, out = set(), []
+
+    def walk(op):
+        if id(op) in seen:
+            return
+        seen.add(id(op))
+        if op.kind == "const":
+            out.append((op.a, sl._q(op.a, f)))
+            return
+        for ch in (op.a, op.b):
+            if hasattr(ch, "kind"):
+                walk(ch)
+
+    for _, op, _ in d.regs:
+        walk(op)
+    return out
+
+
+def _ill_posed(d, bounds_q):
+    """A contract about values the word cannot hold proves nothing about
+    the program (F106): the proof would silently cover the WRAPPED
+    constants and bounds, not the ones in the equations. Name the first
+    offender, or return None."""
     w, f = d.width, d.frac
     lim = 1 << (w - 1)
+    for nm, (lo, hi) in bounds_q.items():
+        if lo < -lim or hi >= lim:
+            return (f"the declared bound of '{nm}' does not fit "
+                    f"Q{w - f}.{f}: the word holds [{-lim / (1 << f)}, "
+                    f"{(lim - 1) / (1 << f)}]")
+    for n, _, b in d.regs:
+        q = sl._q(b, f)
+        if q < -lim or q >= lim:
+            return (f"the base case of '{n}' = {b} does not fit "
+                    f"Q{w - f}.{f}")
+    for v, q in _graph_consts(d):
+        if q < -lim or q >= lim:
+            return (f"the constant {v} in the equations does not fit "
+                    f"Q{w - f}.{f}")
+    return None
+
+
+# ------------------------------------------------------------- z3 check
+def _z3_system(d, bounds_q, iv):
+    """The one-symbolic-step system: registers anywhere in iv, streams
+    anywhere in bounds. Returns (solver, obligations, nxt) -- every
+    obligation value must fit the word, every next-state must stay
+    inside iv."""
+    w, f = d.width, d.frac
     lut = sl._sin_lut(f)
     smin, smax = min(lut), max(lut)
     s = z3.Solver()
@@ -173,6 +220,15 @@ def _z3_step(d, bounds_q, iv):
         raise AssertionError(op.kind)
 
     nxt = {n: ev(op) for n, op, _ in d.regs}
+    return s, obligations, nxt
+
+
+def _z3_step(d, bounds_q, iv):
+    """One symbolic step. Returns (ok, where) -- ok=True means z3 PROVED
+    that every intermediate fits the word and every next-state stays
+    inside iv."""
+    lim = 1 << (d.width - 1)
+    s, obligations, nxt = _z3_system(d, bounds_q, iv)
     bad = []
     for label, v in obligations:
         bad.append(z3.Or(v < -lim, v >= lim))
@@ -184,6 +240,35 @@ def _z3_step(d, bounds_q, iv):
     if r == z3.unsat:
         return True, None
     return False, s.model() if r == z3.sat else "(unknown)"
+
+
+def _z3_max_abs(d, bounds_q, iv):
+    """The exact reachable max |value| over EVERY intermediate and
+    next-state in one step from the invariant (F106: headroom taken
+    over the registers alone overstated it -- a product can graze the
+    word while every register sits low). Binary search on a bound B:
+    'can any value reach B?' is one z3 query."""
+    lim = 1 << (d.width - 1)
+    s, obligations, nxt = _z3_system(d, bounds_q, iv)
+    vals = [v for _, v in obligations] + list(nxt.values())
+    vals += [z3.BitVecVal(max(abs(lo), abs(hi)), WIDE)
+             for lo, hi in iv.values()]
+
+    def reachable(b):          # some |value| >= b?
+        s.push()
+        s.add(z3.Or(*[z3.Or(v >= b, v <= -b) for v in vals]))
+        r = s.check()
+        s.pop()
+        return r == z3.sat
+
+    lo, hi = 0, lim            # invariant: max abs in [lo, hi)
+    while lo + 1 < hi:
+        mid = (lo + hi) // 2
+        if reachable(mid):
+            lo = mid           # some value reaches mid: max >= mid
+        else:
+            hi = mid           # nothing reaches mid: max < mid
+    return lo
 
 
 def prove(sel_path, sidecar, consts, data_example=None):
@@ -209,6 +294,12 @@ def prove(sel_path, sidecar, consts, data_example=None):
         else:
             for e in range(size):
                 bounds_q[sl._elem(nm, e)] = qb
+
+    bad = _ill_posed(d, bounds_q)
+    if bad is not None:
+        return {"name": name, "status": "refused",
+                "why": bad + " -- the proof would cover the wrapped "
+                       "values, not the program (F106)"}
 
     iv, diverged = _ival_prop(d, bounds_q)
     if iv is None:
@@ -246,8 +337,9 @@ def prove(sel_path, sidecar, consts, data_example=None):
         return {"name": name, "status": "unprovable",
                 "why": f"z3 found a one-step counterexample to the "
                        f"interval invariant: {cex}"}
-    lim = 1 << (w - 1)
-    head = max(max(abs(lo), abs(hi)) for lo, hi in iv.values())
+    # headroom over EVERY reachable intermediate, not the registers
+    # alone (F106): z3 binary-searches the exact one-step maximum
+    head = _z3_max_abs(d, bounds_q, iv)
     return {"name": name, "status": "proved",
             "claim": "for every stream within the declared bounds, at "
                      "every step, no intermediate exceeds the word: the "

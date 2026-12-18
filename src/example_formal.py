@@ -63,7 +63,43 @@ def main():
 
     assert {b for b, s in statuses.items() if s == "proved"} == EXPECT_PROVED, statuses
     assert {b for b, s in statuses.items() if s == "unprovable"} == EXPECT_UNPROVABLE, statuses
-    print("\nthe boundary is pinned: what proves, proves; what cannot, says why")
+
+    # F106: a contract about values the word cannot hold proves nothing
+    # -- it must refuse, not prove the wrapped program
+    probes = [
+        ("a declared bound outside the word",
+         {"x": [-100.0, 100.0]},
+         "f(x) = y\n  where y[t: 0..9] = 0.5*y[t-1] + 0.1*x[t-1]\n"
+         "        y[0] = 0",
+         "bound"),
+        ("a constant in the equations outside the word",
+         {"x": [-0.1, 0.1]},
+         "f(x) = y\n  where y[t: 0..9] = 0*y[t-1] + 100*x[t-1]\n"
+         "        y[0] = 0",
+         "constant"),
+        ("a base case outside the word",
+         {"x": [-0.1, 0.1]},
+         "f(x) = y\n  where y[t: 0..9] = 0.5*y[t-1] + x[t-1]\n"
+         "        y[0] = 40",
+         "base case"),
+    ]
+    for label, bounds, src, needle in probes:
+        path = EX / "_illposed.sel"
+        path.write_text(src)
+        sidecar = {"name": "illposed", "function": "f", "streams": ["x"],
+                   "constants": {},
+                   "format": {"width": 16, "fraction": 10},
+                   "formal": {"bounds": bounds}}
+        try:
+            r = formal.prove(path, sidecar, {})
+        finally:
+            path.unlink()
+        assert r["status"] == "refused", (label, r)
+        assert needle in r["why"], (label, r["why"])
+        print(f"refused     {label}: {r['why'][:80]}")
+
+    print("\nthe boundary is pinned: what proves, proves; what cannot, "
+          "says why -- and an ill-posed contract refuses")
 
 
 if __name__ == "__main__":

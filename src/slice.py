@@ -416,6 +416,13 @@ def read_function(src: str, fn_name: str, streams: list, consts: dict,
     if not fns:
         raise Refuse(f"no function named '{fn_name}' in the program")
     fn = fns[0]
+    # SEL resolves a function's own parameters and where-names before
+    # the module's constants; a module constant of the same name must
+    # not shadow them here either (F108)
+    for p in fn.params:
+        modc.pop(p, None)
+    for d in fn.where:
+        modc.pop(d.name, None)
     snames = [_stream_decl(s)[0] for s in streams]
     for p in fn.params:
         if p not in snames and p not in consts:
@@ -451,10 +458,13 @@ def read_function(src: str, fn_name: str, streams: list, consts: dict,
                              f"'{d.name}' uses '{tn}', others use '{tname}'")
             bodies[d.name] = d.body
             order.append(d.name)
-        elif isinstance(idx[0], N.Num) and idx[0].text == "0":
-            bases[d.name] = d.body
+        elif isinstance(idx[0], N.Num) and idx[0].text.isdigit():
+            # a register read k steps back needs base cases [0]..[k],
+            # exactly as SEL requires (F107)
+            bases.setdefault(d.name, {})[int(idx[0].text)] = d.body
         else:
-            raise Refuse(f"the base case of '{d.name}' must be [0] = value")
+            raise Refuse(f"the base case of '{d.name}' must be "
+                         "[k] = value for a whole number k")
     if tname is None:
         raise Refuse(f"'{fn_name}' has no recurrence to compile")
 
@@ -480,29 +490,44 @@ def read_function(src: str, fn_name: str, streams: list, consts: dict,
             ctx[c] = ("const", float(v))
 
     # a register's shape comes from its base case: a number is a
-    # scalar, a [..] literal a vector of that length
+    # scalar, a [..] literal a vector of that length. Several base
+    # cases ([0], [1], ...) must share one shape (F107).
     base_vals = {}
     for n in order:
-        b = bases[n]
-        if isinstance(b, N.Vec):
-            vals = []
-            for it in b.items:
-                v = _fold(it, ctx, {}, modc)
+        if 0 not in bases[n]:
+            raise Refuse(f"'{n}' (in '{fn_name}') has no base case "
+                         f"{n}[0]")
+        folded, vec_len = {}, None
+        for k in sorted(bases[n]):
+            b = bases[n][k]
+            if isinstance(b, N.Vec):
+                vals = []
+                for it in b.items:
+                    v = _fold(it, ctx, {}, modc)
+                    if v is None:
+                        raise Refuse(f"the base case of '{n}' must fold "
+                                     "to constants")
+                    vals.append(v)
+                if k == 0:
+                    vec_len = len(vals)
+                if vec_len is None or len(vals) != vec_len:
+                    raise Refuse(f"the base cases of '{n}' must share "
+                                 "one shape")
+                folded[k] = vals
+            else:
+                v = _fold(b, ctx, {}, modc)
                 if v is None:
-                    raise Refuse(f"the base case of '{n}' must fold to "
-                                 "constants")
-                vals.append(v)
-            base_vals[n] = vals
-            ctx[n] = ("reg", len(vals))
-        else:
-            v = _fold(b, ctx, {}, modc)
-            if v is None:
-                raise Refuse(f"the base case of '{n}' must be a constant")
-            base_vals[n] = v
-            ctx[n] = ("reg", None)
+                    raise Refuse(f"the base case of '{n}' must be a "
+                                 "constant")
+                if vec_len is not None:
+                    raise Refuse(f"the base cases of '{n}' must share "
+                                 "one shape")
+                folded[k] = v
+        base_vals[n] = folded
+        ctx[n] = ("reg", vec_len)
 
     # lower each body; a vector register becomes one register per element
-    reg_ops = []
+    reg_items = []       # (original name, flat name, Op, {k: base})
     for n in order:
         op = lower(bodies[n], ctx, n, {}, modc)
         size = ctx[n][1]
@@ -510,14 +535,16 @@ def read_function(src: str, fn_name: str, streams: list, consts: dict,
             if _shape(op) is not None:
                 raise Refuse(f"'{n}' (in '{fn_name}') has a scalar base case "
                              f"but its step is a [{_shape(op)}] vector")
-            reg_ops.append((n, op, base_vals[n]))
+            reg_items.append((n, n, op, base_vals[n]))
         else:
             if _shape(op) != size:
                 got = _shape(op) if _shape(op) is not None else "a scalar"
                 raise Refuse(f"'{n}' (in '{fn_name}') has a [{size}] base "
                              f"case but its step is {got}")
             for e in range(size):
-                reg_ops.append((_elem(n, e), op[e], base_vals[n][e]))
+                reg_items.append((n, _elem(n, e), op[e],
+                                  {k: base_vals[n][k][e]
+                                   for k in base_vals[n]}))
 
     # flatten stream ports in declaration order
     ports = []
@@ -541,8 +568,38 @@ def read_function(src: str, fn_name: str, streams: list, consts: dict,
         walk(op.a)
         walk(op.b)
 
-    for _, op, _ in reg_ops:
+    for _, _, op, _ in reg_items:
         walk(op)
+
+    # SEL requires one base case per step of lookback (F107): a
+    # register read k steps back needs [0]..[k], no more, no fewer.
+    # The newest ([k]) loads the register; the older ones load the
+    # delay line, oldest last.
+    need = {}
+    for orig, flat, _, _ in reg_items:
+        need[orig] = max(need.get(orig, 1), 1 + rdelay.get(flat, 0))
+    reg_ops = []
+    for orig, flat, op, bd in reg_items:
+        lk = need[orig]
+        if lk > 1:
+            # SEL gives orig[1]..orig[lk-1] as base cases, but a base
+            # case is GIVEN, not generated by the recurrence -- an RTL
+            # that computes every step from the recurrence can never
+            # reproduce it, so no build can agree with SEL on every
+            # step (F107). The hardware form of a deep lag is explicit:
+            raise Refuse(
+                f"'{orig}' (in '{fn_name}') is read {lk} step(s) "
+                f"back; SEL's base cases {orig}[1] .. {orig}[{lk - 1}] "
+                "are given, not generated by the recurrence, so no RTL "
+                "that steps the recurrence can agree with SEL on every "
+                "step -- carry the older value in its own register "
+                f"instead: p[t] = {orig}[t-1] with base p[0]")
+        if set(bd) != {0}:
+            extra = ", ".join(f"{orig}[{k}]" for k in sorted(bd) if k)
+            raise Refuse(f"'{orig}' (in '{fn_name}') has base cases "
+                         f"({extra}) that nothing reads {len(bd) - 1} "
+                         "step(s) back -- SEL refuses them too")
+        reg_ops.append((flat, op, bd[0]))
 
     return Design(name=name, width=width, frac=frac, streams=ports,
                   consts=dict(consts),
@@ -669,7 +726,9 @@ def emit_verilog(d: Design) -> str:
     tmp, lines = [0], []
 
     def lit(v):
-        return f"{w}'sd{v}" if v >= 0 else f"-{w}'sd{-v}"
+        # parenthesized when negative: the neg op prefixes '-' to its
+        # operand's text, and --16'sd128 is a Verilog syntax error (F77)
+        return f"{w}'sd{v}" if v >= 0 else f"(-{w}'sd{-v})"
 
     def ev(op) -> str:
         if op.kind == "const":
@@ -939,6 +998,25 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
         if not (abs(_q(b, f)) < lim):
             raise Refuse(f"the base case of '{rname}' = {b} does not fit "
                          f"Q{w - f}.{f}; refusing the build")
+    # a number written in the equation is a const node of the graph, not
+    # a sidecar constant -- it must fit the word too (F76)
+    seen = set()
+
+    def _gconsts(op):
+        if id(op) in seen:
+            return
+        seen.add(id(op))
+        if op.kind == "const":
+            if not (abs(_q(op.a, f)) < lim):
+                raise Refuse(f"the constant {op.a} in the equations does "
+                             f"not fit Q{w - f}.{f}; refusing the build")
+            return
+        for ch in (op.a, op.b):
+            if hasattr(ch, "kind"):
+                _gconsts(ch)
+
+    for _, op, _ in d.regs:
+        _gconsts(op)
     for sname, vals in stream_vals.items():
         worst = max(abs(float(v)) for v in vals)
         if not (abs(_q(worst, f)) < lim):

@@ -23,7 +23,7 @@ python3 sel2rtl/src/example_formal.py     # the proved/refused boundary
 
 | build | program | mode | the claim its checks pin |
 |---|---|---|---|
-| `pll_loop` | [`pll.sel`](pll.sel) | constants | a phase-locked loop with sine LUT; 401 steps bit-exact in three simulators |
+| `pll_loop` | [`pll.sel`](pll.sel) | constants | a phase-locked loop with sine LUT; 401 steps bit-exact against the integer reference in Icarus (24-bit: owaveform joins at 16) |
 | `fir8` | [`fir.sel`](fir.sel) | post-training | 8 solved taps recovered to 3.9e-9, delay line from `x[t-1-i]`, loud-tail streams refused; no-overflow **proved** (4 bits headroom) |
 | `gd_learner` / `gd_learner16` | [`learn.sel`](learn.sel) | pre-training | the gradient step is a recurrence, so the weights are registers: the chip learns on-stream, 601 steps bit-exact |
 | `lms4` / `lms416` | [`learnvec.sel`](learnvec.sel) | pre-training | the vector LMS: `w[t-1]` carries a `[4]` whole, dot product and broadcast lower to per-element registers; re-learns a mid-stream target flip |
