@@ -5,10 +5,9 @@ import { elaborate, parse, simulate } from './owaveform.mjs';
 import { crossCheckIcarus } from './icarus.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-// the 16-bit build: its products fit owaveform's 32-bit arithmetic
 const read = (f) => fs.readFileSync(path.join(here, '..', 'out', f), 'utf8');
-const rtl = read('pend16.v');
-const tb = read('pend16_tb.v');
+const rtl = read('pend.v');
+const tb = read('pend_tb.v');
 const ref = JSON.parse(read('pendulum_ref.json'));
 
 const sim = simulate(elaborate(parse(rtl + '\n' + tb)), {

@@ -36,16 +36,19 @@ From this repository, with Node 18 or newer and (for the second opinion) Icarus 
 
 ```sh
 pip install -e .
-npm install                      # owaveform, from npm
+git clone https://github.com/tjamescouch/owaveform ../owaveform
+(cd ../owaveform && pnpm install)
 python3 src/example_xor.py
-node src/verify.mjs
+../owaveform/tools/bench/node_modules/.bin/tsx src/verify.mjs
 python3 src/render.py            # optional: regenerate docs/hero.png
 ```
 
-To work on owaveform at the same time, clone it beside this repository: the
-checks then use that checkout, run with its
-`tools/bench/node_modules/.bin/tsx`. `OWAVEFORM=npm` or `OWAVEFORM=checkout`
-picks one outright, and each check prints which it used.
+The checks use the owaveform checkout beside this repository. Without one
+they use the npm packages (`npm install`, then plain `node src/verify.mjs`),
+which need `@owaveform/kernel` 0.2.0: the first version to compute past 32
+bits, and not on npm yet, so `npm install` stops until it is.
+`OWAVEFORM=npm` or `OWAVEFORM=checkout` picks one outright, and each check
+prints which it used.
 
 You can also paste `sel2rtl/out/xor_net.v` + `sel2rtl/out/xor_net_tb.v` directly into the [hosted owaveform UI](https://tjamescouch.github.io/owaveform/) to inspect the waveforms — or skip the paste with the pre-loaded link at the top of this page.
 
@@ -102,9 +105,10 @@ sidecar bound is refused. Unsupported constructs (exp, tanh, division
 by a signal, non-constant lags, indexed families, helpers SEL itself
 cannot evaluate) are refused by name, each with a test, and a planted
 wrong-shift in the RTL is caught at step 2. `python3
-src/example_slice.py` builds all seven designs and runs every check;
-the three 16-bit builds verify three ways (integer reference, Icarus,
-owaveform).
+src/example_slice.py` builds its designs and runs every check, and
+`src/verify_slice.mjs` then holds every slice build in this repository
+three ways (integer reference, Icarus, owaveform) at the width it ships
+at.
 
 **Formal, where formal is honest.** The float-shadow check is
 empirical: it tracks one test stream. `src/sel2rtl/formal.py` proves the
@@ -130,8 +134,8 @@ shows every register's next state equal to the op graph's, for all
 register states and all input values (both sides wrap identically, so
 no bounds are needed, and one step is the whole machine), and, under
 rst=1, equal to its declared base value; the active clock edge is held
-on the text, since yosys's transition relation abstracts it. Ten
-builds prove in under a second; the sine-LUT build is the named gap;
+on the text, since yosys's transition relation abstracts it. Sixteen
+builds prove; the two that read a table (sine, exp) are the named gaps;
 three planted bugs -- a one-LSB constant nudge, a one-LSB reset-value
 nudge, and a negedge edit -- must each fail the check for the proof to
 count (`src/example_equiv.py`).
@@ -168,13 +172,13 @@ self-product, a power past 2.
 
 ## CI
 
-`.github/workflows/verify.yml` checks out `sel`, `owaveform` and this repo side by side and runs every pipeline on every push — the bit-exact claims above are continuously true, not a snapshot. Each verify script also runs the identical sources through Icarus Verilog and requires the result lines to agree value-for-value, so every commit proves the agreement: Python integer reference == Icarus on every build, with owaveform as a third referee on the 16-bit builds (the wider builds are Icarus-only until owaveform grows >16-bit arithmetic). The verify scripts also print a zero-install `#src=` link that opens the exact simulated design in the hosted owaveform instance (https://tjamescouch.github.io/owaveform/) — the whole design travels in the URL fragment, which never reaches the server; set `OWAVEFORM_URL` to point the links elsewhere.
+`.github/workflows/verify.yml` checks out `sel`, `owaveform` and this repo side by side and runs every pipeline on every push — the bit-exact claims above are continuously true, not a snapshot. Each verify script also runs the identical sources through Icarus Verilog and requires the result lines to agree value-for-value, so every commit proves the agreement: Python integer reference == Icarus == owaveform on every build, each at its full production width. The verify scripts also print a zero-install `#src=` link that opens the exact simulated design in the hosted owaveform instance (https://tjamescouch.github.io/owaveform/) — the whole design travels in the URL fragment, which never reaches the server; set `OWAVEFORM_URL` to point the links elsewhere.
 
 ## The example ladder
 
 Each rung is a pipeline CI re-proves on every push -- solve in SEL, emit
 fixed point, verify bit-for-bit against the integer reference in
-Icarus, and in owaveform too at 16 bits. The stories, design
+Icarus and in owaveform. The stories, design
 decisions and training lessons live in [NOTES.md](NOTES.md):
 
 | rung | the claim its checks pin |

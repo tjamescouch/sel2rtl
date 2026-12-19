@@ -1,33 +1,68 @@
-// Three-way agreement for the slice-compiled builds: the integer
-// reference (baked into each generated testbench), Icarus, and
-// owaveform must all tell the same story. The 16-bit builds are the
-// ones owaveform can evaluate exactly: 16x16 products fit its 32-bit
-// arithmetic (wider builds are Icarus-only until owaveform widens).
+// Three-way agreement for every slice-compiled build, at the width it ships
+// at: the integer reference (baked into each generated testbench), Icarus
+// and owaveform must all tell the same story. Run after the example_*
+// drivers that write out/; the pendulum has its own script, which also keeps
+// the trace its figure is drawn from.
+//
+//   verify_slice.mjs          the builds of every driver but the grid's
+//   verify_slice.mjs grid     examples/grid's, which are built last
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { elaborate, parse, simulate } from './owaveform.mjs';
 import { agreement, crossCheckIcarus } from './icarus.mjs';
 
-const here = path.dirname(fileURLToPath(import.meta.url));
+const out = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'out');
 
-const builds = [
-  { name: 'gd_learner16', steps: 601, what: 'scalar learner' },
-  { name: 'fir8', steps: 301, what: 'FIR with solved taps + delay line' },
-  { name: 'lms416', steps: 601, what: 'vector LMS learner' },
-];
+// build -> steps its testbench must reach. A build that is missing fails
+// here, and so does one that exists and is not listed (below).
+const CORE = {
+  // example_slice.py
+  pll_loop: 401, gd_learner: 601, fir8: 301, lms4: 601, ss2: 401,
+  deep: 10, negk: 4, ov_wrap: 4,
+  // example_finance.py
+  kelly: 65, ewma: 601, bhedge: 601, bhedge18: 601,
+  // example_pendulum.py: the sine table on every 16-bit word
+  every_sin: 65535,
+  // example_retimed.py
+  bhedge_p: 601, lms4_p: 601, fir8_p: 301, bhedge_i2: 1202, bhedge_i4: 2404,
+  // example_derived.py, example_mlp.py
+  gd_learner_d: 601, lms4_d: 601, mlp3: 1201,
+  // example_softmax.py, example_sqrt.py
+  softmax2: 601, ratio: 601, root: 32768, rms4: 601,
+  // example_map.py, example_router.py
+  attn4: 200, route8: 200, pool8: 200,
+};
+const GRID = { dcflow5: 65, dispatch14: 256, lmp5: 2000, lmp14: 1001 };
+const ELSEWHERE = {
+  pend: 'verify_pendulum.mjs',
+};
+
+const grid = process.argv[2] === 'grid';
+const builds = Object.entries(grid ? GRID : CORE);
+const read = (f) => fs.readFileSync(path.join(out, f), 'utf8');
+
+for (const f of fs.readdirSync(out).filter((f) => f.endsWith('_tb.v'))) {
+  const name = f.slice(0, -'_tb.v'.length);
+  if (name in CORE || name in GRID || name in ELSEWHERE) continue;
+  if (!read(f).startsWith('// generated testbench: the RTL vs the integer reference')) continue;
+  const what = `out/${f} is a slice build this script does not verify: list it, or delete a stale one`;
+  if (process.env.CI) throw new Error(what);
+  console.warn(`WARNING: ${what}`);
+}
 
 const checked = [];
-for (const b of builds) {
-  const rtl = fs.readFileSync(path.join(here, '..', 'out', `${b.name}.v`), 'utf8');
-  const tb = fs.readFileSync(path.join(here, '..', 'out', `${b.name}_tb.v`), 'utf8');
-  const sim = simulate(elaborate(parse(rtl + '\n' + tb)), { cycles: 2 * b.steps + 40 });
-  if (sim.warnings.length) console.warn('Warnings:', sim.warnings);
-  const ok = sim.output.find((l) => l.includes('RTL OK'));
-  if (!ok) {
-    throw new Error(`owaveform run of ${b.name} did not reach RTL OK:\n` + sim.output.join('\n'));
+for (const [name, steps] of builds) {
+  const sources = [read(`${name}.v`), read(`${name}_tb.v`)];
+  const t0 = Date.now();
+  // the testbench ends itself; the cap only bounds a run that never would
+  const sim = simulate(elaborate(parse(sources.join('\n'))), { maxTime: 20 * steps + 1000 });
+  if (sim.warnings.length) throw new Error(`${name}: ${sim.warnings.join('; ')}`);
+  const want = `RTL OK: ${steps} steps bit-exact`;
+  if (!sim.output.some((l) => l.trim() === want)) {
+    throw new Error(`owaveform run of ${name} did not reach "${want}":\n` + sim.output.join('\n'));
   }
-  console.log(`SUCCESS (owaveform, ${b.what}): ${ok.trim()}`);
-  checked.push(crossCheckIcarus(`slice ${b.name}`, [rtl, tb], sim.output));
+  console.log(`SUCCESS (owaveform, ${name}): ${want} (${Date.now() - t0} ms)`);
+  checked.push(crossCheckIcarus(`slice ${name}`, sources, sim.output));
 }
 agreement(checked);

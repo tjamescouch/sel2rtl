@@ -121,7 +121,6 @@ jobs:
       - name: slice, both modes (PLL, FIR, state-space, scalar + vector learners)
         run: |
           python3 sel2rtl/src/example_slice.py
-          cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/src/verify_slice.mjs
 
       - name: finance rungs (kelly / ewma / bhedge from .sel + sidecar)
         run: python3 sel2rtl/src/example_finance.py
@@ -166,17 +165,22 @@ jobs:
         env:
           SEL2RTL_REQUIRE_ICARUS: "1"
 
-      - name: finance three-way (owaveform + Icarus on the 16-bit ewma)
-        run: owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/src/verify_finance.mjs
+      - name: every slice build at full width, three ways (reference, Icarus, owaveform)
+        run: owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/src/verify_slice.mjs
 
-      # everything above ran on the pinned checkout; a reader's copy runs on
-      # the published packages, in plain node
-      - name: the same checks on owaveform from npm
+      # everything above ran on the pinned checkout's TypeScript; a reader's
+      # copy runs on built packages, in plain node. These are packed from the
+      # same pinned commit, so the check does not wait on an npm release.
+      - name: the same checks on owaveform as an npm package
         working-directory: sel2rtl
         env:
           OWAVEFORM: npm
         run: |
-          npm ci --no-audit --no-fund
+          (cd ../owaveform && pnpm --filter @owaveform/kernel... build)
+          for p in grammar kernel; do
+            (cd ../owaveform/packages/$p && pnpm pack --pack-destination "$RUNNER_TEMP")
+          done
+          npm install --no-save --no-audit --no-fund "$RUNNER_TEMP"/owaveform-*.tgz
           for f in src/verify*.mjs boards/icesugar-pro/verify_board.mjs; do
             echo "== $f"
             node "$f" | cut -c1-200
@@ -211,3 +215,6 @@ jobs:
           python3 sel2rtl/examples/grid/run_dispatch.py
           python3 sel2rtl/examples/grid/run_lmp.py
           git -C sel2rtl diff --exit-code examples/grid/
+
+      - name: the grid solvers at full width, three ways
+        run: owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/src/verify_slice.mjs grid

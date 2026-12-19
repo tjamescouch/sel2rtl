@@ -150,18 +150,6 @@ def main():
         print(f"planted fault (wrong shift): caught at step {step.group(1)}")
     (OUT / "gd_learner.v").write_text(v)          # restore the good build
 
-    # a 16-bit build of the same learner: 16x16 products fit owaveform's
-    # 32-bit evaluator, so the three-way check (reference, Icarus,
-    # owaveform) runs on this one -- verify_slice.mjs picks it up
-    sidecar16 = json.loads((EX / "learn.json").read_text())
-    sidecar16["name"] = "gd_learner16"
-    sidecar16["format"] = {"width": 16, "fraction": 10}
-    sidecar16["float_check"]["max_error"] = 0.05
-    rep = sl.build(EX / "learn.sel", sidecar16, OUT, data)
-    print(f"16-bit learner (for owaveform): max error vs SEL "
-          f"{rep['max_error_vs_sel']:.2g} (bound {rep['error_bound']})")
-    icarus("gd_learner16", "RTL OK")
-
     # ------------------------- post-training with a VECTOR witness: FIR
     sidecar = json.loads((EX / "fir.json").read_text())
     data = fir_data()
@@ -208,18 +196,6 @@ def main():
     assert all(abs(e - w) < 0.05 for e, w in zip(end, w_true_b)), end
     print(f"on-chip re-learning, 4 registers: {[round(m, 2) for m in mid]} "
           f"at step 299 -> {[round(e, 2) for e in end]} after the flip")
-
-    # a 16-bit build of the vector learner: 16x16 products fit
-    # owaveform's 32-bit evaluator, so the three-way check (reference,
-    # Icarus, owaveform) runs on this one too -- verify_slice.mjs
-    sidecar16 = json.loads((EX / "learnvec.json").read_text())
-    sidecar16["name"] = "lms416"
-    sidecar16["format"] = {"width": 16, "fraction": 10}
-    sidecar16["float_check"]["max_error"] = 0.05
-    rep = sl.build(EX / "learnvec.sel", sidecar16, OUT, data)
-    print(f"16-bit lms4 (for owaveform): max error vs SEL "
-          f"{rep['max_error_vs_sel']:.2g} (bound {rep['error_bound']})")
-    icarus("lms416", "RTL OK")
 
     # ------------- post-training with MATRIX witnesses: the plant model
     sidecar = json.loads((EX / "ss.json").read_text())

@@ -25,7 +25,7 @@ for (let i = 0; i < ref.refs.length; i++) {
   if (!m) throw new Error(`Failed to parse: ${sim.output[i]}`);
   if (m[6] !== '1') throw new Error(`not done at sample ${i}`);
   for (let k = 0; k < 4; k++) {
-    const out = Number(m[2 + k]) | 0;
+    const out = Number(m[2 + k]);
     if (out !== ref.refs[i].outs[k]) {
       throw new Error(
         `Mismatch at sample ${i} token ${k}: RTL ${out} vs ref ${ref.refs[i].outs[k]}`,

@@ -272,7 +272,7 @@ def _sd(v: int) -> str:
 
 def encode(op, dst, a, b, imm) -> tuple[int, int]:
     """The op word, split across two ROMs so every memory word stays
-    within 32 bits (owaveform refuses wider words): hi[15:12] opcode,
+    within 32 bits: hi[15:12] opcode,
     hi[11:0] dst; lo[31:20] a, lo[19:8] b, lo[7:0] imm."""
     for f in (dst, a, b):
         assert f is None or 0 <= f < 4096

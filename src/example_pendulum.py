@@ -12,12 +12,12 @@ that one carried is here:
   - under |theta| <= 4, |omega| <= 8 no word of the Q11.13 step overflows;
   - released at 0.6 rad, the fixed-point loop tracks a Radau solution of
     the unquantized ODE and settles upright;
-  - every step of (theta, omega, u) is bit-exact in Icarus and, for the
-    16-bit build, in owaveform (verify_pendulum.mjs).
+  - every step of (theta, omega, u) is bit-exact in Icarus and in
+    owaveform (verify_pendulum.mjs).
 
 New with slice: SEL's own float run referees the loop, and the loop is
 shoved hard enough to pin the actuator at its limit, which the old run
-never reached. The 16-bit word cannot hold that shove, and is refused.
+never reached. A 16-bit word cannot hold that shove, and is refused.
 """
 import importlib.util
 import json
@@ -113,6 +113,8 @@ def main():
     assert rep["max_error_vs_sel"] < 0.01 and err["om"] < 0.03, err
     pinned = int(np.sum(tr["u"] == -U_MAX))
     assert pinned >= 5 and np.abs(tr["u"]).max() == U_MAX
+    # render_pendulum.py draws the release and says u stays off its limit
+    assert np.abs(tr["u"][:FREE]).max() < U_MAX
     assert abs(tr["th"][FREE:]).max() > 0.5 and abs(tr["th"][-1]) < 1e-2
     print(f"pend: shoved to {abs(tr['th'][FREE:]).max():.2f} rad, u pinned "
           f"at its limit for {pinned} steps, and it recovers; max error vs "
@@ -144,31 +146,21 @@ def main():
     print("pend: named gaps: the sine table (equivalence), correlated state "
           "(no-overflow)")
 
-    # ------------------------------------- 16 bits, for owaveform as well
+    # ------------------------------ a word too narrow for the shove
     narrow = {**sc, "name": "pend16", "format": {"width": 16, "fraction": 10}}
     try:
         sl.build(EX / "pend.sel", narrow, OUT, hard)
         raise SystemExit("pend16: a shove that overflows Q6.10 was built")
     except sl.Refuse as e:
         assert "drifts" in str(e), str(e)
-        print(f"pend16: the same shove is refused: {e}")
-    soft = shove(12.0)
-    rep16 = sl.build(EX / "pend.sel", narrow, OUT, soft)
-    _, tr = trace(narrow, rep16, soft)
-    gap16 = float(np.max(np.abs(tr["th"][:FREE] - ode)))
-    assert gap16 < 2e-2 and abs(tr["th"][FREE - 1]) < 1e-2
-    assert abs(tr["th"][-1]) < 1e-2
-    assert rep16["max_error_vs_sel"] < 0.01, rep16
-    assert np.abs(tr["u"]).max() < U_MAX        # render_pendulum.py says so
-    print(f"pend16: one multiplier block per product, within {gap16:.2g} rad "
-          f"of the ODE, max error vs SEL {rep16['max_error_vs_sel']:.2g} rad")
-    fin.icarus("pend16", "RTL OK")
+        print(f"pend at 16 bits: the same shove is refused: {e}")
 
+    one = 1 << sc["format"]["fraction"]
     (OUT / "pendulum_ref.json").write_text(json.dumps({
-        "frac": 10, "steps": STEPS, "free": FREE, "K": K.tolist(),
+        "frac": sc["format"]["fraction"], "width": sc["format"]["width"], "steps": STEPS, "free": FREE, "K": K.tolist(),
         "th_float": ode.tolist(),
         "traj": [{"step": i, "th": th, "om": om, "u": u} for i, (th, om, u)
-                 in enumerate(zip(*((tr[k] * 1024).astype(int).tolist()
+                 in enumerate(zip(*((tr[k] * one).astype(int).tolist()
                                     for k in ("th", "om", "u"))))]}))
 
 

@@ -3,4 +3,4 @@
 # nightly means upstream moved, a red push means this repo broke.
 # Bump by editing these lines (CI prints the SHAs it used).
 SEL_SHA=6595a478160061fbd6f19672b07da1f167f32afa
-OWAVEFORM_SHA=2df70b0cbd27c11ca7b06f942b868fcd5378be4f
+OWAVEFORM_SHA=2fe19e4b535c0d65adc51791c3a8060a30b1b900

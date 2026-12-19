@@ -22,7 +22,7 @@ for (let i = 0; i < ref.refs.length; i++) {
   const m = sim.output[i].match(/SAMPLE (\d+): out=(-?\d+) done=(\d+)/);
   if (!m) throw new Error(`Failed to parse: ${sim.output[i]}`);
   if (m[3] !== '1') throw new Error(`not done at sample ${i}`);
-  const out = Number(m[2]) | 0;
+  const out = Number(m[2]);
   if (out !== ref.refs[i].out) {
     throw new Error(`Mismatch at sample ${i}: RTL ${out} vs ref ${ref.refs[i].out}`);
   }

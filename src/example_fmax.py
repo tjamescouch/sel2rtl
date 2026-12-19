@@ -38,8 +38,8 @@ OUT = HERE.parent / "out"
 
 # the slice-survey corpus (example_slice.py's builds); the grid and
 # attention examples are out of scope -- neither is clock-rate bound
-BUILDS = ["fir8", "ss2", "lms4", "lms416", "gd_learner", "gd_learner16",
-          "kelly", "ewma", "ewma16", "bhedge", "bhedge18", "bhedge_p",
+BUILDS = ["fir8", "ss2", "lms4", "gd_learner",
+          "kelly", "ewma", "bhedge", "bhedge18", "bhedge_p",
           "lms4_p", "fir8_p", "bhedge_i2", "bhedge_i4", "ratio",
           "softmax2", "pll_loop"]
 
@@ -60,10 +60,10 @@ SEEDS = [1, 2, 3]
 # the 25F unless the build does not fit it. Measured medians 2026-12-18
 # sit 15-35% above these; a regression below a floor is a CI failure.
 FLOORS = {
-    "fir8": 52, "ss2": 55, "lms4": 22, "lms416": 24,
-    "gd_learner": 20, "gd_learner16": 27, "kelly": 23, "bhedge18": 28,
+    "fir8": 52, "ss2": 55, "lms4": 22,
+    "gd_learner": 20, "kelly": 23, "bhedge18": 28,
     "bhedge_p": 50, "lms4_p": 45, "fir8_p": 85, "bhedge_i2": 30, "bhedge_i4": 50,
-    "ewma": 50, "ewma16": 56, "bhedge": 22, "pll_loop": 23,
+    "ewma": 50, "bhedge": 22, "pll_loop": 23,
     "ratio": 6, "softmax2": 13,
 }
 

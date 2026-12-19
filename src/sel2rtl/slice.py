@@ -2083,9 +2083,8 @@ def mul_count(d: Design) -> int:
 
 # -------------------------------------------------------------- testbench
 def emit_tb(d: Design, trace: dict, stream_vals: dict, steps: int) -> str:
-    """owaveform's dialect: no declaration initializers, no `timescale;
-    everything starts in one initial block. The same testbench feeds
-    Icarus, so the referees never see different stimulus."""
+    """One testbench for every referee, so Icarus and owaveform never see
+    different stimulus."""
     w, f = d.width, d.frac
     decls, init = [], []
     for s_ in d.streams:
@@ -2117,10 +2116,8 @@ def emit_tb(d: Design, trace: dict, stream_vals: dict, steps: int) -> str:
     outs = "\n".join(f"  wire signed [{w - 1}:0] o_{n};" for n in trace)
     return f"""// generated testbench: the RTL vs the integer reference, bit for bit
 module tb;
-  reg clk;
-  reg rst;
-  reg signed [31:0] t;
-  reg signed [31:0] errors;
+  reg clk = 0, rst = 1;
+  integer t = 0, errors = 0;
 {outs}
 {chr(10).join(decls)}
   wire signed [31:0] ti = (t > {steps - 1}) ? {steps - 1} : t;
@@ -2128,7 +2125,6 @@ module tb;
   {d.name} dut({", ".join(conns)});
   always #5 clk = ~clk;
   initial begin
-    clk = 0; rst = 1; t = 0; errors = 0;
 {chr(10).join(init)}
     #12 rst = 0;
   end

@@ -55,17 +55,14 @@ Every function with a recurrence in `sel/examples/files` (81 files), fed to slic
 | bhedge | pre-training | Q8.16 | 601 | 1 | 3 | 8.9e-05 | 10 | 28 | 35 |
 | dcflow5 | pre-training | Q8.16 | 65 | 6 | 36 | 5.6e-05 | -- | -- | -- |
 | dispatch14 | pre-training | Q8.16 | 256 | 6 | 16 | 5.1e-05 | -- | -- | -- |
-| ewma16 | post-training | Q6.10 | 601 | 1 | 1 | 0.0015 | 1 | 77 | 88 |
 | ewma | post-training | Q8.16 | 601 | 1 | 1 | 2.8e-05 | 2 | 64 | 81 |
 | fir8_p | post-training | Q6.10 | 301 | 9 | 9 | 0.0026 | -- | -- | -- |
 | fir8 | post-training | Q6.10 | 301 | 1 | 9 | 0.0026 | -- | -- | -- |
-| gd_learner16 | pre-training | Q6.10 | 601 | 2 | 8 | 0.0076 | -- | -- | -- |
 | gd_learner_d | pre-training | Q8.16 | 601 | 2 | 8 | 8.5e-05 | -- | -- | -- |
 | gd_learner | pre-training | Q8.16 | 601 | 2 | 8 | 8.5e-05 | -- | -- | -- |
 | kelly | post-training | Q6.18 | 65 | 1 | 6 | 0.00011 | 8 | 27 | 34 |
 | lmp14 | pre-training | Q8.16 | 1001 | 8 | 37 | 0.00073 | -- | -- | -- |
 | lmp5 | pre-training | Q8.16 | 2000 | 10 | 58 | 0.00027 | -- | -- | -- |
-| lms416 | pre-training | Q6.10 | 601 | 4 | 12 | 0.004 | -- | -- | -- |
 | lms4_d | pre-training | Q8.16 | 601 | 4 | 12 | 6.2e-05 | -- | -- | -- |
 | lms4_p | pre-training | Q8.16 | 601 | 9 | 12 | 9.2e-05 | -- | -- | -- |
 | lms4 | pre-training | Q8.16 | 601 | 4 | 12 | 6.2e-05 | -- | -- | -- |

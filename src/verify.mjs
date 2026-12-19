@@ -33,12 +33,8 @@ function checkLine(line, ref, i, kind) {
   if (kind === 'sequential' && !/done=1$/.test(line))
     throw new Error(`sequential engine not done at sample ${i}: ${line}`);
   const pred = Number(m[2]);
-  // Older owaveform kernels printed signed operands as their unsigned bit
-  // pattern (fixed Icarus-side in owaveform, $display %d signedness). The
-  // `| 0` reinterprets 32-bit patterns as signed, so the bit-for-bit
-  // comparison is correct against both old and fixed kernels.
-  const y0 = Number(m[3]) | 0;
-  const y1 = Number(m[4]) | 0;
+  const y0 = Number(m[3]);
+  const y1 = Number(m[4]);
   if (pred !== ref.pred || y0 !== ref.logits[0] || y1 !== ref.logits[1]) {
     throw new Error(
       `Mismatch (${kind}) at sample ${i}: RTL pred=${pred} [${y0}, ${y1}] vs Ref pred=${ref.pred} ${JSON.stringify(ref.logits)}`,

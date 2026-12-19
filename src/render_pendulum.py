@@ -16,6 +16,7 @@ here = pathlib.Path(__file__).resolve().parent
 ref = json.loads((here.parent / "out" / "pendulum_ref.json").read_text())
 trace = json.loads((here.parent / "out" / "pendulum_trace.json").read_text())
 SC = 1 << ref["frac"]
+TOP = 1 << (ref["width"] - 1)             # the sign bit
 
 BG, PANEL, GRID, FG, DIM = "#0b0e14", "#10141d", "#1c2330", "#c9d2e0", "#5c6878"
 C0, C1, WAVE = "#4da3ff", "#ff9c54", "#43d9a3"
@@ -43,7 +44,7 @@ uu = np.clip(-(K[0] * tt + K[1] * ww), -U_MAX, U_MAX)
 dth, dom = ww, G_L * np.sin(tt) - B_DAMP * ww + uu
 ax.streamplot(tt, ww, dth, dom, color="#232d3f", density=1.1, linewidth=0.7,
               arrowsize=0.7)
-ax.plot(th, om, color=C0, lw=1.8, label="RTL trajectory (Q6.10)")
+ax.plot(th, om, color=C0, lw=1.8, label="RTL trajectory (Q11.13)")
 ax.plot(th[0], om[0], "o", color=C1, ms=8)
 ax.annotate("release at 0.6 rad", (th[0], om[0]), textcoords="offset points",
             xytext=(8, 6), fontsize=8, color=C1)
@@ -69,7 +70,7 @@ axw.set_facecolor(PANEL)
 def series(name, late=0):
     ch = [c for c in trace["changes"][name] if not c[2]]      # drop unknowns
     ts = [max((c[0] - 5) / 10 - late, 0.0) / 32.0 for c in ch]
-    vs = [(c[1] - (1 << 16) if c[1] >= (1 << 15) else c[1]) / SC for c in ch]
+    vs = [(c[1] - 2 * TOP if c[1] >= TOP else c[1]) / SC for c in ch]
     if late:                                # its reset value is no torque
         ts, vs = ts[1:], vs[1:]
     ts.append((trace["endTime"] - 5) / 10 / 32.0)      # hold the last value
@@ -104,7 +105,7 @@ fig.text(0.5, 0.945, "sel2rtl: the Riccati equation is a selection; "
          fontweight="bold")
 fig.text(0.5, 0.885,
          "care = @[l1, l2, l3] mean((AᵀP + PA − PBBᵀP/r + Q)²)"
-         "   where P = LLᵀ  →  u = sat(−Kx) in Q6.10",
+         "   where P = LLᵀ  →  u = sat(−Kx) in Q11.13",
          ha="center", fontsize=9, color="#7ea4cc")
 fig.text(0.5, 0.022,
          f"{ref['steps']} closed-loop steps bit-exact (plant + controller, "

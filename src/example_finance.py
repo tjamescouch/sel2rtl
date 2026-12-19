@@ -111,19 +111,6 @@ def main():
           f"{rep['max_error_vs_sel']:.2g} (bound {rep['error_bound']})")
     icarus("ewma", "RTL OK")
 
-    # a 16-bit build for the owaveform three-way (verify_finance.mjs):
-    # the EWMA is a contraction, so truncation error decays instead of
-    # compounding -- the one finance rung a 16-bit word holds easily
-    # (the kelly product at Q6.10 drifts 0.15 over 64 ticks; refused)
-    sc16 = json.loads((EX / "ewma.json").read_text())
-    sc16["name"] = "ewma16"
-    sc16["format"] = {"width": 16, "fraction": 10}
-    sc16["float_check"]["max_error"] = 0.01
-    rep = sl.build(EX / "ewma.sel", sc16, OUT, data)
-    print(f"16-bit ewma (for owaveform): max error vs SEL "
-          f"{rep['max_error_vs_sel']:.2g} (bound {rep['error_bound']})")
-    icarus("ewma16", "RTL OK")
-
     # --------------------------- bhedge: the chip re-hedges a regime flip
     sidecar = json.loads((EX / "bhedge.json").read_text())
     data = bhedge_data()

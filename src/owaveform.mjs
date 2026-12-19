@@ -2,6 +2,7 @@
 // TypeScript sources, so run under tsx), else the published packages
 // (`npm install` here, then plain node). OWAVEFORM=npm or =checkout decides
 // it outright. The choice is printed: a check should say what it checked with.
+// The kernel must be 0.2.0 or later, the first to compute past 32 bits.
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 

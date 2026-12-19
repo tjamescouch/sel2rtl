@@ -43,9 +43,11 @@ def main():
         assert "went on false" in out, out
 
         # the scripts that announce a three-way agreement ask first
-        for f in ("verify_slice.mjs", "verify_finance.mjs"):
-            text = (SRC / f).read_text()
-            assert "agreement(" in text, f"{f} claims agreement unconditionally"
+        claims = [f for f in SRC.glob("verify*.mjs")
+                  if "three-way agreement" in f.read_text().lower()]
+        assert claims
+        for f in claims:
+            assert "agreement(" in f.read_text(), f"{f.name} claims agreement unconditionally"
         code, out = run([node, "--input-type=module", "-e",
                          f"import {{agreement}} from '{(SRC / 'icarus.mjs').as_uri()}';"
                          "agreement([true, false]);"], bare)
