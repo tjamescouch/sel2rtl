@@ -23,7 +23,7 @@ import numpy as np
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-_dev_sel = HERE.parent.parent / "sel" / "src"
+_dev_sel = HERE.parents[2] / "sel" / "src"
 if _dev_sel.is_dir():
     sys.path.insert(0, str(_dev_sel))
 

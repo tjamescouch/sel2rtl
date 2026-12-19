@@ -1002,7 +1002,7 @@ def pipeline_rewrite(d: Design, stages: int):
             f"closed by '{closer}': every multiply sits on a path through "
             f"a register, so there is no feed-forward logic to cut -- "
             f"retime the recurrence itself (one multiply per register, "
-            f"see examples_slice/bhedge_p.sel) or interleave streams")
+            f"see examples/slice/bhedge_p.sel) or interleave streams")
     regs += new_regs
     sdelay, rdelay = _rescan_delays(regs)
     nd = Design(name=d.name, width=d.width, frac=d.frac,

@@ -51,8 +51,8 @@ What is checked, beyond the certificate:
   binds, and congestion separates the prices.
 
 ```sh
-python3 sel2rtl/examples_grid/reference.py             # both cases + JSON
-python3 sel2rtl/examples_grid/reference.py --selftest  # congested QP path
+python3 sel2rtl/examples/grid/reference.py             # both cases + JSON
+python3 sel2rtl/examples/grid/reference.py --selftest  # congested QP path
 ```
 
 The committed `*_reference.json` files are the reference prices later
@@ -91,7 +91,7 @@ well as a slower one. That measured rate is the plan's named risk
 (first-order methods crawl); on the 5-bus it is a non-issue.
 
 ```sh
-python3 sel2rtl/examples_grid/run_dual.py
+python3 sel2rtl/examples/grid/run_dual.py
 ```
 
 ## Milestone 2 — DC flow in RTL (done)
@@ -108,7 +108,7 @@ minus load) and reads the flows off the RTL trace: all six lines within
 on its 240 MW limit — congestion you can watch in a waveform.
 
 ```sh
-python3 sel2rtl/examples_grid/run_flow.py
+python3 sel2rtl/examples/grid/run_flow.py
 ```
 
 ## Milestone 3 — the price is a register (done)
@@ -137,7 +137,7 @@ steps bit-exact, SEL float within 5.1e-5):
   the stated reason sits as a comment on the constant.
 
 ```sh
-python3 sel2rtl/examples_grid/run_dispatch.py
+python3 sel2rtl/examples/grid/run_dispatch.py
 ```
 
 ## Milestone 4 — congested LMPs in hardware (done)
@@ -163,7 +163,7 @@ the reference's binding lines carry charge, on the certified side, at
 the certified price.
 
 ```sh
-python3 sel2rtl/examples_grid/run_lmp.py
+python3 sel2rtl/examples/grid/run_lmp.py
 ```
 
 ## The ladder ahead

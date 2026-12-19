@@ -179,10 +179,10 @@ jobs:
       # match SLSQP, and the committed JSONs must not drift
       - name: grid reference prices (pjm5 published answer + QP selftest)
         run: |
-          python3 sel2rtl/examples_grid/reference.py
-          python3 sel2rtl/examples_grid/reference.py --selftest
-          python3 sel2rtl/examples_grid/run_dual.py
-          python3 sel2rtl/examples_grid/run_flow.py
-          python3 sel2rtl/examples_grid/run_dispatch.py
-          python3 sel2rtl/examples_grid/run_lmp.py
-          git -C sel2rtl diff --exit-code examples_grid/
+          python3 sel2rtl/examples/grid/reference.py
+          python3 sel2rtl/examples/grid/reference.py --selftest
+          python3 sel2rtl/examples/grid/run_dual.py
+          python3 sel2rtl/examples/grid/run_flow.py
+          python3 sel2rtl/examples/grid/run_dispatch.py
+          python3 sel2rtl/examples/grid/run_lmp.py
+          git -C sel2rtl diff --exit-code examples/grid/

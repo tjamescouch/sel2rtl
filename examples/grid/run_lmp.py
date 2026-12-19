@@ -30,9 +30,9 @@ import sys
 import numpy as np
 
 HERE = pathlib.Path(__file__).resolve().parent
-OUT = HERE.parent / "out"
+OUT = HERE.parents[1] / "out"
 sys.path.insert(0, str(HERE))
-sys.path.insert(0, str(HERE.parent / "src"))
+sys.path.insert(0, str(HERE.parents[1] / "src"))
 
 from sel2rtl import slice as sl  # noqa: E402
 

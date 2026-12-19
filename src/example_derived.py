@@ -26,7 +26,7 @@ import pathlib
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
-EX = HERE.parent / "examples_slice"
+EX = HERE.parent / "examples" / "slice"
 OUT = HERE.parent / "out"
 sys.path.insert(0, str(HERE))
 
