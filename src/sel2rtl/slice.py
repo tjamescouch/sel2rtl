@@ -414,6 +414,24 @@ def _stream_decl(s):
     return s["name"], int(s["size"])
 
 
+def _rescan_delays(regs):
+    sdelay: dict = {}
+    rdelay: dict = {}
+
+    def scan(op):
+        if op.kind == "in" and (op.b or 0) > 0:
+            sdelay[op.a] = max(sdelay.get(op.a, 0), op.b)
+        if op.kind == "reg" and (op.b or 0) > 0:
+            rdelay[op.a] = max(rdelay.get(op.a, 0), op.b)
+        for ch in (op.a, op.b):
+            if hasattr(ch, "kind"):
+                scan(ch)
+
+    for _, op, _ in regs:
+        scan(op)
+    return sdelay, rdelay
+
+
 def _has_reg(op, memo=None):
     if memo is None:
         memo = {}
@@ -523,27 +541,132 @@ def pipeline_rewrite(d: Design, stages: int):
             f"retime the recurrence itself (one multiply per register, "
             f"see examples_slice/bhedge_p.sel) or interleave streams")
     regs += new_regs
-    # delays changed: recompute the stream and register delay lines
-    sdelay: dict = {}
-    rdelay: dict = {}
-    regnames = {n for n, _, _ in regs}
-
-    def scan(op):
-        if op.kind == "in" and (op.b or 0) > 0:
-            sdelay[op.a] = max(sdelay.get(op.a, 0), op.b)
-        if op.kind == "reg" and (op.b or 0) > 0:
-            rdelay[op.a] = max(rdelay.get(op.a, 0), op.b)
-        for ch in (op.a, op.b):
-            if hasattr(ch, "kind"):
-                scan(ch)
-
-    for _, op, _ in regs:
-        scan(op)
+    sdelay, rdelay = _rescan_delays(regs)
     nd = Design(name=d.name, width=d.width, frac=d.frac,
                 streams=d.streams, consts=d.consts, regs=regs,
                 sdelay=sdelay, rdelay=rdelay, src=d.src)
-    assert regnames >= set(rdelay), (regnames, rdelay)
     return nd, latency
+
+
+def interleave_rewrite(d: Design, C: int):
+    """C-slow the design: every register-to-register path gains C-1
+    registers, placed at the multiply boundaries from the innermost
+    out, so the feedback distance becomes C clocks and the datapath
+    carries C INDEPENDENT streams round-robin. This is exact, not an
+    algorithm change: de-interleaved, each phase is bit-for-bit the
+    original recurrence on its own stream (the driver asserts it).
+    Stream j's samples ride clocks t = j mod C; its outputs land on
+    t = j-1 mod C (every stream but the one on phase C-1 sees one
+    silent logical tick first, from the zero pre-history). A multiply
+    chain deeper than C-1 keeps its excess multiplies combinational:
+    allowed, but reported with the closing register named. Cut
+    registers reset to the value their expression holds through the
+    zero pre-history, so startup composes exactly."""
+    if not isinstance(C, int) or isinstance(C, bool) or C < 2:
+        raise Refuse(f"interleave: {C!r} is not an integer >= 2")
+    w, f = d.width, d.frac
+    lut = _sin_lut(f)
+    K = _q(SINN / (2 * math.pi), f)
+    base_int = {n: _mask(_q(b, f), w) for n, _, b in d.regs}
+
+    def pre(op):
+        # the value an op holds through the zero pre-history: streams
+        # at 0, every register at its base -- constant in virtual time,
+        # so it IS a fixed point of the delayed reads
+        if op.kind == "const":
+            return _mask(_q(op.a, f), w)
+        if op.kind == "in":
+            return 0
+        if op.kind == "reg":
+            return base_int[op.a]
+        if op.kind == "add":
+            return _mask(pre(op.a) + pre(op.b), w)
+        if op.kind == "sub":
+            return _mask(pre(op.a) - pre(op.b), w)
+        if op.kind == "mul":
+            return _mask((pre(op.a) * pre(op.b)
+                          + (1 << (f - 1))) >> f, w)
+        if op.kind == "neg":
+            return _mask(-pre(op.a), w)
+        if op.kind == "relu":
+            v = pre(op.a)
+            return v if v > 0 else 0
+        if op.kind == "sin":
+            x = pre(op.a)
+            return lut[((x * K) >> (2 * f)) & (SINN - 1)]
+        raise AssertionError(op.kind)
+
+    def lift(op, k):
+        # one tick of delay distributes over pure ops: delaying reads
+        # is the delay-line registers the emitter already builds
+        if k == 0 or op.kind == "const":
+            return op
+        if op.kind in ("in", "reg"):
+            return Op(op.kind, op.a, (op.b or 0) + k)
+        return Op(op.kind,
+                  lift(op.a, k) if hasattr(op.a, "kind") else op.a,
+                  lift(op.b, k) if hasattr(op.b, "kind") else op.b)
+
+    new_regs: list = []
+    counter = [0]
+    memo: dict = {}
+    leftover = [0]
+
+    def walk(op):
+        # returns (new op, level): level = registers added on every
+        # path beneath, kept equal across children by lifting
+        if op.kind in ("const", "in", "reg"):
+            return op, 0
+        if id(op) in memo:
+            return memo[id(op)]
+        na, la = walk(op.a) if hasattr(op.a, "kind") else (op.a, 0)
+        nb, lb = walk(op.b) if hasattr(op.b, "kind") else (op.b, 0)
+        L = max(la, lb)
+        if hasattr(na, "kind"):
+            na = lift(na, L - la)
+        if hasattr(nb, "kind"):
+            nb = lift(nb, L - lb)
+        node = Op(op.kind, na, nb)
+        if op.kind == "mul":
+            if L < C - 1:
+                counter[0] += 1
+                rname = f"il_{counter[0]}"
+                b = pre(op)
+                base_int[rname] = b
+                new_regs.append((rname, node, b / (1 << f)))
+                out = (Op("reg", rname, 0), L + 1)
+            else:
+                leftover[0] += 1
+                out = (node, L)
+        else:
+            out = (node, L)
+        memo[id(op)] = out
+        return out
+
+    regs = []
+    deep = {}
+    for n, op, b in d.regs:
+        before = leftover[0]
+        nop, L = walk(op)
+        nop = lift(nop, (C - 1) - L)
+        regs.append((n, nop, b))
+        if leftover[0] > before:
+            deep[n] = leftover[0] - before
+    regs += new_regs
+    sdelay, rdelay = _rescan_delays(regs)
+    nd = Design(name=d.name, width=d.width, frac=d.frac,
+                streams=d.streams, consts=d.consts, regs=regs,
+                sdelay=sdelay, rdelay=rdelay, src=d.src)
+    info = {"C": C,
+            "cut_registers": len(new_regs),
+            "phase": "stream j rides clocks t = j mod C; its outputs "
+                     "land on t = j-1 mod C"}
+    if deep:
+        info["multiplies_left_in_series"] = deep
+        info["note"] = ("a loop named here holds more multiplies in "
+                        "series than C-1: the excess stays on the "
+                        "critical path -- a larger C cuts deeper")
+    return nd, info
 
 
 def render_retimed_sel(d: Design, fn_name: str, params: list,
@@ -1186,6 +1309,12 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
     # SEL referees that program, so every downstream check (reference,
     # RTL, proofs, float answer) sees the same machine
     latency = None
+    il_info = None
+    if "interleave" in sidecar:
+        if "pipeline" in sidecar:
+            raise Refuse("pipeline and interleave cannot be combined: "
+                         "interleaving already places the registers")
+        d, il_info = interleave_rewrite(d, sidecar["interleave"])
     if "pipeline" in sidecar:
         d, latency = pipeline_rewrite(
             d, int(sidecar["pipeline"].get("stages", 2)))
@@ -1279,22 +1408,52 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
     # the check that matters: SEL's own float answer over the same stream
     call = sidecar["float_check"]["call"].format(
         **{k: repr(v) for k, v in consts.items()})
-    p2 = sel.Program(src, data={k: v for k, v in data.items()})
     import numpy as np
 
-    fv = np.asarray(p2.eval(call), dtype=float)
     reg0 = sidecar["float_check"]["register"]
     if "__" in reg0 and reg0 not in trace:
         raise Refuse(f"float_check register '{reg0}' is not a register of "
                      "the build")
-    if fv.ndim == 2:            # a vector register's series is t-major:
-        # w[t] is a [n], so SEL's answer is (steps, n)
-        col = int(reg0.split("__")[1]) if "__" in reg0 else 0
-        fv = fv[:, col]
-    fv = fv.ravel()
-    got = np.array(trace[reg0], dtype=float) / (1 << f)
-    m = min(len(fv) - 1, len(got))
-    err = float(np.max(np.abs(got[:m] - fv[1:m + 1])))
+
+    def _sel_answer(run_data):
+        p2 = sel.Program(src, data={k: v for k, v in run_data.items()})
+        fv = np.asarray(p2.eval(call), dtype=float)
+        if fv.ndim == 2:        # a vector register's series is t-major:
+            # w[t] is a [n], so SEL's answer is (steps, n)
+            col = int(reg0.split("__")[1]) if "__" in reg0 else 0
+            fv = fv[:, col]
+        return fv.ravel()
+
+    if il_info is None:
+        fv = _sel_answer(data)
+        got = np.array(trace[reg0], dtype=float) / (1 << f)
+        m = min(len(fv) - 1, len(got))
+        err = float(np.max(np.abs(got[:m] - fv[1:m + 1])))
+    else:
+        # per phase: SEL referees each logical stream on its own --
+        # phase c's outputs are stream (c+1) mod C's answers, every
+        # stream but the last phase's one silent tick late (the zero
+        # pre-history), so its comparison stream is zero-prepended
+        C_il = il_info["C"]
+        err = 0.0
+        il_errs = []
+        for c in range(C_il):
+            j = (c + 1) % C_il
+            pdata = {}
+            for k, v in data.items():
+                ph = list(v[j::C_il])
+                if c != C_il - 1:
+                    zero = [0.0] * len(ph[0]) \
+                        if isinstance(ph[0], (list, tuple)) else 0.0
+                    ph = [zero] + ph[:-1]
+                pdata[k] = ph
+            fv = _sel_answer(pdata)
+            got = np.array(trace[reg0][c::C_il], dtype=float) / (1 << f)
+            m = min(len(fv) - 1, len(got))
+            e = float(np.max(np.abs(got[:m] - fv[1:m + 1])))
+            il_errs.append(e)
+            err = max(err, e)
+        il_info["max_error_vs_sel_per_phase"] = il_errs
     # the price of the word width, named: an 18x18 block multiplies up
     # to 18 bits; past that the tool composes blocks, quadratically
     blocks = (-(-w // 18)) ** 2
@@ -1306,6 +1465,8 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
               "max_error_vs_sel": err, "error_bound": bound,
               "max_error_vs_float": reg_errs,
               "registers": [n for n, _, _ in d.regs]}
+    if il_info is not None:
+        report["interleave"] = il_info
     if latency is not None:
         report["pipeline"] = {
             "stages": int(sidecar["pipeline"].get("stages", 2)),

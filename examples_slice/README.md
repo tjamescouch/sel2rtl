@@ -57,6 +57,7 @@ quality side, `src/example_fmax.py` the clock side.
 |---|---|---|
 | `bhedge_p` | [`bhedge_p.sel`](bhedge_p.sel) | the retimed hedge: same sidecar bound (7.7e-5 vs SEL), re-tracks the flip, hedged-book variance within 10% of `bhedge`'s on the same stream (+2% measured); 92 vs 35 MHz on the 85F speed 8 (>= 2x asserted); a step size that makes the delayed loop diverge (lr=20) is refused by the float check |
 | `lms4_p` | [`learnvec_p.sel`](learnvec_p.sel) | the retimed vector LMS: 9 registers, re-learns the mid-stream target flip to the same tolerances; 69 vs 27 MHz on the 85F speed 8 (>= 2x asserted) |
+| `bhedge_i2` / `bhedge_i4` | [`bhedge.sel`](bhedge.sel) + [`bhedge_i2.json`](bhedge_i2.json) | `"interleave": C` C-slows the recurrence: C registers in series at the multiply boundaries, C INDEPENDENT books round-robin on one datapath -- EXACT, not an algorithm change: de-interleaved, each phase is bit-for-bit the original recurrence on its own stream, asserted in integers; SEL referees each phase; measured 28 -> 41 -> 70 MHz on the 25F-6 as C cuts deeper (C=2 leaves 2 of the loop's 3 multiplies in series, reported with the loop named; C=4 cuts all three) |
 | `fir8_p` | [`fir.sel`](fir.sel) + [`fir_p.json`](fir_p.json) | the same cut done FOR you on feed-forward logic: `"pipeline": {"stages": 2}` in the sidecar registers every feed-forward multiply as a rewrite of the recurrence -- slice renders the retimed program back to SEL (`out/fir8_p_retimed.sel`) and SEL referees THAT program; latency x->y stated as 2 clocks in the report; 105 vs 62 MHz on the 25F speed 6; a cut inside a feedback loop is refused naming the register that closes it |
 
 The idiom, for writing your own:
@@ -80,9 +81,22 @@ matrix) the sidecar does the cut mechanically: `"pipeline":
 {"stages": 2}` registers each feed-forward multiply. A feedback
 loop cannot be pipelined this way -- the update needs its own result
 one tick later -- so a cut that falls inside one is refused naming
-the register that closes it, and the answer is the retimed
-recurrence above (or interleaving independent streams, which is
-item 6's trade).
+the register that closes it, and there are two honest answers:
+
+  - **retime the recurrence** (above): the update steps on an older
+    gradient -- a different algorithm with the same fixed point,
+    whose cost the driver measures;
+  - **interleave streams** (`"interleave": C` in the sidecar): C
+    registers in series at the multiply boundaries, C independent
+    streams round-robin. Exact, with the trade stated plainly: each
+    stream updates at clock/C, so interleaving buys TOTAL throughput
+    (C books at once, at a higher clock) and never lowers one
+    stream's latency. Stream j rides clocks `t = j mod C`; its
+    outputs land on `t = j-1 mod C`. A loop holding more multiplies
+    in series than C-1 keeps the excess on the critical path --
+    allowed, but reported with the loop named. Cut registers reset
+    to the value their expression holds through the zero
+    pre-history, so startup composes exactly.
 
 ## The proved/refused boundary
 

@@ -166,9 +166,62 @@ def main():
         assert "stages: 3" in str(e), str(e)
         print("stages: 3 refused by name (the one supported cut is 2)")
 
+    # --------------------- interleaving: C independent streams, exact
+    # "interleave": C C-slows the recurrence: C registers in series at
+    # the multiply boundaries, C independent streams round-robin. This
+    # is EXACT, not an algorithm change: de-interleaved, each phase is
+    # bit-for-bit the original recurrence on its own stream
+    def regime(seed, b_a, b_b):
+        rng = np.random.default_rng(seed)
+        n = 601
+        dx = 0.2 * rng.standard_normal(n)
+        beta = np.where(np.arange(n) < 300, b_a, b_b)
+        dy = beta * dx + 0.02 * rng.standard_normal(n)
+        return (np.clip(dx, -0.5, 0.5).tolist(),
+                np.clip(dy, -0.5, 0.5).tolist())
+
+    books = [regime(8, 0.7, -0.4), regime(9, -0.5, 0.6),
+             regime(10, 0.3, 0.9), regime(11, -0.8, -0.1)]
+    d_o1 = sl.read_function((EX / "bhedge.sel").read_text(), "track",
+                            ["dx", "dy"], {"lr": 0.3}, 24, 16, "bhedge")
+
+    for cname, C in (("bhedge_i2", 2), ("bhedge_i4", 4)):
+        idata = {"dx": [books[t % C][0][t // C] for t in range(C * 601)],
+                 "dy": [books[t % C][1][t // C] for t in range(C * 601)]}
+        for k in range(1, C):   # the silent tail the deeper lags require
+            idata["dx"][-k] = 0.0
+            idata["dy"][-k] = 0.0
+        isc = json.loads((EX / f"{cname}.json").read_text())
+        irep = sl.build(EX / "bhedge.sel", isc, OUT, idata)
+        il = irep["interleave"]
+        if C == 2:              # 3 multiplies in series, one cut: named
+            assert il["multiplies_left_in_series"] == {"b": 2}, il
+        else:                   # C=4 cuts all three
+            assert "multiplies_left_in_series" not in il, il
+            assert il["cut_registers"] == 3, il
+        # de-interleaved, each phase is the original, bit for bit
+        d_il, _ = sl.interleave_rewrite(d_o1, C)
+        tr_i = sl.reference_run(d_il, idata)
+        finals = []
+        for c in range(C):
+            j = (c + 1) % C
+            ph = {k: list(v[j::C]) for k, v in idata.items()}
+            if c != C - 1:
+                ph = {k: [0.0] + v[:-1] for k, v in ph.items()}
+            tr_ref = sl.reference_run(d_o1, ph)
+            assert tr_i["b"][c::C] == tr_ref["b"], (cname, c)
+            finals.append(tr_ref["b"][-1] / S)
+        print(f"{cname}: {C} independent books on one datapath, "
+              f"de-interleaved bit-exact against {C} runs of the "
+              f"original (SEL per phase: "
+              f"{max(il['max_error_vs_sel_per_phase']):.2g}); "
+              f"final ratios {[round(v, 2) for v in finals]}")
+        fin.icarus(cname, "RTL OK")
+
     print("\nboth retimed learners hold the original's bound and "
           "re-track the flip; fir8_p pipelines by sidecar with its "
-          "latency stated; the clock-rate claim is example_fmax.py's")
+          "latency stated; bhedge interleaves 2 and 4 books exactly; "
+          "the clock-rate claim is example_fmax.py's")
 
 
 if __name__ == "__main__":

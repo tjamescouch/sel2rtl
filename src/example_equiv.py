@@ -46,6 +46,8 @@ BUILDS = [
     ("bhedge_p.json", "bhedge_p.sel", "bhedge_p", None),
     ("learnvec_p.json", "learnvec_p.sel", "lms4_p", None),
     ("fir_p.json", "fir.sel", "fir8_p", None),
+    ("bhedge_i2.json", "bhedge.sel", "bhedge_i2", None),
+    ("bhedge_i4.json", "bhedge.sel", "bhedge_i4", None),
     ("pll.json", "pll.sel", "pll_loop", None),   # expected gap: sin LUT
 ]
 
@@ -64,6 +66,8 @@ def design_for(sc_name, sel_name, build, fmt):
                          sidecar["streams"], consts, w, f, build)
     if "pipeline" in sidecar:
         d, _ = sl.pipeline_rewrite(d, int(sidecar["pipeline"]["stages"]))
+    if "interleave" in sidecar:
+        d, _ = sl.interleave_rewrite(d, int(sidecar["interleave"]))
     return d
 
 

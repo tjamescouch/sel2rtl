@@ -46,6 +46,8 @@ Every function with a recurrence in `sel/examples/files` (81 files), fed to slic
 | build | mode | format | steps | registers | mul/table sites | max error vs SEL | MULT18X18D | MHz 25F-6 | MHz 85F-8 |
 |---|---|---|---|---|---|---|---|---|---|
 | bhedge18 | pre-training | Q4.14 | 601 | 1 | 3 | 0.00049 | 3 | 35 | 44 |
+| bhedge_i2 | pre-training | Q8.16 | 1202 | 2 | 3 | 8.9e-05 | 10 | 41 | 50 |
+| bhedge_i4 | pre-training | Q8.16 | 2404 | 4 | 3 | 0.0001 | 10 | 70 | 87 |
 | bhedge_p | pre-training | Q8.16 | 601 | 3 | 3 | 7.7e-05 | 10 | 70 | 92 |
 | bhedge | pre-training | Q8.16 | 601 | 1 | 3 | 8.9e-05 | 10 | 28 | 35 |
 | dcflow5 | pre-training | Q8.16 | 65 | 6 | 36 | 5.6e-05 | -- | -- | -- |
