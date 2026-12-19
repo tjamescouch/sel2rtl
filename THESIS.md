@@ -81,9 +81,22 @@ recurrence. Nobody types `w[t] = w[t-1] - lr * ...`.
   aside) and the integer traces are identical over 601 steps; a wrong
   step size must NOT match, and a cube or a self-product is refused by
   name.
-- [ ] A network with one hidden ReLU layer learns on-stream from a
+- [x] A network with one hidden ReLU layer learns on-stream from a
   derived update, and re-learns a mid-stream target change (the same
   test the linear learners pass today).
+  Status 2026-12-19: sel2rtl.derive is reverse-mode on SEL's parse
+  now -- the chain rule through relu is the gate (u > 0), a
+  comparator; a matrix unknown's adjoint is the outer product,
+  spelled reshape(g, n, 1) * reshape(x, 1, m); slice carries the
+  matrix whole and flattens it to registers. The derived four-update
+  program builds (SEL referees it to 8e-5 at Q8.16), Icarus holds it
+  bit-exact, and the exact integer trace learns 0.35 -> 0.097,
+  breaks to 0.76 at the teacher flip, re-learns to 0.097
+  (src/example_mlp.py, in CI). What the deriver cannot invert it
+  refuses by name: a transposed adjoint, a quadratic self-product,
+  a power past 2. No per-model hints: the objective and init are the
+  only inputs (init is data -- a ReLU layer started at zero has a
+  zero gradient and never moves).
 - [x] The tool emits the derived recurrence as a .sel file, so SEL
   itself runs it as the float referee. Status 2026-12-19: the derived
   out/<name>_d.sel is the build input; the float check runs SEL on it.

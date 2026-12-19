@@ -129,7 +129,7 @@ def main():
             ("loss = @[w: [4]] E ((w . x - yt)^3)\nloss via sgd(0.025)",
              "power"),
             ("loss = @[w: R] E ((w * w - yt)^2)\nloss via sgd(0.025)",
-             "multiplies"),
+             "quadratic in 'w'"),
     ]:
         try:
             derive.derive_sgd(sel_text, ["x", "yt"], 601, "learn")

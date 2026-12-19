@@ -88,6 +88,9 @@ def _ival_prop(d, bounds_q, max_iters=256):
         if op.kind == "relu":
             (a, b) = ev(op.a)
             return (max(a, 0), max(b, 0))
+        if op.kind == "step":
+            ev(op.a)
+            return (0, sl._q(1.0, f))
         if op.kind == "sin":
             ev(op.a)                       # the argument must still be walked
             return (smin, smax)
@@ -225,6 +228,12 @@ def _z3_system(d, bounds_q, iv):
         if op.kind == "div":
             raise sl.Refuse(
                 "no-overflow for a division by a signal is not proved")
+        if op.kind == "step":
+            a = ev(op.a)
+            v = z3.If(a > 0, z3.BitVecVal(sl._q(1.0, f), WIDE),
+                      z3.BitVecVal(0, WIDE))
+            obligations.append((op.kind, v))
+            return v
         if op.kind in ("add", "sub", "mul", "neg", "relu", "sin", "exp"):
             if op.kind == "add":
                 v = ev(op.a) + ev(op.b)

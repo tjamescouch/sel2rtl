@@ -213,18 +213,49 @@ def _shape(v):
     return len(v) if isinstance(v, list) else None
 
 
+def _vshape(v):
+    """None (a scalar), (n,) or (n, m) of a lowered value."""
+    if not isinstance(v, list):
+        return None
+    if v and isinstance(v[0], list):
+        return (len(v), len(v[0]))
+    return (len(v),)
+
+
+def _emap(f, v):
+    if isinstance(v, list):
+        return [_emap(f, x) for x in v]
+    return f(v)
+
+
 def _zip2(a, b, f, where_of, what):
-    sa, sb = _shape(a), _shape(b)
+    sa, sb = _vshape(a), _vshape(b)
     if sa is None and sb is None:
         return f(a, b)
-    if sa is not None and sb is not None:
+    if sa is None:
+        return _emap(lambda y: f(a, y), b)
+    if sb is None:
+        return _emap(lambda x: f(x, b), a)
+    if len(sa) == 1 and len(sb) == 1:
         if sa != sb:
             raise Refuse(f"shape mismatch in {what} (in the definition of "
-                         f"'{where_of}'): [{sa}] against [{sb}]")
+                         f"'{where_of}'): [{sa[0]}] against [{sb[0]}]")
         return [f(x, y) for x, y in zip(a, b)]
-    if sa is None:
-        return [f(a, y) for y in b]
-    return [f(x, b) for x in a]
+    # at least one side is a matrix: numpy broadcasting over size-1
+    # axes, so reshape(u, n, 1) * reshape(v, 1, m) is the outer product
+    na = (1,) + sa if len(sa) == 1 else sa
+    nb = (1,) + sb if len(sb) == 1 else sb
+    rows = max(na[0], nb[0])
+    cols = max(na[1], nb[1])
+    for d in (0, 1):
+        if na[d] not in (1, (rows, cols)[d]) or nb[d] not in (1, (rows, cols)[d]):
+            raise Refuse(f"shape mismatch in {what} (in the definition of "
+                         f"'{where_of}'): {sa} against {sb}")
+    ma = a if len(sa) == 2 else [a]
+    mb = b if len(sb) == 2 else [b]
+    return [[f(ma[i if na[0] > 1 else 0][j if na[1] > 1 else 0],
+               mb[i if nb[0] > 1 else 0][j if nb[1] > 1 else 0])
+             for j in range(cols)] for i in range(rows)]
 
 
 def _sumtree(terms):
@@ -301,8 +332,7 @@ def lower(expr, ctx, where_of: str, ienv, modc):
             if _shape(b) is not None:
                 raise Refuse(f"cannot compile division by a vector (in "
                              f"the definition of '{where_of}')")
-            return ([Op("div", x, b) for x in a] if _shape(a) is not None
-                    else Op("div", a, b))
+            return _emap(lambda x: Op("div", x, b), a)
         if expr.op == "^":
             n = _fold_int(expr.right, ctx, ienv, modc)
             if n is None or n < 1 or n > 8:
@@ -316,13 +346,20 @@ def lower(expr, ctx, where_of: str, ienv, modc):
                 for _ in range(n - 1):
                     out = Op("mul", out, x)
                 return out
-            return [pw(x) for x in a] if _shape(a) is not None else pw(a)
+            return _emap(pw, a)
+        if expr.op == ">":
+            z = _fold(expr.right, ctx, ienv, modc)
+            if z != 0.0:
+                raise Refuse(f"only '(u > 0)' compiles as a signal "
+                             f"comparison (in the definition of "
+                             f"'{where_of}'): relu's own gate")
+            a = lower(expr.left, ctx, where_of, ienv, modc)
+            return _emap(lambda x: Op("step", x), a)
         raise Refuse(f"cannot compile '{expr.op}' (in the definition of "
                      f"'{where_of}'): supported operators are + - * / ^ .")
     if isinstance(expr, N.Neg):
         a = lower(expr.expr, ctx, where_of, ienv, modc)
-        return ([Op("neg", x) for x in a] if _shape(a) is not None
-                else Op("neg", a))
+        return _emap(lambda x: Op("neg", x), a)
     if isinstance(expr, N.App):
         # juxtaposition: a constant MATRIX applied to a vector
         if isinstance(expr.fn, N.Name):
@@ -337,10 +374,26 @@ def lower(expr, ctx, where_of: str, ienv, modc):
                                  f"of '{where_of}')")
                 return [_sumtree([Op("mul", Op("const", float(c)), x)
                                   for c, x in zip(row, v)]) for row in rows]
+        # a RUNTIME matrix -- a register carried whole, W1[t-1] x[t-1]
+        # (a learner's weights) -- applies as rows of dot products; a
+        # scalar juxtaposition is a multiply
+        mv = lower(expr.fn, ctx, where_of, ienv, modc)
+        sh = _vshape(mv)
+        if sh is not None and len(sh) == 2:
+            v = lower(expr.arg, ctx, where_of, ienv, modc)
+            if _shape(v) != sh[1]:
+                raise Refuse(f"a {sh[0]}x{sh[1]} matrix applied to a "
+                             f"[{_shape(v)}] vector (in the definition "
+                             f"of '{where_of}')")
+            return [_sumtree([Op("mul", mv[i][j], v[j])
+                              for j in range(sh[1])])
+                    for i in range(sh[0])]
+        if sh is None:
+            v = lower(expr.arg, ctx, where_of, ienv, modc)
+            return _emap(lambda x: Op("mul", mv, x), v)
         raise Refuse(f"cannot compile the application of "
                      f"'{getattr(expr.fn, 'id', '?')}' (in the definition of "
-                     f"'{where_of}'): only a constant matrix applies to a "
-                     "vector")
+                     f"'{where_of}'): only a matrix or a scalar applies")
     if isinstance(expr, N.Call):
         fn = expr.fn.id if isinstance(expr.fn, N.Name) else None
         if fn == "sqrt" and len(expr.args) == 1:
@@ -352,8 +405,24 @@ def lower(expr, ctx, where_of: str, ienv, modc):
             return Op("const", math.sqrt(c))
         if fn in ("sin", "relu", "exp") and len(expr.args) == 1:
             a = lower(expr.args[0], ctx, where_of, ienv, modc)
-            return ([Op(fn, x) for x in a] if _shape(a) is not None
-                    else Op(fn, a))
+            return _emap(lambda x: Op(fn, x), a)
+        if fn == "reshape" and len(expr.args) >= 2:
+            dims = [_fold_int(d, ctx, ienv, modc) for d in expr.args[1:]]
+            if any(d is None or d < 1 for d in dims) or len(dims) > 2:
+                raise Refuse(f"reshape needs one or two constant positive "
+                             f"dims (in the definition of '{where_of}')")
+            a = lower(expr.args[0], ctx, where_of, ienv, modc)
+            flat = []
+            _emap(flat.append, a)
+            want = dims[0] * (dims[1] if len(dims) == 2 else 1)
+            if len(flat) != want:
+                raise Refuse(f"reshape to {tuple(dims)} needs {want} "
+                             f"elements, got {len(flat)} (in the "
+                             f"definition of '{where_of}')")
+            if len(dims) == 1:
+                return flat
+            m = dims[1]
+            return [flat[i * m:(i + 1) * m] for i in range(dims[0])]
         raise Refuse(f"cannot compile the call to '{fn}' (in the definition of "
                      f"'{where_of}'): sin, relu and exp are the supported "
                      "functions")
@@ -540,6 +609,10 @@ def _lower_index(expr, ctx, where_of, ienv, modc):
                          f"(in the definition of '{where_of}')")
         if size is None:
             return Op("reg", name, g - 1)
+        if isinstance(size, tuple):
+            n_, m_ = size
+            return [[Op("reg", _elem(name, i * m_ + j), g - 1)
+                     for j in range(m_)] for i in range(n_)]
         return [Op("reg", _elem(name, e), g - 1) for e in range(size)]
     raise AssertionError(k[0])
 
@@ -767,6 +840,8 @@ def interleave_rewrite(d: Design, C: int):
         if op.kind == "relu":
             v = pre(op.a)
             return v if v > 0 else 0
+        if op.kind == "step":
+            return (1 << f) if pre(op.a) > 0 else 0
         if op.kind == "sin":
             x = pre(op.a)
             return lut[((x * K) >> (2 * f)) & (SINN - 1)]
@@ -877,6 +952,8 @@ def render_retimed_sel(d: Design, fn_name: str, params: list,
             return f"(0.0 - {r(op.a)})"
         if op.kind == "relu":
             return f"relu({r(op.a)})"
+        if op.kind == "step":
+            return f"(({r(op.a)}) > 0)"
         if op.kind == "sin":
             return f"sin({r(op.a)})"
         if op.kind == "exp":
@@ -1158,7 +1235,28 @@ def read_function(src: str, fn_name: str, streams: list, consts: dict,
         folded, vec_len = {}, None
         for k in sorted(bases[n]):
             b = bases[n][k]
-            if isinstance(b, N.Vec):
+            if isinstance(b, N.Vec) and b.items \
+                    and isinstance(b.items[0], N.Vec):
+                rows = []
+                for rv in b.items:
+                    if not isinstance(rv, N.Vec):
+                        raise Refuse(f"the base case of '{n}' mixes rows "
+                                     "and scalars")
+                    row = [_fold(it, ctx, {}, modc) for it in rv.items]
+                    if any(v is None for v in row):
+                        raise Refuse(f"the base case of '{n}' must fold "
+                                     "to constants")
+                    rows.append(row)
+                shape = (len(rows), len(rows[0]))
+                if any(len(r) != shape[1] for r in rows):
+                    raise Refuse(f"the base case of '{n}' is ragged")
+                if k == 0:
+                    vec_len = shape
+                if vec_len != shape:
+                    raise Refuse(f"the base cases of '{n}' must share "
+                                 "one shape")
+                folded[k] = rows
+            elif isinstance(b, N.Vec):
                 vals = []
                 for it in b.items:
                     v = _fold(it, ctx, {}, modc)
@@ -1194,6 +1292,17 @@ def read_function(src: str, fn_name: str, streams: list, consts: dict,
                 raise Refuse(f"'{n}' (in '{fn_name}') has a scalar base case "
                              f"but its step is a [{_shape(op)}] vector")
             reg_items.append((n, n, op, base_vals[n]))
+        elif isinstance(size, tuple):
+            if _vshape(op) != size:
+                raise Refuse(f"'{n}' (in '{fn_name}') has a "
+                             f"{size[0]}x{size[1]} base case but its step "
+                             f"is {_vshape(op) or 'a scalar'}")
+            n_, m_ = size
+            for i in range(n_):
+                for j in range(m_):
+                    reg_items.append((n, _elem(n, i * m_ + j), op[i][j],
+                                      {k: base_vals[n][k][i][j]
+                                       for k in base_vals[n]}))
         else:
             if _shape(op) != size:
                 got = _shape(op) if _shape(op) is not None else "a scalar"
@@ -1344,6 +1453,8 @@ def reference_run(d: Design, stream_vals: dict) -> dict:
         if op.kind == "relu":
             v = ev(op.a, ins)
             return v if v > 0 else 0
+        if op.kind == "step":              # relu's gate: (u > 0) as 0/1
+            return (1 << f) if ev(op.a, ins) > 0 else 0
         if op.kind == "sin":
             x = ev(op.a, ins)
             return lut[((x * K) >> (2 * f)) & (SINN - 1)]
@@ -1417,6 +1528,8 @@ def float_run(d: Design, stream_vals: dict) -> dict:
         if op.kind == "relu":
             v = ev(op.a, ins)
             return v if v > 0.0 else 0.0
+        if op.kind == "step":
+            return 1.0 if ev(op.a, ins) > 0.0 else 0.0
         if op.kind == "sin":
             return math.sin(ev(op.a, ins))
         if op.kind == "exp":
@@ -1493,6 +1606,15 @@ def emit_verilog(d: Design) -> str:
             n = f"q_{tmp[0]}"
             lines.append(f"  wire signed [{w - 1}:0] {n} = "
                          f"({a} < {w}'sd0) ? {w}'sd0 : {a};")
+            return n
+        if op.kind == "step":
+            # relu's gate: 1.0 when the signal is positive, else 0 --
+            # a comparator and a mux, exactly the integer reference
+            a = ev(op.a)
+            tmp[0] += 1
+            n = f"g_{tmp[0]}"
+            lines.append(f"  wire signed [{w - 1}:0] {n} = "
+                         f"({a} > {w}'sd0) ? {lit(1 << f)} : {w}'sd0;")
             return n
         if op.kind == "mul":
             a, b = ev(op.a), ev(op.b)
@@ -1945,6 +2067,10 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
             # w[t] is a [n], so SEL's answer is (steps, n)
             col = int(reg0.split("__")[1]) if "__" in reg0 else 0
             fv = fv[:, col]
+        elif fv.ndim == 3:      # a matrix carried whole: (steps, n, m);
+            # registers are flattened row-major, W1__{i*m+j}
+            col = int(reg0.split("__")[1]) if "__" in reg0 else 0
+            fv = fv.reshape(fv.shape[0], -1)[:, col]
         return fv.ravel()
 
     if il_info is None:

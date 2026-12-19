@@ -120,6 +120,10 @@ class _Render:
             b = f"((_ sign_extend {w}) {self.ev(op.b)})"
             e = (f"((_ extract {w - 1} 0) (bvashr (bvadd (bvmul {a} {b}) "
                  f"{_bv(1 << (f - 1), 2 * w)}) {_bv(f, 2 * w)}))")
+        elif k == "step":
+            a = self.ev(op.a)
+            e = (f"(ite (bvsgt {a} {_bv(0, w)}) "
+                 f"{_bv(1 << f, w)} {_bv(0, w)})")
         elif k == "div":
             # (a << F) / b as the emitter writes it: bvsdiv truncates
             # toward zero exactly as Verilog's signed '/', and the

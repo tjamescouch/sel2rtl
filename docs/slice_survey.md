@@ -69,6 +69,7 @@ Every function with a recurrence in `sel/examples/files` (81 files), fed to slic
 | lms4_d | pre-training | Q8.16 | 601 | 4 | 12 | 6.2e-05 | -- | -- | -- |
 | lms4_p | pre-training | Q8.16 | 601 | 9 | 12 | 9.2e-05 | -- | -- | -- |
 | lms4 | pre-training | Q8.16 | 601 | 4 | 12 | 6.2e-05 | -- | -- | -- |
+| mlp3 | pre-training | Q8.16 | 601 | 13 | 88 | 8e-05 | -- | -- | -- |
 | pll_loop | post-training | Q8.16 | 401 | 2 | 4 | 0.0053 | -- | -- | -- |
 | ratio | pre-training | Q6.10 | 601 | 1 | 2 | 0.0025 | -- | -- | -- |
 | softmax2 | pre-training | Q6.10 | 601 | 1 | 5 | 0.0069 | -- | -- | -- |
