@@ -13,8 +13,11 @@ single-step check is a COMPLETE proof of the machine:
     declared bounds needed: both sides wrap identically), every
     register's next state agrees.
 
-A planted bug must be caught for the proof to count: the driver flips
-one constant in the Verilog text and requires the check to turn sat.
+Planted bugs must be caught for the proof to count: the driver flips
+one constant, one reset value, and the clock edge in the Verilog text
+and requires each check to fail (F111: the rst=0 proof alone never
+looks at the reset branch, and yosys's transition relation abstracts
+the edge).
 
 Scope, honestly: builds whose graphs use the sine LUT are not yet
 proved here (the table would need an exact Array encoding); they are
@@ -23,6 +26,7 @@ reported as a named gap, and keep the empirical referees.
 from __future__ import annotations
 
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -35,6 +39,26 @@ from sel2rtl import slice as sl  # noqa: E402
 
 def _bv(v: int, w: int) -> str:
     return "#b" + format(v & ((1 << w) - 1), f"0{w}b")
+
+
+def _reset_eqs(d, top):
+    """Under rst=1 every register's next state is its base value: the
+    regs take their declared base, the input and register delay lines
+    take 0 and the delayed register's base (F111 -- the rst=0 proof
+    alone never looks at the reset branch)."""
+    w, f = d.width, d.frac
+    eqs = []
+    for n, _, b in d.regs:
+        eqs.append(f"(= (|{top}_n r_{n}| sp) {_bv(sl._mask(sl._q(b, f), w), w)})")
+    for p, dd in d.sdelay.items():
+        for j in range(1, dd + 1):
+            eqs.append(f"(= (|{top}_n d_{p}_{j}| sp) {_bv(0, w)})")
+    base_of = {n: b for n, _, b in d.regs}
+    for n, dd in d.rdelay.items():
+        bl = _bv(sl._mask(sl._q(base_of[n], f), w), w)
+        for j in range(1, dd + 1):
+            eqs.append(f"(= (|{top}_n dr_{n}_{j}| sp) {bl})")
+    return eqs
 
 
 def _eqs(d, top, rend):
@@ -121,9 +145,20 @@ def _z3_bin() -> str:
 def prove_emitter(name: str, verilog: str, d) -> dict:
     """Prove next-state equality between the emitted Verilog (as yosys
     reads it) and the lowered op graph, for all register states and all
-    input values. Returns a report dict with status
-    'proved' | 'FAILED' | 'skipped' | 'gap'."""
+    input values -- once with rst=0 against the op graph, once with
+    rst=1 against every register's base value (F111). Returns a report
+    dict with status 'proved' | 'FAILED' | 'skipped' | 'gap'."""
     top = name
+    # yosys's transition relation abstracts the clock edge (it relates
+    # states per clock event, whichever edge is active), so the active
+    # edge is held on the text: the emitter's contract is posedge clk
+    # in every always block, and a negedge edit must not prove (F111)
+    edges = re.findall(r"always\s*@\s*\(\s*(\w+)\s+clk\s*\)", verilog)
+    if not edges or any(e != "posedge" for e in edges):
+        return {"name": name, "status": "FAILED",
+                "verdict": "clock edge: every always block must be "
+                           "@(posedge clk); yosys's transition relation "
+                           "abstracts the edge, so it is checked on the text"}
     if shutil.which("yosys") is None:
         return {"name": name, "status": "skipped", "why": "yosys not installed"}
     with tempfile.TemporaryDirectory() as td:
@@ -149,26 +184,41 @@ def prove_emitter(name: str, verilog: str, d) -> dict:
         except sl.Refuse as e:
             return {"name": name, "status": "gap", "why": str(e)}
 
-        harness = "\n".join([
-            smt2.read_text(),
-            *rend.defs,
-            f"(declare-const s |{top}_s|)",
-            f"(declare-const sp |{top}_s|)",
-            f"(assert (|{top}_t| s sp))",
-            f"(assert (not (|{top}_n rst| s)))",
-            "(assert (not (and " + " ".join(eqs) + ")))",
-            "(check-sat)",
-        ])
-        hpath = tdp / "h.smt2"
-        hpath.write_text(harness)
-        z = subprocess.run([_z3_bin(), "-smt2", hpath.name], cwd=td,
-                           capture_output=True, text=True)
-        verdict = z.stdout.strip().splitlines()[-1] if z.stdout.strip() else z.stderr[:200]
+        smt2_text = smt2.read_text()
+
+        def check(rst_lit: str, body_eqs: list[str], defs: list[str]) -> str:
+            harness = "\n".join([
+                smt2_text,
+                *defs,
+                f"(declare-const s |{top}_s|)",
+                f"(declare-const sp |{top}_s|)",
+                f"(assert (|{top}_t| s sp))",
+                f"(assert {rst_lit})",
+                "(assert (not (and " + " ".join(body_eqs) + ")))",
+                "(check-sat)",
+            ])
+            hpath = tdp / "h.smt2"
+            hpath.write_text(harness)
+            z = subprocess.run([_z3_bin(), "-smt2", hpath.name], cwd=td,
+                               capture_output=True, text=True)
+            return (z.stdout.strip().splitlines()[-1] if z.stdout.strip()
+                    else z.stderr[:200])
+
+        verdict = check(f"(not (|{top}_n rst| s))", eqs, rend.defs)
+        if verdict == "unsat":
+            rverdict = check(f"(|{top}_n rst| s)", _reset_eqs(d, top), [])
+            if rverdict != "unsat":
+                verdict = rverdict if rverdict != "sat" else "sat"
+                if rverdict == "sat":
+                    verdict = "sat (reset: some register does not take "\
+                              "its base value under rst=1)"
     n_regs = len(d.regs) + sum(d.sdelay.values()) + sum(d.rdelay.values())
     if verdict == "unsat":
         return {"name": name, "status": "proved", "registers": n_regs,
                 "claim": "for every register state and every input "
                          "value, the emitted Verilog (as yosys reads "
                          "it) and the op graph compute the same next "
-                         "state"}
+                         "state; under rst=1 every register takes its "
+                         "base value; the active edge (posedge clk) is "
+                         "held on the text"}
     return {"name": name, "status": "FAILED", "verdict": verdict}

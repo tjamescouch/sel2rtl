@@ -85,6 +85,21 @@ def main():
     assert r["status"] == "FAILED" and r["verdict"] == "sat", r
     print(f"planted bug (one LSB in one constant of {build}): caught, as it must be")
 
+    # the reset branch must be checked too (F111): nudge one reset value
+    rb = re.search(r"(if \(rst\) begin\n\s*r_\w+ <= 16'sd)(\d+);", verilog)
+    bugged = verilog[:rb.start()] + rb.group(1) + str(int(rb.group(2)) + 1) + ";" \
+        + verilog[rb.end():]
+    r = equiv.prove_emitter(build, bugged, d)
+    assert r["status"] == "FAILED" and r["verdict"].startswith("sat"), r
+    print(f"planted reset bug (one LSB in one reset value of {build}): "
+          "caught, as it must be")
+
+    # and the clock edge: yosys's transition relation abstracts it, so
+    # the text check must refuse a negedge edit (F111)
+    r = equiv.prove_emitter(build, verilog.replace("posedge clk", "negedge clk"), d)
+    assert r["status"] == "FAILED" and "clock edge" in r["verdict"], r
+    print(f"planted edge bug (negedge clk in {build}): caught, as it must be")
+
     assert len(proved) == len(BUILDS) - 1, proved
     print(f"\nthe emitter is proved on {len(proved)} builds, "
           "for all register states and inputs; pll_loop is the named gap")

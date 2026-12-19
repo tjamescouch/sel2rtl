@@ -119,10 +119,13 @@ graph; the EMITTER is proved separately: yosys reads the emitted
 Verilog -- its own, independent interpretation of the text -- and z3
 shows every register's next state equal to the op graph's, for all
 register states and all input values (both sides wrap identically, so
-no bounds are needed, and one step is the whole machine). Ten builds
-prove in under a second; the sine-LUT build is the named gap; a
-planted one-LSB bug must turn the check sat for the proof to count
-(`src/example_equiv.py`).
+no bounds are needed, and one step is the whole machine), and, under
+rst=1, equal to its declared base value; the active clock edge is held
+on the text, since yosys's transition relation abstracts it. Ten
+builds prove in under a second; the sine-LUT build is the named gap;
+three planted bugs -- a one-LSB constant nudge, a one-LSB reset-value
+nudge, and a negedge edit -- must each fail the check for the proof to
+count (`src/example_equiv.py`).
 
 **How far does it reach?** The number, outright: **0 of the 19**
 recurrence-bearing functions in sel's own examples corpus compile as
