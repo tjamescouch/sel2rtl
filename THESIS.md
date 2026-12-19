@@ -64,13 +64,14 @@ slice with a sidecar and nothing else.
   bound.
 - [ ] The survey headline moves off 0 of 19 compiling as spelled.
   Target: at least the attention and router families (proposed).
-  Status 2026-12-19: 4 of 19 compile -- transformer attn and the
-  router's dense, pool and route, with no router-specific code in
-  slice. Compiling now means built: example_map.py, example_router.py and
-  the survey build each from its own file, the learned matrices given to
-  the hardware and to SEL alike (before F144 they only lowered). Stories'
-  multi-head attn refuses on its 2-index q[h, i] family. The box
-  stays open until the checks run in CI on main.
+  Status 2026-12-19: 5 of 19 compile -- transformer attn, stories
+  multi-head attn, and the router's dense, pool and route, with no
+  model-specific code in slice. Compiling now means built:
+  example_map.py, example_router.py and the survey build each from its
+  own file, the learned matrices given to the hardware and to SEL alike
+  (before F144 they only lowered). Stories' 2-index q[h, i] family and
+  3D Wq[h] v weights now lower directly. The box stays open until the
+  checks run in CI on main.
 
 Not met by: adding a new hand-written emitter. That is the new
 `Transformer()` approach this thesis argues against.
