@@ -157,20 +157,19 @@ subset of them.
   Status 2026-12-19: measured (sel examples/files/transformer/tax.py,
   cold processes, two step counts). Held-out loss agrees dead-on: SEL
   0.4369 inside the twin's [0.4307, 0.4374] seed spread. Wall-clock
-  FAILS the bar at the example's own 500 steps: 2.5x end to end (3.5s
-  against 1.4s, steady over four runs). SEL is not slower per step
-  (0.65-0.77x the twin's marginal cost); the tax is a fixed ~2.1s of
-  load, trace, compile and witness measurement, which still leaves
-  about 1.6x at 4000 steps. Later the same day SEL stopped
-  compiling the objective to learn its shapes: 1.83x (2.7s against
-  1.5s), the fixed gap down to ~1.2s. Still over the bar. An earlier 1.46x came from a scratch
-  script and did not reproduce. Closing the box means cutting the
-  fixed cost.
+  FAILS the bar at the example's own 500 steps: about 2.1x end to end
+  (2.8s against 1.3s). Most of that is about 1.5s of load, trace,
+  compile and witness measurement; a step costs SEL about 1.3x the
+  twin's (1.2x to 1.5x between rounds). Earlier figures here (2.5x, then
+  1.83x, with SEL cheaper per step) came from a twin that called its
+  compiled step from a Python loop, which charged the twin for the
+  dispatch; both sides now train in one compiled loop (F145). Closing
+  the box means cutting the fixed cost first.
 - [x] The comparison script lives in the sel repo and runs in CI.
   Status 2026-12-19: tests/test_transformer.py::
-  test_no_tax_for_being_declarative pins loss-in-band and marginal
-  ratio < 1.5. The end-to-end ratio misses the bar, so it is
-  printed, not pinned.
+  test_no_tax_for_being_declarative pins loss-in-band. The
+  timings miss the bar or straddle it, so they are printed, not claimed;
+  a guard fails only when a step costs over 2.5x the twin's.
 
 ### T6. "How" is separate from "what"
 
