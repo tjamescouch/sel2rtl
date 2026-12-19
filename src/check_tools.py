@@ -52,11 +52,13 @@ def main():
         assert code == 0 and "== Icarus" not in out and "NOT" in out, out
 
     if shutil.which("iverilog"):
-        # a testbench that prints no results has compared nothing
-        empty = "module t; initial $finish; endmodule"
+        # a simulation that prints no results has compared nothing: the
+        # board's UART, with no testbench around it
+        uart = SRC.parent / "boards" / "icesugar-pro" / "uart.v"
         code, out = run([node, "--input-type=module", "-e",
                          f"import {{crossCheckIcarus}} from '{(SRC / 'icarus.mjs').as_uri()}';"
-                         f"crossCheckIcarus('empty', [`{empty}`], []);"], os.environ["PATH"])
+                         "import fs from 'node:fs';"
+                         f"crossCheckIcarus('empty', [fs.readFileSync('{uart}', 'utf8')], []);"], os.environ["PATH"])
         assert code != 0 and "no result lines" in out, out
     print("missing tools stop CI, are listed elsewhere, and never read as agreement")
 
