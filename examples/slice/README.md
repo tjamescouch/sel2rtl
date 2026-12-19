@@ -151,12 +151,18 @@ The idiom, for writing your own:
     hardware's pre-history is zeros, and slice refuses the build
     otherwise, naming the samples;
   - **the delay is an algorithm change**: delayed LMS has the same
-    fixed point but a smaller stable step-size range; pick `lr` with
-    the float check, which catches a diverging loop at build time.
+    fixed point but a smaller stable step-size range; measure the
+    learning when you pick `lr`. The float check compares the fixed-point
+    run with a float run of the same loop, so it refuses one whose values
+    outgrow the word or whose rounding error grows; a loop that diverges
+    slowly diverges in both alike, and passes.
 
 For purely feed-forward logic (a filter's taps, a plant's input
 matrix) the sidecar does the cut mechanically: `"pipeline":
-{"stages": 2}` registers each feed-forward multiply. A feedback
+{"stages": 2}` registers each feed-forward multiply. It takes scalar
+streams only, and every register must come out as the original one clock
+later: a constant added outside a multiply would arrive a clock early, so
+it is refused. A feedback
 loop cannot be pipelined this way -- the update needs its own result
 one tick later -- so a cut that falls inside one is refused naming
 the register that closes it, and there are two honest answers:

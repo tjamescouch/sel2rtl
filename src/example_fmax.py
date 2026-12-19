@@ -15,7 +15,9 @@ a NUMBER on that, per build, and CI holds it:
     wheels, so CI needs no toolchain image); the held figure is the
     MEDIAN of the three seeds on the LFE5U-25F speed 6, or on the
     LFE5U-85F speed 8 for a build the 25F cannot hold, which is
-    reported by name -- never skipped.
+    reported by name -- never skipped. "Cannot hold" means nextpnr
+    counted more blocks than the part has; any other failure stops the
+    run, and so does a build held on another part than its floor's.
 
 Each build's floor is committed below, set 15-35% under the median
 measured on 2026-12-18 (observed seed-to-seed spread: 1-4 MHz on most
@@ -25,6 +27,7 @@ out/<name>_report.json under "fpga", which docs/slice_survey.md reads
 for its clock-rate and multiplier columns.
 """
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -32,6 +35,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = pathlib.Path(__file__).resolve().parent
 OUT = HERE.parent / "out"
@@ -56,15 +60,19 @@ PARTS = [
 
 SEEDS = [1, 2, 3]
 
-# committed floors in MHz, on the part named in "held" of the report:
-# the 25F unless the build does not fit it. Measured medians 2026-12-18
+# committed floors in MHz and the part each was measured on: the 25F
+# unless the build does not fit it. A floor on one part says nothing
+# about another, so a build that moves fails. Measured medians 2026-12-18
 # sit 15-35% above these; a regression below a floor is a CI failure.
 FLOORS = {
-    "fir8": 52, "ss2": 55, "lms4": 22,
-    "gd_learner": 20, "kelly": 23, "bhedge18": 28,
-    "bhedge_p": 50, "lms4_p": 45, "fir8_p": 85, "bhedge_i2": 30, "bhedge_i4": 50,
-    "ewma": 50, "bhedge": 22, "pll_loop": 23,
-    "ratio": 6, "softmax2": 13,
+    "fir8": (52, "25F-6"), "ss2": (55, "25F-6"), "lms4": (22, "85F-8"),
+    "gd_learner": (20, "25F-6"), "kelly": (23, "25F-6"),
+    "bhedge18": (28, "25F-6"), "bhedge_p": (50, "25F-6"),
+    "lms4_p": (45, "85F-8"), "fir8_p": (85, "25F-6"),
+    "bhedge_i2": (30, "25F-6"), "bhedge_i4": (50, "25F-6"),
+    "ewma": (50, "25F-6"), "bhedge": (22, "25F-6"),
+    "pll_loop": (23, "25F-6"), "ratio": (6, "25F-6"),
+    "softmax2": (13, "25F-6"),
 }
 
 
@@ -110,6 +118,13 @@ def harness(verilog: str, top: str) -> str:
     return verilog + "\n" + "\n".join(L) + "\n"
 
 
+def _over(util: dict) -> str | None:
+    """What the design needs more of than the part has, or None."""
+    short = [f"{used} {cell} against {avail} available"
+             for cell, (used, avail) in util.items() if used > avail]
+    return ", ".join(short) or None
+
+
 def _util(log: str) -> dict:
     """Cell counts from nextpnr's device-utilisation block (printed
     after packing, so available even when placement then fails)."""
@@ -141,18 +156,28 @@ def pnr(build: str, seeds: list[int]) -> dict:
         for args, label in PARTS:
             mhz, util = [], {}
             fits = True
-            for seed in seeds:
+
+            def place(seed):
                 # --timing-allow-fail: a build slower than nextpnr's
                 # default 12 MHz target (the one-clock divider) is a
                 # measured number, not a does-not-fit
-                r = subprocess.run(
+                return subprocess.run(
                     [_tool("yowasp-nextpnr-ecp5"), *args,
                      "--timing-allow-fail",
                      "--json", "h.json", "--seed", str(seed)],
                     cwd=td, capture_output=True, text=True)
+
+            with ThreadPoolExecutor(len(seeds)) as pool:
+                runs = list(pool.map(place, seeds))
+            for seed, r in zip(seeds, runs):
                 log = r.stderr + r.stdout
                 util = _util(log) or util
                 if r.returncode:
+                    if _over(util) is None:
+                        raise SystemExit(
+                            f"nextpnr failed on {build}, {label}, seed "
+                            f"{seed}, and not for want of room:\n"
+                            f"{log[-2000:]}")
                     fits = False
                     break
                 m = re.findall(
@@ -171,11 +196,8 @@ def pnr(build: str, seeds: list[int]) -> dict:
                 entry["mhz_per_seed"] = mhz
                 entry["median_mhz"] = round(statistics.median(mhz), 2)
             else:
-                used, avail = util.get("MULT18X18D", (0, 0))
                 entry["fits"] = False
-                entry["reason"] = (f"{used} MULT18X18D against {avail} "
-                                   f"available" if used > avail
-                                   else "placement failed")
+                entry["reason"] = _over(util)
             result["parts"][label] = entry
     # the held figure: 25F when it fits, else the 85F -- by name
     p25 = result["parts"]["25F-6"]
@@ -183,7 +205,8 @@ def pnr(build: str, seeds: list[int]) -> dict:
     held = result["parts"][held_part]
     result["held"] = {"part": held_part,
                       "median_mhz": held.get("median_mhz"),
-                      "floor_mhz": FLOORS.get(build)}
+                      "floor_mhz": FLOORS[build][0],
+                      "floor_part": FLOORS[build][1]}
     return result
 
 
@@ -196,7 +219,12 @@ def main() -> None:
         if not vfile.exists():
             raise SystemExit(f"{build}: run example_slice.py first "
                              f"(missing {vfile})")
-        fpga = pnr(build, seeds)
+    for tool in ("yowasp-yosys", "yowasp-nextpnr-ecp5"):
+        _tool(tool)
+    with ThreadPoolExecutor(
+            max(1, min(6, (os.cpu_count() or 1) // len(seeds)))) as pool:
+        placed = list(pool.map(lambda b: pnr(b, seeds), BUILDS))
+    for build, fpga in zip(BUILDS, placed):
         for label, e in fpga["parts"].items():
             if e.get("fits", True):
                 spread = (max(e["mhz_per_seed"]) - min(e["mhz_per_seed"]))
@@ -212,7 +240,11 @@ def main() -> None:
         rep["fpga"] = fpga
         rep_path.write_text(json.dumps(rep, indent=1) + "\n")
         held = fpga["held"]
-        if not quick and held["floor_mhz"] is not None:
+        if held["part"] != held["floor_part"]:
+            failures.append(
+                f"{build}: held on {held['part']}, but its floor was "
+                f"measured on {held['floor_part']}")
+        elif not quick:
             if held["median_mhz"] is None or \
                     held["median_mhz"] < held["floor_mhz"]:
                 failures.append(

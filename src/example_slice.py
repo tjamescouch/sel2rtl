@@ -406,7 +406,7 @@ def main():
     icarus("ov_wrap", "RTL OK")
     print("overflow agreement: reference and RTL wrap together (F61)")
 
-    print("\nboth modes build from .sel + sidecar only; all checks pass")
+    tools.closing("both modes build from .sel + sidecar only; all checks pass")
 
 
 if __name__ == "__main__":

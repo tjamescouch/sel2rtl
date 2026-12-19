@@ -65,9 +65,10 @@ slice with a sidecar and nothing else.
 - [ ] The survey headline moves off 0 of 19 compiling as spelled.
   Target: at least the attention and router families (proposed).
   Status 2026-12-19: 4 of 19 compile -- transformer attn and the
-  router's dense, pool and route (branches opus/O2 and opus/O3, with
-  the rows asserted by example_router.py and no router-specific code in
-  slice). The target is met once those branches merge; stories'
+  router's dense, pool and route, with no router-specific code in
+  slice. Compiling now means built: example_map.py, example_router.py and
+  the survey build each from its own file, the learned matrices given to
+  the hardware and to SEL alike (before F144 they only lowered). Stories'
   multi-head attn refuses on its 2-index q[h, i] family. The box
   stays open until the checks run in CI on main.
 
@@ -117,8 +118,8 @@ Today: every learner's update is written by hand in the source.
 Every hardware build is a .sel file plus a sidecar. No example driver
 emits Verilog.
 
-- [ ] A CI check fails if any file other than src/sel2rtl/slice.py
-  writes design Verilog (testbench generators such as
+- [ ] A CI check fails if any file other than src/sel2rtl/slice.py, in
+  any language, writes design Verilog (testbench generators such as
   boards/icesugar-pro/gen_tb.py are exempt). Today these do:
   src/example_attention.py, src/example_pairs.py, src/example_block.py,
   src/primitives_layernorm.py, and inside the

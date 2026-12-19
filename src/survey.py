@@ -8,17 +8,24 @@ This is the honest form of "arbitrary SEL programs": not a claim, a
 generated table. A row that compiles means the STRUCTURE lowers (the
 recurrence, its ops, its indexing); building real hardware still needs
 a sidecar (word format, streams, data) and the referee checks a build
-runs. Parameters are guessed by usage -- indexed ones become streams,
+runs. For a map those can be guessed too, so a map counts as compiling
+only when slice.build accepts it: random weights and inputs, with SEL's
+own answer within 0.01 on every output. Parameters are guessed by usage -- indexed ones become streams,
 bare ones become constants -- so a refusal can name the guess, not the
 program; the table says which.
 """
 import collections
+import json
 import pathlib
 import sys
+import tempfile
+
+import numpy as np
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import example_fmax as fmax  # noqa: E402
 from sel2rtl import slice as sl  # noqa: E402
 import sel  # noqa: E402
 import sel.nodes as N  # noqa: E402
@@ -68,11 +75,29 @@ def candidates(src):
     return out
 
 
+def build_map(src, fn_name, length, consts, bound=0.01):
+    """slice.build on guessed data: three clocks of random sequences, the
+    program's own text as SEL's side. Returns the report, or refuses."""
+    xs = np.random.default_rng(1).uniform(-1, 1, (3, length * 4))
+    sidecar = {"name": "probe", "function": fn_name, "constants": consts,
+               "map": {"length": length, "dim": 4},
+               "streams": [{"name": "xs", "size": length * 4}],
+               "format": {"width": 24, "fraction": 16},
+               "float_check": {"call": f"{fn_name}(xs)",
+                               "max_error": bound}}
+    with tempfile.TemporaryDirectory() as td:
+        path = pathlib.Path(td) / "probe.sel"
+        path.write_text(src)
+        return sl.build(path, sidecar, pathlib.Path(td),
+                        {"xs": xs.round(4).tolist()})
+
+
 def _map_guess(fn, src, modc_L):
-    """Guessed sidecar for a map attempt: sizes 4, learned matrices
-    0.3-filled with their declared shapes, the sequence as long as the
+    """Guessed sidecar for a map attempt: sizes 4, random learned
+    matrices with their declared shapes, the sequence as long as the
     program's own L (or 4) and 4 wide."""
     import sel.nodes as NN
+    rng = np.random.default_rng(0)
     consts = {}
     if isinstance(fn, NN.Module):
         for p in fn.params:
@@ -89,9 +114,9 @@ def _map_guess(fn, src, modc_L):
                         return None
                     dims.append(int(v))
             if len(dims) == 2:
-                consts[t.name] = [[0.3] * dims[1] for _ in range(dims[0])]
+                consts[t.name] = rng.uniform(-0.5, 0.5, dims).round(4).tolist()
             elif len(dims) == 1:
-                consts[t.name] = [0.3] * dims[0]
+                consts[t.name] = rng.uniform(-0.5, 0.5, dims).round(4).tolist()
             else:
                 return None
     return consts
@@ -138,7 +163,31 @@ def classify(msg):
     return "other"
 
 
+def unplaced():
+    """The fmax builds whose reports carry no full clock-rate result. A
+    rebuild writes a fresh report, so an old figure cannot outlive the
+    design it was measured on."""
+    missing = []
+    for b in fmax.BUILDS:
+        path = HERE.parent / "out" / f"{b}_report.json"
+        parts = {} if not path.exists() else \
+            json.loads(path.read_text()).get("fpga", {}).get("parts", {})
+        if not all(
+                label in parts and (
+                    parts[label].get("fits") is False
+                    or len(parts[label]["mhz_per_seed"]) == len(fmax.SEEDS))
+                for _, label in fmax.PARTS):
+            missing.append(b)
+    return missing
+
+
 def main():
+    missing = unplaced()
+    if missing:
+        raise SystemExit(
+            "no clock rate for " + ", ".join(missing) + ": the table would "
+            "lose its figures. Run the build drivers, then "
+            "src/example_fmax.py, then this; nothing was written")
     rows = []
     counts = collections.Counter()
     files = sorted(EXAMPLES.rglob("*.sel"))
@@ -157,9 +206,10 @@ def main():
                 d = sl.read_function(src, fn.name, streams, consts,
                                      24, 16, "probe")
                 rows.append((f, fn.name,
-                             f"compiles: {len(d.regs)} register(s), "
-                             f"{sl.mul_count(d)} multiplier/table site(s)"))
-                counts["compiles"] += 1
+                             f"lowers: {len(d.regs)} register(s), "
+                             f"{sl.mul_count(d)} multiplier/table site(s); "
+                             "not built, for want of its data"))
+                counts["lowers, not built"] += 1
             except sl.Refuse as e:
                 # a function that is not a recurrence may be a MAP over
                 # positions (THESIS.md T1): try the map frontend with
@@ -184,11 +234,14 @@ def main():
                             dmap = sl.read_map_function(
                                 src, fn.name, {"length": Lg, "dim": 4},
                                 g, 24, 16, "probe")
+                            rep = build_map(src, fn.name, Lg, g)
                             rows.append((f, fn.name,
                                          f"compiles (map): "
                                          f"{len(dmap.regs)} register(s), "
                                          f"{sl.mul_count(dmap)} "
-                                         "multiplier/table site(s)"))
+                                         "multiplier/table site(s); built, "
+                                         f"{rep['max_error_vs_sel']:.1g} "
+                                         "from SEL"))
                             counts["compiles"] += 1
                             done = True
                     except sl.Refuse as e2:
@@ -216,9 +269,9 @@ def main():
         f"Every function with a recurrence in `sel/examples/files` "
         f"({len(files)} files), fed to slice's frontend with its "
         "parameters guessed by usage (indexed -> stream, bare -> "
-        "constant 0.5). **A `compiles` row means the structure lowers "
-        "to a fixed-point op graph**; real hardware still needs a "
-        "sidecar and the referee checks a build runs. A refusal names "
+        "constant 0.5). **A `compiles` row is a build**: random weights and "
+        "inputs at Q8.16, every output register within 0.01 of SEL's own "
+        "answer. A `lowers` row reaches the fixed-point op graph only. A refusal names "
         "the first construct slice cannot vouch for -- sometimes that "
         "construct is the parameter guess, not the program.",
         "",
@@ -243,7 +296,6 @@ def main():
             msg = msg[:137] + "..."
         lines.append(f"| {rel} | {fname} | {msg} |")
     # ---- what DOES compile, as built: the shipped corpus's reports
-    import json
     reports = sorted((HERE.parent / "out").glob("*_report.json"))
     lines += [
         "",
@@ -256,7 +308,8 @@ def main():
         "place-and-route seeds from `src/example_fmax.py` (yosys "
         "synth_ecp5 + nextpnr-ecp5, LFE5U-25F speed 6 / LFE5U-85F "
         "speed 8), which CI holds to committed floors; a build that "
-        "does not fit a part says so by name:",
+        "does not fit a part says so by name, and one that is not "
+        "clock-rate bound is not placed (--):",
         "",
         "| build | mode | format | steps | registers | mul/table sites "
         "| max error vs SEL | MULT18X18D | MHz 25F-6 | MHz 85F-8 |",
@@ -278,7 +331,8 @@ def main():
         mult = j.get("fpga", {}).get("parts", {}).get("85F-8", {})
         lines.append(
             f"| {j['name']} | {j['mode']} | Q{j['width'] - j['fraction']}."
-            f"{j['fraction']} | {j['steps']} | {len(j['registers'])} | "
+            f"{j['fraction']} | {j['steps']} | "
+            f"{j.get('register_words', len(j['registers']))} | "
             f"{j['multipliers_or_tables']} | {j['max_error_vs_sel']:.2g} | "
             f"{mult.get('mult18', '--')} | {_mhz(j, '25F-6')} | "
             f"{_mhz(j, '85F-8')} |")

@@ -41,6 +41,43 @@ def _summary():
         print(f"  - {w}", file=sys.stderr)
 
 
+def closing(claim: str) -> None:
+    """The last line of a run. It claims everything only if everything ran."""
+    if UNCHECKED:
+        print(f"\nwhat ran has passed, but {len(UNCHECKED)} check(s) above did "
+              "NOT run, so this run does not show all it is meant to")
+    else:
+        print(f"\n{claim}")
+
+
+def proof(report: dict, status: str) -> bool:
+    """Hold an equivalence report to the status it must have. False when no
+    prover was there to ask, which `need` has already recorded."""
+    if report["status"] == "skipped":
+        assert UNCHECKED, report
+        return False
+    assert report["status"] == status, report
+    return True
+
+
+def planted(name: str, out: pathlib.Path, old: str, new: str) -> None:
+    """Put a one-place bug in out/<name>.v and demand that Icarus sees it."""
+    if need("iverilog", f"{name}: a planted bug is caught") is None:
+        return
+    path = out / f"{name}.v"
+    text = path.read_text()
+    assert old in text, f"plant site missing in {path.name}"
+    path.write_text(text.replace(old, new, 1))
+    try:
+        icarus(name, out, "RTL FAIL")
+    except AssertionError:
+        raise SystemExit(f"a planted one-LSB bug in {name} was NOT caught "
+                         "by the Icarus cross-check") from None
+    finally:
+        path.write_text(text)
+    print(f"{name}: planted one-LSB bug caught by Icarus, as it must be")
+
+
 def icarus(name: str, out: pathlib.Path, expect: str = "RTL OK") -> str | None:
     """Simulate out/<name>.v with its testbench in Icarus Verilog and hold the
     verdict it prints to `expect`. None when Icarus is not there to ask."""

@@ -13,6 +13,10 @@ step size exactly (2 * 0.025 = 0.05 in binary), and the result is
 written out as SEL source, so SEL itself referees the derived program
 and slice lowers it like any other file.
 
+SEL's parser reads the whole selection, so a continued line, a comment
+or a `start` means here what it means there, and a part this module has
+no rule for is refused, never skipped.
+
 The supported objective subset is stated by refusal, like slice's:
 sums and differences, products linear in each unknown, the dot
 product, and an even square. Anything else is refused by name --
@@ -24,41 +28,38 @@ samples, one per clock.
 import re
 
 import sel.nodes as N
-from sel.parser import parse
+from sel.parser import ParseError, parse
+from sel.printer import to_ascii
 
-from .slice import Refuse
+from .slice import Refuse, _fold
 
 _ONE = ("one",)
 
 
-def _contains(e, u):
-    if isinstance(e, N.Name):
-        return e.id == u
-    if isinstance(e, N.Num):
-        return False
-    if isinstance(e, N.BinOp):
-        return _contains(e.left, u) or _contains(e.right, u)
-    # any other node that mentions the unknown is out of the subset;
-    # one that does not is a constant for this derivative
-    return _mentions(e, u)
-
-
-def _mentions(e, u):
-    for v in vars(e).values():
-        if isinstance(v, N.Name) and v.id == u:
-            return True
-        if hasattr(v, "__dict__") and _mentions(v, u):
-            return True
-        if isinstance(v, (list, tuple)) and any(
-                hasattr(x, "__dict__") and _mentions(x, u) for x in v):
-            return True
-    return False
-
-
 def _touch(e, u):
+    """Does the name u occur anywhere in e? Every field is searched, a
+    call's arguments included: a term this misses would be dropped from
+    the gradient as a constant (F138)."""
     if isinstance(e, N.Name):
         return e.id == u
-    return _mentions(e, u)
+    if isinstance(e, (list, tuple)):
+        return any(_touch(x, u) for x in e)
+    return any(_touch(getattr(e, f), u)
+               for f in getattr(e, "__dataclass_fields__", ()))
+
+
+def _wide(e, unknowns):
+    """Is e certainly a vector or a matrix, going by the unknowns alone?"""
+    if isinstance(e, N.Name):
+        return unknowns.get(e.id) is not None
+    if isinstance(e, N.BinOp):
+        return e.op != "." and (_wide(e.left, unknowns)
+                                or _wide(e.right, unknowns))
+    if isinstance(e, N.App):
+        return _wide(e.fn, unknowns) or _wide(e.arg, unknowns)
+    if isinstance(e, N.Call):
+        return any(_wide(a, unknowns) for a in e.args)
+    return False
 
 
 def _mul(a, b):
@@ -124,10 +125,17 @@ def _back(e, adj, grads, unknowns):
         # d relu(z) = (z > 0): the gate is a comparator, not a table
         _back(e.args[0], ("gate", e.args[0], adj), grads, unknowns)
         return
+    if isinstance(e, N.App) and (
+            isinstance(e.fn, N.Num) or isinstance(e.fn, N.Name)
+            and e.fn.id in unknowns and unknowns[e.fn.id] is None):
+        # a scalar beside a value multiplies it: 0.5 w, w0 x0
+        _back(N.BinOp("*", e.fn, e.arg), adj, grads, unknowns)
+        return
     if isinstance(e, N.App):
         # a matrix unknown applied to a vector: d(M v)/dM adj is the
         # outer product adj (x) v
-        if isinstance(e.fn, N.Name) and e.fn.id in unknowns:
+        if isinstance(e.fn, N.Name) \
+                and isinstance(unknowns.get(e.fn.id), tuple):
             if any(_touch(e.arg, u) for u in unknowns):
                 raise Refuse(f"the vector under '{e.fn.id}' holds an "
                              "unknown too; its adjoint needs the "
@@ -220,49 +228,128 @@ def _render(g, names):
     raise AssertionError(kind)
 
 
+def _read_selection(selection):
+    """(objective, step size, [(unknown, shape)], {unknown: start})."""
+    # E over the stream's samples is this module's own spelling; SEL's
+    # names the draw, so one is put there for its parser
+    try:
+        stmts = parse(re.sub(r"\bE\b(?!\s*\[)", "E[zzsample ~ zzstream]",
+                             selection))
+    except ParseError as e:
+        raise Refuse(f"SEL cannot read the selection: {e}") from None
+    sels = [d for d in stmts if isinstance(d, N.Def)
+            and isinstance(d.body, N.Binder) and d.body.kind == "argmin"]
+    if len(sels) != 1 or not isinstance(sels[0].body.body, N.Binder) \
+            or sels[0].body.body.kind != "E":
+        raise Refuse("no selection of the form `name = @[...] E (...)` "
+                     "found")
+    d, pick, mean = sels[0], sels[0].body, sels[0].body.body
+    if d.params is not None or d.index is not None or d.where:
+        raise Refuse(f"'{d.name}' has parameters, an index or a "
+                     "where-block, which the deriver does not read")
+    if pick.constraints or mean.constraints:
+        raise Refuse(f"'{d.name}' has constraints; a gradient step does "
+                     "not keep them")
+    if [b.names for b in mean.binds] != [("zzsample",)] \
+            or mean.binds[0].dist != N.Name("zzstream"):
+        raise Refuse("the expectation is over the streams' own samples, "
+                     "written `E (...)`; a named draw is not derived")
+
+    vias = [v for v in stmts if isinstance(v, N.Strategy)]
+    if len(vias) != 1 or vias[0].target != d.name \
+            or not isinstance(vias[0].solver, N.Call) \
+            or vias[0].solver.fn != N.Name("sgd") \
+            or len(vias[0].solver.args) != 1 \
+            or _fold(vias[0].solver.args[0], {}, {}, {}) is None:
+        raise Refuse("no solver line of the form `name via sgd(step)` "
+                     "found; sgd is the one derived solver today")
+    step = _fold(vias[0].solver.args[0], {}, {}, {})
+    for st in stmts:
+        if st is not d and st is not vias[0]:
+            raise Refuse(f"the deriver does not read `{to_ascii([st])}`: "
+                         "one objective and its solver line are the input")
+
+    unknowns = []     # (name, None | n | (n, m))
+    for b in pick.binds:
+        ty = getattr(b, "type", None)
+        dims = None
+        if isinstance(b, N.BindType) and isinstance(ty, N.TShape):
+            dims = [_fold(x, {}, {}, {}) for x in ty.shape]
+            if len(dims) > 2 or any(x is None or x < 1 or x != int(x)
+                                    for x in dims):
+                dims = None
+            else:
+                dims = tuple(int(x) for x in dims)
+        elif isinstance(b, N.BindType) and ty == N.TBase("R", None):
+            dims = ()
+        if dims is None:
+            raise Refuse(f"the declaration of "
+                         f"'{getattr(b, 'name', '?')}' is not "
+                         "`name: [n]`, `name: [n, m]` or `name: R`")
+        unknowns.append((b.name, dims if len(dims) == 2 else
+                         dims[0] if dims else None))
+
+    start = {}
+    for o in vias[0].options:
+        if o.key != "start" or o.target not in dict(unknowns):
+            raise Refuse(f"the solver option '{o.key}' "
+                         f"{o.target or ''} is not derived; only "
+                         "`start <unknown>: <value>` is")
+        start[o.target] = _start_value(o.value, o.target)
+    return mean.body, step, unknowns, start
+
+
+def _start_value(e, u):
+    if isinstance(e, N.Vec):
+        return [_start_value(x, u) for x in e.items]
+    v = _fold(e, {}, {}, {})
+    if v is None:
+        raise Refuse(f"the start of '{u}' must be numbers")
+    return v
+
+
+def _dims(v):
+    """The shape of a start value, as the unknowns spell theirs."""
+    if not isinstance(v, (list, tuple)):
+        return None
+    inner = {_dims(x) for x in v}
+    if inner == {None}:
+        return len(v)
+    if len(inner) == 1 and isinstance(next(iter(inner)), int):
+        return (len(v), next(iter(inner)))
+    return "ragged"
+
+
 def derive_sgd(selection: str, stream_names: list, steps: int,
                fn_name: str, init: dict = None) -> str:
     """Turn an objective + solver line into the update recurrence, as
     SEL source. selection is the two lines quoted in the module
     docstring; stream_names are the data streams in port order. init
-    maps an unknown to its starting value (a number, a list, or rows);
-    the starting point is data, not calculus -- a ReLU layer started
-    at zero has a zero gradient and never moves."""
-    m = re.search(r"=\s*@\[(.*?)\]\s*E\b\s*(.*)", selection)
-    if not m:
-        raise Refuse("no selection of the form `name = @[...] E (...)` "
-                     "found")
-    decls, body_src = m.group(1), m.group(2).strip()
-    mv = re.search(r"via\s+sgd\(\s*([0-9.eE+-]+)\s*\)", selection)
-    if not mv:
-        raise Refuse("no solver line of the form `name via sgd(step)` "
-                     "found; sgd is the one derived solver today")
-    step = float(mv.group(1))
+    maps an unknown to its starting value (a number, a list, or rows),
+    as the solver line's own `start w: ...` does; the starting point is
+    data, not calculus -- a ReLU layer started at zero has a zero
+    gradient and never moves."""
+    expr, step, unknowns, start = _read_selection(selection)
+    for u, v in (init or {}).items():
+        if u in start:
+            raise Refuse(f"'{u}' is started twice, by the solver line and "
+                         "by init")
+        start[u] = v
+    for u, v in start.items():
+        if u not in dict(unknowns):
+            raise Refuse(f"init starts '{u}', which is not an unknown")
+        if _dims(v) != dict(unknowns)[u]:
+            raise Refuse(f"the start of '{u}' does not have its shape")
+    init = start
 
-    unknowns = []     # (name, None | n | (n, m))
-    for part in re.split(r",(?![^\[]*\])", decls):
-        dm = re.match(r"\s*(\w+)\s*:\s*(?:\[(\d+)(?:\s*,\s*(\d+))?\]|R)"
-                      r"\s*$", part)
-        if not dm:
-            raise Refuse(f"unknown declaration '{part.strip()}' is not "
-                         "`name: [n]`, `name: [n, m]` or `name: R`")
-        if dm.group(3):
-            shape = (int(dm.group(2)), int(dm.group(3)))
-        elif dm.group(2):
-            shape = int(dm.group(2))
-        else:
-            shape = None
-        unknowns.append((dm.group(1), shape))
-
-    # the objective's math goes through SEL's own parser
-    args = ", ".join([u for u, _ in unknowns] + stream_names)
-    mod = parse(f"zzobj({args}) = {body_src}")
-    expr = mod[0].body
     names = {u for u, _ in unknowns} | set(stream_names)
+    if _wide(expr, dict(unknowns)):
+        raise Refuse("the objective is a vector, and SEL selects by a "
+                     "number; sum it with a dot product, w . w")
 
     lines = [f"-- DERIVED by sel2rtl.derive (THESIS.md T2): nobody wrote",
              f"-- the update below. It is the gradient step on",
-             f"--   {body_src}",
+             f"--   {to_ascii(expr)}",
              f"-- at step size {step!r}; the factor the square",
              f"-- contributes is folded into the constant exactly.",
              f"N = {steps - 1}", "",
@@ -282,7 +369,6 @@ def derive_sgd(selection: str, stream_names: list, steps: int,
         lines.append(f"  {kw} {u}[t: 0..N] = {u}[t-1] - {step * c!r} * "
                      f"{_render(g, names)}")
         kw = "     "
-    init = init or {}
     for u, n in unknowns:
         if u in init:
             v = init[u]

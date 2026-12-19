@@ -73,6 +73,7 @@ import sel  # noqa: E402
 import sel.nodes as N  # noqa: E402
 from sel.builtins import FUNCTIONS as _SEL_BUILTINS  # noqa: E402
 from sel.parser import parse  # noqa: E402
+from sel.printer import to_ascii  # noqa: E402
 
 SINN = 1024
 EXPN = 2048                      # exp table: EXPN+1 entries over [-8, 0]
@@ -98,6 +99,21 @@ def _elem(name: str, e: int) -> str:
 
 
 # ------------------------------------------------------------- small folds
+def _own(fn, ctx):
+    """Does the program itself give `fn` a meaning? Then it is not the
+    builtin of that name, whatever it looks like (F146)."""
+    return fn in ctx.get("__own__", ()) or ctx.get(fn) is not None
+
+
+def _own_names(mod, fn=None):
+    names = {d.name for d in mod if getattr(d, "name", None) is not None}
+    if fn is not None:
+        names |= set(fn.params or ())
+        names |= {d.name for d in fn.where}
+        names |= {d.name for d in getattr(fn, "decls", ())}
+    return frozenset(names)
+
+
 def _fold(expr, ctx, ienv, modc):
     """Evaluate expr to a float using space binders (ienv), module
     constants (modc) and sidecar scalars; None when it does not fold."""
@@ -169,11 +185,13 @@ def _fold(expr, ctx, ienv, modc):
         v = _fold(expr.expr, ctx, ienv, modc)
         return None if v is None else -v
     if isinstance(expr, N.Call) and isinstance(expr.fn, N.Name) \
-            and expr.fn.id == "sqrt" and len(expr.args) == 1:
+            and expr.fn.id == "sqrt" and len(expr.args) == 1 \
+            and not _own("sqrt", ctx):
         v = _fold(expr.args[0], ctx, ienv, modc)
         return None if v is None or v < 0 else math.sqrt(v)
     if isinstance(expr, N.Call) and isinstance(expr.fn, N.Name) \
-            and expr.fn.id == "exp" and len(expr.args) == 1:
+            and expr.fn.id == "exp" and len(expr.args) == 1 \
+            and not _own("exp", ctx):
         v = _fold(expr.args[0], ctx, ienv, modc)
         return None if v is None or v > 700 else math.exp(v)
     if isinstance(expr, N.BinOp) and expr.op in ("+", "-", "*", "/", "^"):
@@ -434,6 +452,7 @@ def _inline(d, args, scope, ctx, where_of, ienv, modc):
         raise Refuse(f"the helper '{d.name}' calls itself")
     inner, at = dict(scope), {}
     inner["__calls__"] = active + (d.name,)
+    inner["__own__"] = frozenset(inner.get("__own__", ())) | set(d.params)
     for p, a in zip(d.params, args):
         v = _fold(a, ctx, ienv, modc)
         if v is not None:
@@ -576,6 +595,11 @@ def lower(expr, ctx, where_of: str, ienv, modc):
         k = ctx.get(fn)
         if k is not None and k[0] == "helper":
             return _inline(k[1], expr.args, k[2], ctx, where_of, ienv, modc)
+        if fn is not None and _own(fn, ctx):
+            raise Refuse(f"cannot compile the call to '{fn}' (in the "
+                         f"definition of '{where_of}'): the program defines "
+                         f"'{fn}' itself, and only a one-expression helper "
+                         "of a map is inlined")
         if fn == "mean" and len(expr.args) == 1:
             a = lower(expr.args[0], ctx, where_of, ienv, modc)
             sh = _vshape(a)
@@ -842,24 +866,43 @@ class Design:
     src: str
 
 
+def _holds_one(d: Design) -> Design:
+    """(u > 0), exp and sin all answer 1.0 somewhere. A word with no
+    integer bit (Q1.15) holds less than 1.0: the RTL would wrap to -1
+    where the reference says +1, so the format is refused (F143)."""
+    if d.frac < d.width - 1:
+        return d
+    for kind, spelled in (("step", "(u > 0)"), ("exp", "exp"),
+                          ("sin", "sin")):
+        for n, op, _ in d.regs:
+            if _has_kind(op, kind):
+                raise Refuse(
+                    f"{spelled} in the definition of '{n}' answers 1.0, "
+                    f"which does not fit Q{d.width - d.frac}.{d.frac}; "
+                    "give the format one more integer bit")
+    return d
+
+
 def _module_consts(mod):
     """Top-level `K = 4` definitions: the numbers range bounds fold over."""
     out = {}
+    scope = {"__own__": _own_names(mod)}
     for d in mod:
         if (getattr(d, "params", None) is None
                 and getattr(d, "index", None) is None
                 and getattr(d, "name", None) is not None
                 and getattr(d, "body", None) is not None):
-            v = _fold(d.body, {}, {}, out)
+            v = _fold(d.body, scope, {}, out)
             if v is not None:
                 out[d.name] = v
                 continue
             b = d.body
             if (isinstance(b, N.Call) and isinstance(b.fn, N.Name)
-                    and b.fn.id == "linspace" and len(b.args) == 3):
-                a0 = _fold(b.args[0], {}, {}, out)
-                a1 = _fold(b.args[1], {}, {}, out)
-                n_ = _fold(b.args[2], {}, {}, out)
+                    and b.fn.id == "linspace" and len(b.args) == 3
+                    and not _own("linspace", scope)):
+                a0 = _fold(b.args[0], scope, {}, out)
+                a1 = _fold(b.args[1], scope, {}, out)
+                n_ = _fold(b.args[2], scope, {}, out)
                 if None not in (a0, a1, n_) and n_ == int(n_) and n_ >= 1:
                     n_ = int(n_)
                     # sel's own grid, rounding included: its points can
@@ -935,14 +978,12 @@ def pipeline_rewrite(d: Design, stages: int):
     memo = {}
     new_regs: list = []
     counter = [0]
-    touched: set = set()           # streams whose path gained the tick
 
     def ff(op):
         # op is pure feed-forward (no reg beneath): delay it one tick
         if op.kind == "const":
             return op
         if op.kind == "in":
-            touched.add(op.a)
             return Op("in", op.a, (op.b or 0) + 1)
         if op.kind == "mul":
             for ch in (op.a, op.b):
@@ -957,21 +998,12 @@ def pipeline_rewrite(d: Design, stages: int):
             counter[0] += 1
             rname = f"ff_{counter[0]}"
             new_regs.append((rname, op, 0.0))
-            for leaf in _ff_streams(op):
-                touched.add(leaf)
             out = Op("reg", rname, 0)
             memo[id(op)] = out
             return out
         return Op(op.kind,
                   ff(op.a) if hasattr(op.a, "kind") else op.a,
                   ff(op.b) if hasattr(op.b, "kind") else op.b)
-
-    def _ff_streams(op):
-        if op.kind == "in":
-            yield op.a
-        for ch in (op.a, op.b):
-            if hasattr(ch, "kind"):
-                yield from _ff_streams(ch)
 
     def spine(op):
         # the loop part: keep timing, treat reg-free children as FF
@@ -983,18 +1015,8 @@ def pipeline_rewrite(d: Design, stages: int):
                   spine(op.a) if hasattr(op.a, "kind") else op.a,
                   spine(op.b) if hasattr(op.b, "kind") else op.b)
 
-    regs = []
-    latency = {}
-    for n, op, b in d.regs:
-        before = set(touched)
-        nop = spine(op) if _has_reg(op) else ff(op)
-        regs.append((n, nop, b))
-        gained = {s for s in touched - before}
-        lat = {}
-        for sname in d.sdelay.keys() | set(d.streams):
-            base = sname.split("__")[0]
-            lat[base] = 2 if base in {g.split("__")[0] for g in gained}                 else lat.get(base, 1)
-        latency[n] = lat
+    regs = [(n, spine(op) if _has_reg(op) else ff(op), b)
+            for n, op, b in d.regs]
     if not new_regs:
         closer = d.regs[0][0] if d.regs else "?"
         raise Refuse(
@@ -1008,7 +1030,57 @@ def pipeline_rewrite(d: Design, stages: int):
     nd = Design(name=d.name, width=d.width, frac=d.frac,
                 streams=d.streams, consts=d.consts, regs=regs,
                 sdelay=sdelay, rdelay=rdelay, src=d.src)
-    return nd, latency
+
+    # The promise is every register's own sequence, one clock late. The
+    # first tick reads only the silent pre-history, so it is the same for
+    # all data; if it leaves every register on its base case, each later
+    # tick repeats the original's previous one, by induction. A constant
+    # or an input-free register arrives a tick early and breaks it (F134).
+    first = reference_run(nd, {s: [0.0] for s in nd.streams})
+    for n, _, b in d.regs:
+        if first[n][0] != _mask(_q(b, d.frac), d.width):
+            raise Refuse(
+                f"the pipelined '{n}' would not be the original one clock "
+                f"later: it leaves its base case {b} on the first clock, "
+                "before any input arrives, because its update holds a "
+                "constant or a register that no input delays -- retime "
+                "the recurrence itself")
+    latency = _latency(nd)
+    return nd, {n: latency[n] for n, _, _ in d.regs}
+
+
+def _latency(d: Design) -> dict:
+    """register -> {stream: clocks}: the shortest path from a sample on
+    the input pins to the register, through whatever registers lie
+    between. A stream that never reaches a register is not listed."""
+    reads = {}
+    for n, op, _ in d.regs:
+        found: dict = {}
+        seen: set = set()
+        todo = [op]
+        while todo:
+            o = todo.pop()
+            if not isinstance(o, Op) or id(o) in seen:
+                continue
+            seen.add(id(o))
+            if o.kind in ("in", "reg"):
+                key = (o.kind, o.a)
+                found[key] = min(found.get(key, o.b or 0), o.b or 0)
+            else:
+                todo += [o.a, o.b]
+        reads[n] = found
+    out: dict = {n: {} for n in reads}
+    changed = True
+    while changed:
+        changed = False
+        for n, found in reads.items():
+            for (kind, a), back in found.items():
+                src = {a.split("__")[0]: 0} if kind == "in" else out[a]
+                for s_, c in list(src.items()):
+                    if c + back + 1 < out[n].get(s_, math.inf):
+                        out[n][s_] = c + back + 1
+                        changed = True
+    return out
 
 
 def interleave_rewrite(d: Design, C: int):
@@ -1092,6 +1164,10 @@ def interleave_rewrite(d: Design, C: int):
     def walk(op):
         # returns (new op, level): level = registers added on every
         # path beneath, kept equal across children by lifting
+        if op.kind in ("in", "reg") and op.b:
+            # b steps further back in one stream's own time is b*C
+            # clocks back in the interleaved machine (F135)
+            return Op(op.kind, op.a, op.b * C), 0
         if op.kind in ("const", "in", "reg"):
             return op, 0
         if id(op) in memo:
@@ -1236,6 +1312,32 @@ def _map_read(name: str, pos: tuple, ctx, modc):
     return memo[key]
 
 
+def _literal(v):
+    if isinstance(v, (list, tuple)):
+        return N.Vec(tuple(_literal(x) for x in v))
+    v = float(v)
+    return N.Num(repr(v)) if v >= 0 else N.Neg(N.Num(repr(-v)))
+
+
+def _weighted(src: str, fn_name: str, consts: dict) -> str:
+    """The program with the module `fn_name` as a plain function, its
+    sizes and learned matrices bound where the module declares them to
+    the values the hardware gets. SEL would draw its own otherwise, and
+    the two answers would be about different networks (F144)."""
+    mod = parse(src)
+    out = []
+    for d in mod:
+        if isinstance(d, N.Module) and d.name == fn_name \
+                and isinstance(d.body, N.Lambda):
+            bound = tuple(
+                N.Def(nm, None, None, _literal(consts[nm]))
+                for nm in (*d.params, *(t.name for t in d.decls)))
+            d = N.Def(d.name, d.body.params, None, d.body.body,
+                      d.where + bound)
+        out.append(d)
+    return to_ascii(out)
+
+
 def read_map_function(src: str, fn_name: str, seq: dict, consts: dict,
                       width: int, frac: int, name: str) -> Design:
     """A pure map over positions (THESIS.md T1): the function takes a
@@ -1285,7 +1387,8 @@ def read_map_function(src: str, fn_name: str, seq: dict, consts: dict,
     # two scopes: the program's, for masks and helpers defined beside
     # the function, and the function's own, which extends it
     outer = {"__t__": ("map", None), "__L__": L, "__memo__": {},
-             "__folds__": {}, "__lim__": float(1 << (width - frac - 1))}
+             "__folds__": {}, "__lim__": float(1 << (width - frac - 1)),
+             "__own__": _own_names(mod)}
     ctx = {}
     for c, v in consts.items():
         if isinstance(v, (list, tuple)) and v \
@@ -1312,7 +1415,8 @@ def read_map_function(src: str, fn_name: str, seq: dict, consts: dict,
         elif params and index is None and all(
                 isinstance(p, str) for p in params):
             outer[nm] = ("helper", d, outer)
-    ctx = {**outer, **ctx, "__memo__": {}, "__folds__": {}}
+    ctx = {**outer, **ctx, "__memo__": {}, "__folds__": {},
+           "__own__": _own_names(mod, fn)}
 
     for nm in sizes:
         if _fold(N.Name(nm), ctx, {}, modc) is None:
@@ -1365,9 +1469,9 @@ def read_map_function(src: str, fn_name: str, seq: dict, consts: dict,
         ports = [_elem(seq_name, i) for i in range(L)]
     else:
         ports = [_elem(seq_name, k) for k in range(L * dm)]
-    return Design(name=name, width=width, frac=frac, streams=ports,
-                  consts=dict(consts), regs=reg_ops, sdelay={},
-                  rdelay={}, src=src)
+    return _holds_one(Design(
+        name=name, width=width, frac=frac, streams=ports,
+        consts=dict(consts), regs=reg_ops, sdelay={}, rdelay={}, src=src))
 
 
 def read_function(src: str, fn_name: str, streams: list, consts: dict,
@@ -1440,7 +1544,7 @@ def read_function(src: str, fn_name: str, streams: list, consts: dict,
                          "helpers cannot be checked against SEL's own answer "
                          "(SEL refuses them too) -- inline the expression")
 
-    ctx = {"__t__": ("t", tname)}
+    ctx = {"__t__": ("t", tname), "__own__": _own_names(mod, fn)}
     for s in streams:
         nm, size = _stream_decl(s)
         ctx[nm] = ("stream", size)
@@ -1598,9 +1702,10 @@ def read_function(src: str, fn_name: str, streams: list, consts: dict,
                          "step(s) back -- SEL refuses them too")
         reg_ops.append((flat, op, bd[0]))
 
-    return Design(name=name, width=width, frac=frac, streams=ports,
-                  consts=dict(consts),
-                  regs=reg_ops, sdelay=sdelay, rdelay=rdelay, src=src)
+    return _holds_one(Design(
+        name=name, width=width, frac=frac, streams=ports,
+        consts=dict(consts), regs=reg_ops, sdelay=sdelay, rdelay=rdelay,
+        src=src))
 
 
 # -------------------------------------------------------- integer reference
@@ -1648,9 +1753,17 @@ class _NegativeSqrt(Exception):
     pass
 
 
-def _named_sqrt(reg, t, thunk):
+class _ZeroDivisor(Exception):
+    pass
+
+
+def _named(reg, t, thunk):
     try:
         return thunk()
+    except _ZeroDivisor:
+        raise Refuse(f"'/' in the definition of '{reg}' divides by zero at "
+                     f"step {t} of this data, where SEL has no finite "
+                     "answer; refusing the build") from None
     except _NegativeSqrt as e:
         raise Refuse(f"sqrt in the definition of '{reg}' takes a negative "
                      f"argument, {e.args[0]:.6g}, at step {t} of this "
@@ -1733,7 +1846,7 @@ def reference_run(d: Design, stream_vals: dict) -> dict:
         memo: dict = {}                 # one memo per step: a value
         nxt = {}                        # shared across positions is
         for n, op, _ in d.regs:         # computed once, as in hardware
-            nxt[n] = _named_sqrt(n, t, lambda: ev(op, ins, memo))
+            nxt[n] = _named(n, t, lambda: ev(op, ins, memo))
         for s in shist:
             shist[s] = [ins[s]] + shist[s][:-1]
         for n in rhist:
@@ -1794,7 +1907,9 @@ def float_run(d: Design, stream_vals: dict) -> dict:
             return math.exp(ev(op.a, ins))
         if op.kind == "div":
             bv = ev(op.b, ins)
-            return ev(op.a, ins) / bv if bv != 0.0 else 0.0
+            if bv == 0.0:           # the RTL answers 0; SEL does not
+                raise _ZeroDivisor
+            return ev(op.a, ins) / bv
         if op.kind == "sqrt":
             v = ev(op.a, ins)
             if v < 0.0:
@@ -1807,7 +1922,7 @@ def float_run(d: Design, stream_vals: dict) -> dict:
         memo: dict = {}
         nxt = {}
         for n, op, _ in d.regs:
-            nxt[n] = _named_sqrt(n, ti, lambda: ev(op, ins, memo))
+            nxt[n] = _named(n, ti, lambda: ev(op, ins, memo))
         for s in shist:
             shist[s] = [ins[s]] + shist[s][:-1]
         for n in rhist:
@@ -1991,10 +2106,13 @@ def emit_verilog(d: Design, sqrt_wires: dict | None = None) -> str:
             body.append(f"    {vals}")
         body.append("  end")
     if any(_has_exp(op) for _, op, _ in d.regs):
-        body.append(f"  localparam signed [31:0] EXPK = {KE};")
-        body.append(f"  localparam signed [31:0] EXPXLO = {_q(EXPLO, f)};")
-        body.append(f"  localparam signed [{2 * w + 31}:0] EXPH = "
-                    f"{1 << (2 * f - 1)};")
+        # as wide as the sum that reads them: 256 * 2^F passes 32 bits
+        # from F = 23 on (F140)
+        ew = 2 * w + 32
+        for cname, v in (("EXPK", KE), ("EXPXLO", _q(EXPLO, f)),
+                         ("EXPH", 1 << (2 * f - 1))):
+            num = f"{ew}'sd{v}" if v >= 0 else f"-{ew}'sd{-v}"
+            body.append(f"  localparam signed [{ew - 1}:0] {cname} = {num};")
         body.append(f"  reg signed [{w - 1}:0] elut [0:{EXPN}];")
         body.append("  initial begin")
         for i in range(0, EXPN + 1, 8):
@@ -2219,8 +2337,14 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
                          "interleaving already places the registers")
         d, il_info = interleave_rewrite(d, sidecar["interleave"])
     if "pipeline" in sidecar:
+        before = reference_run(d, stream_vals)
         d, latency = pipeline_rewrite(
             d, int(sidecar["pipeline"].get("stages", 2)))
+        after = reference_run(d, stream_vals)
+        for n, vals in before.items():
+            if after[n][1:] != vals[:-1]:
+                raise Refuse(f"the pipelined '{n}' is not the original one "
+                             "clock later on this data; refusing the build")
         import re as _re
         call_t = sidecar["float_check"]["call"]
         params = [a.strip().strip("{}") for a in
@@ -2303,7 +2427,9 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
     for rname in trace:
         diffs = [abs(g / (1 << f) - fv)
                  for g, fv in zip(trace[rname], fl[rname])]
-        e = max(diffs) if diffs else 0.0
+        # max() skips a nan that is not first; a nan is a refusal
+        e = (math.nan if any(x != x for x in diffs)
+             else max(diffs, default=0.0))
         reg_errs[rname] = e
         if not (e <= bound):
             raise Refuse(f"the fixed-point '{rname}' drifts {e:.3g} from "
@@ -2331,6 +2457,9 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
         err = 0.0
         mdata = {k: v for k, v in consts.items()
                  if isinstance(v, (list, tuple))}
+        if any(isinstance(m, N.Module) and m.name == sidecar["function"]
+               for m in parse(src)):
+            src, mdata = _weighted(src, sidecar["function"], consts), {}
         for t in range(steps):
             if dm_ is None:
                 xs_t = [stream_vals[_elem(seqn, i)][t] for i in range(L_)]

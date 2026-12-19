@@ -3,13 +3,18 @@ Verilog, and the gap to that state is visible on every push.
 
     python3 sel2rtl/src/check_closed.py
 
+Every text file git knows or would add is read, whatever its extension:
+a generator in JavaScript or a Verilog file written by hand breaks the
+claim as surely as one in Python.
+
 The only file allowed to write design Verilog is src/sel2rtl/slice.py.
-Testbench and measurement harnesses are exempt by name: they wrap a
+Testbench and measurement harnesses, and the board's own two files, are
+exempt by name: they wrap a
 design for a simulator or a place-and-route run, they do not define
 one. Every other emitter is on the BURN_DOWN list below, which may
 only shrink:
 
-  - a .py file that emits Verilog and is on neither list FAILS the
+  - a file that emits Verilog and is on neither list FAILS the
     check (no new hand-written emitters, ever);
   - a BURN_DOWN entry that no longer emits FAILS too, with the order
     to delete it from the list (so the list cannot go stale and the
@@ -19,7 +24,9 @@ only shrink:
 endmodule.
 """
 import pathlib
+import subprocess
 import sys
+import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -30,6 +37,8 @@ HARNESSES = {
     "boards/icesugar-pro/gen_tb.py",   # board testbench generator
     "src/example_fmax.py",             # register-to-register fmax wrapper
     "src/check_closed.py",             # this file quotes the marker
+    "boards/icesugar-pro/top.v",       # pins, reset and UART framing
+    "boards/icesugar-pro/uart.v",      # the serial port itself
 }
 
 # hand-written emitters that predate slice: each is to be deleted, or
@@ -45,12 +54,33 @@ BURN_DOWN = {
 }
 
 
+def emitters(root):
+    """Every file under root, tracked or about to be, that holds the marker."""
+    ls = subprocess.run(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        cwd=root, capture_output=True, check=True)
+    found = set()
+    for rel in filter(None, ls.stdout.decode().split("\0")):
+        p = root / rel
+        if p.is_file() and b"endmodule" in p.read_bytes():
+            found.add(rel)
+    return found
+
+
+def self_test():
+    """An emitter this check cannot see would pass for a closed language."""
+    with tempfile.TemporaryDirectory() as td:
+        root = pathlib.Path(td)
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        for name in ("gen.mjs", "hand.v", "gen.sh"):
+            (root / name).write_text("module m; endmodule\n")
+        (root / "notes.md").write_text("no Verilog here\n")
+        assert emitters(root) == {"gen.mjs", "hand.v", "gen.sh"}
+
+
 def main():
-    emitting = set()
-    for p in ROOT.rglob("*.py"):
-        rel = p.relative_to(ROOT).as_posix()
-        if "endmodule" in p.read_text(errors="replace"):
-            emitting.add(rel)
+    self_test()
+    emitting = emitters(ROOT)
 
     errors = []
     for rel in sorted(emitting - {THE_COMPILER} - HARNESSES - BURN_DOWN):

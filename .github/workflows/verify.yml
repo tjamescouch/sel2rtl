@@ -82,6 +82,9 @@ jobs:
           yosys -V
           python3 sel2rtl/src/check_tools.py
 
+      - name: the compiler's rules, on programs no example ships
+        run: python3 sel2rtl/src/check_compiler.py
+
       - name: MLP codec pipeline
         run: |
           python3 sel2rtl/src/example_xor.py

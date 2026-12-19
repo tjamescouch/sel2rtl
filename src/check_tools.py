@@ -2,13 +2,16 @@
 
 A run without Icarus must stop in CI, and elsewhere must say what it did not
 check and must not claim an agreement it never tested. A cross-check that
-compared nothing must fail too."""
+compared nothing must fail too. The example scripts are run for real, with
+no Verilog tool to find: each must finish, list what it left, and neither
+accuse the checks of missing a bug nor claim all of them passed."""
 import os
 import pathlib
 import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 SRC = pathlib.Path(__file__).resolve().parent
 OFF = ("CI", "SEL2RTL_REQUIRE_TOOLS", "SEL2RTL_REQUIRE_ICARUS")
@@ -19,6 +22,31 @@ def run(cmd, bare_path, **env):
     r = subprocess.run(cmd, env={**e, "PATH": bare_path, **env},
                        capture_output=True, text=True, cwd=SRC)
     return r.returncode, r.stdout + r.stderr
+
+
+# what a run may say only when every check ran
+CLAIMS = ("all checks pass", "bit-exact, and", "NOT caught",
+          "caught by Icarus", "(one LSB in one", "bug (> became >=) is caught",
+          "emitter proved", "full battery", "is proved on")
+
+
+def examples(bare):
+    """The scripts whose checks need Icarus or yosys. They read what
+    example_slice.py and example_retimed.py build, so those come first."""
+    def script(name):
+        return name, *run([sys.executable, str(SRC / f"example_{name}.py")],
+                          bare)
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(script, ("slice", "finance", "retimed")))
+        results += pool.map(script, ("derived", "softmax", "sqrt", "mlp",
+                                     "map", "router", "pendulum", "equiv"))
+    for name, code, out in results:
+        assert code == 0, f"example_{name} without tools:\n{out[-2000:]}"
+        assert "check(s) did NOT run" in out, f"example_{name} is silent"
+        said = [c for c in CLAIMS if c in out]
+        assert not said, f"example_{name} without tools says {said}"
+    print(f"{len(results)} example scripts finish without the tools and "
+          "claim nothing they did not check")
 
 
 def main():
@@ -52,6 +80,8 @@ def main():
                          f"import {{agreement}} from '{(SRC / 'icarus.mjs').as_uri()}';"
                          "agreement([true, false]);"], bare)
         assert code == 0 and "== Icarus" not in out and "NOT" in out, out
+
+        examples(bare)
 
     if shutil.which("iverilog"):
         # a simulation that prints no results has compared nothing: the

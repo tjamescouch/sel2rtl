@@ -32,7 +32,7 @@ OUT = HERE.parent / "out"
 sys.path.insert(0, str(HERE))
 
 from sel2rtl import slice as sl          # noqa: E402
-from sel2rtl import equiv                # noqa: E402
+from sel2rtl import equiv, tools         # noqa: E402
 
 
 def _load(name):
@@ -40,21 +40,6 @@ def _load(name):
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     return m
-
-
-def _plant(vpath: pathlib.Path, old: str, new: str, fin, build: str):
-    text = vpath.read_text()
-    assert old in text, f"plant site missing in {vpath.name}"
-    vpath.write_text(text.replace(old, new, 1))
-    try:
-        fin.icarus(build, "RTL OK")
-        raise SystemExit(f"a planted one-LSB bug in {build} was NOT "
-                         "caught by the Icarus cross-check")
-    except AssertionError:
-        print(f"{build}: planted one-LSB bug caught by Icarus, as it "
-              "must be")
-    finally:
-        vpath.write_text(text)
 
 
 def main():
@@ -77,8 +62,8 @@ def main():
     d = sl.read_function((EX / "ratio.sel").read_text(), "ratio",
                          ["x", "y"], {}, 16, 10, "ratio")
     r = equiv.prove_emitter("ratio", (OUT / "ratio.v").read_text(), d)
-    assert r["status"] == "proved", r
-    print(f"ratio: {r['claim'][:72]}...")
+    if tools.proof(r, "proved"):
+        print(f"ratio: {r['claim'][:72]}...")
 
     # a divisor that crosses zero refuses on the data
     bad = dict(rdata)
@@ -93,7 +78,7 @@ def main():
         (OUT / f"ratio_bad{ext}").unlink(missing_ok=True)
 
     # planted one-LSB bug in the divider's result path
-    _plant(OUT / "ratio.v", "q[15:0];", "q[15:0] + 16'sd1;", fin, "ratio")
+    tools.planted("ratio", OUT, "q[15:0];", "q[15:0] + 16'sd1;")
 
     # ------------------------------------------- the softmax gate
     sdata = {"a": rng.uniform(-4, 0, 601).tolist(),
@@ -110,9 +95,10 @@ def main():
                           ["a", "b"], {}, 16, 10, "softmax2")
     r2 = equiv.prove_emitter("softmax2", (OUT / "softmax2.v").read_text(),
                              d2)
-    assert r2["status"] == "gap" and "exp" in r2["why"], r2
-    print(f"softmax2: equivalence gap named, not silent: "
-          f"{r2['why'][:64]}...")
+    if tools.proof(r2, "gap"):
+        assert "exp" in r2["why"], r2
+        print(f"softmax2: equivalence gap named, not silent: "
+              f"{r2['why'][:64]}...")
 
     # a score above the table's domain refuses on the data
     hot = dict(sdata)
@@ -133,10 +119,10 @@ def main():
     t0 = sl._q(sdata["a"][0], 10) - xlo
     idx = sl._exp_idx(t0, 10)
     val = sl._exp_lut(10)[idx]
-    _plant(OUT / "softmax2.v", f"elut[{idx}]={val};",
-           f"elut[{idx}]={val + 1};", fin, "softmax2")
+    tools.planted("softmax2", OUT, f"elut[{idx}]={val};",
+                  f"elut[{idx}]={val + 1};")
 
-    print("\nexp and '/' carry the full battery: reference, Icarus, SEL "
+    tools.closing("exp and '/' carry the full battery: reference, Icarus, SEL "
           "float check on both; the divider is proved, the exp table is "
           "a named gap; out-of-domain data refuses; planted bugs are "
           "caught")

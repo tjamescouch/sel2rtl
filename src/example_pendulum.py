@@ -33,7 +33,7 @@ EX = HERE.parent / "examples" / "slice"
 OUT = HERE.parent / "out"
 sys.path.insert(0, str(HERE))
 
-from sel2rtl import equiv, formal        # noqa: E402
+from sel2rtl import equiv, formal, tools # noqa: E402
 from sel2rtl import slice as sl          # noqa: E402
 
 G_L, B_DAMP, R_COST, U_MAX = 9.81, 0.2, 0.5, 16.0     # as in pend.sel
@@ -72,7 +72,7 @@ def trace(sc, rep, data):
 
 
 def main():
-    fin, softmax = _load("example_finance"), _load("example_softmax")
+    fin = _load("example_finance")
     OUT.mkdir(exist_ok=True)
     sc = json.loads((EX / "pend.json").read_text())
     hard = shove(20.0)
@@ -121,7 +121,7 @@ def main():
           f"SEL {rep['max_error_vs_sel']:.2g} rad")
     fin.icarus("pend", "RTL OK")
     old = "wire signed [23:0] n_th = "
-    softmax._plant(OUT / "pend.v", old, old + "24'sd1 + ", fin, "pend")
+    tools.planted("pend", OUT, old, old + "24'sd1 + ")
 
     # the sine on every word a 16-bit build accepts: Icarus against the integer reference
     every = OUT / "every_sin.sel"
@@ -140,11 +140,12 @@ def main():
 
     # the two proofs say by name why they do not apply here
     r = equiv.prove_emitter("pend", (OUT / "pend.v").read_text(), d)
-    assert r["status"] == "gap" and "sin" in r["why"], r
+    if tools.proof(r, "gap"):
+        assert "sin" in r["why"], r
+        print("pend: the sine table is the equivalence proof's named gap")
     r = formal.prove(EX / "pend.sel", sc, rep["solved_constants"])
     assert r["status"] == "unprovable", r
-    print("pend: named gaps: the sine table (equivalence), correlated state "
-          "(no-overflow)")
+    print("pend: no-overflow refuses by name (correlated state)")
 
     # ------------------------------ a word too narrow for the shove
     narrow = {**sc, "name": "pend16", "format": {"width": 16, "fraction": 10}}

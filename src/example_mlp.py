@@ -42,7 +42,7 @@ OUT = HERE.parent / "out"
 sys.path.insert(0, str(HERE))
 
 from sel2rtl import slice as sl          # noqa: E402
-from sel2rtl import derive, equiv        # noqa: E402
+from sel2rtl import derive, equiv, tools # noqa: E402
 
 SELECTION = ("loss = @[W1: [3, 2], b1: [3], w2: [3], b2: R] "
              "E ((w2 . relu(W1 x + b1) + b2 - yt)^2)\n"
@@ -112,12 +112,12 @@ def main():
     verilog = (OUT / "mlp3.v").read_text()
     r = equiv.prove_emitter("mlp3", verilog, d)
     print(f"[equiv] mlp3: {r['status']}")
-    assert r["status"] == "proved", r
+    tools.proof(r, "proved")
     gate = re.search(r"wire signed \[23:0\] g_\d+ = \(\S+ (>) ", verilog)
     bugged = verilog[:gate.start(1)] + ">=" + verilog[gate.end(1):]
     r = equiv.prove_emitter("mlp3", bugged, d)
-    assert r["status"] == "FAILED", r
-    print("[equiv] a planted gate bug (> became >=) is caught")
+    if tools.proof(r, "FAILED"):
+        print("[equiv] a planted gate bug (> became >=) is caught")
 
     # ---- learning and re-learning, read off the exact integer trace
     xs = np.array(data["x"])
@@ -165,8 +165,8 @@ def main():
         assert "(u > 0)" in str(e), e
         print(f"[refuse] {e}")
 
-    print("example_mlp: all checks passed -- the ReLU learner is "
-          "derived, bit-exact, and it re-learns")
+    tools.closing("example_mlp: all checks passed -- the ReLU learner is "
+                  "derived, bit-exact, and it re-learns")
 
 
 if __name__ == "__main__":

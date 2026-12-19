@@ -5,7 +5,10 @@
 // The kernel must be 0.2.0 or later, the first to compute past 32 bits.
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
+const root = fs.realpathSync(fileURLToPath(new URL('..', import.meta.url)));
 const packages = new URL('../../owaveform/packages/', import.meta.url);
 const asked = process.env.OWAVEFORM ?? '';
 if (!['', 'npm', 'checkout'].includes(asked)) {
@@ -24,8 +27,8 @@ async function load(name) {
       if (!['ERR_UNKNOWN_FILE_EXTENSION', 'ERR_MODULE_NOT_FOUND'].includes(err.code)) throw err;
       throw new Error(
         'the owaveform checkout beside this one is TypeScript, which plain node cannot run.\n' +
-          'Use its tsx: ../owaveform/tools/bench/node_modules/.bin/tsx ' +
-          `${process.argv[1] ? process.argv[1].split('/').slice(-2).join('/') : '<script>'}\n` +
+          'From sel2rtl, use its tsx: ../owaveform/tools/bench/node_modules/.bin/tsx ' +
+          `${process.argv[1] ? path.relative(root, fs.realpathSync(process.argv[1])) : '<script>'}\n` +
           '(no tsx there, or a file still missing: `pnpm install` in owaveform first),\n' +
           'or OWAVEFORM=npm for the published packages',
         { cause: err },

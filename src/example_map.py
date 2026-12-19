@@ -16,8 +16,8 @@ The referee is SEL itself, per clock: build() evaluates the SAME
 source on every clock's sequence (weights and mask are data to both
 sides) and compares every output register. Icarus holds the netlist
 to the integer reference bit for bit. The REAL transformer.sel attn
-is asserted to lower structurally (the survey row "compiles (map)" is
-a test here, not just a table). A planted one-LSB bug is caught; the
+is built from its own file, with its learned matrices given to the
+hardware and to SEL alike. A planted one-LSB bug is caught; the
 constructs a map cannot carry refuse by name; the equivalence gap
 (the exp table) and the no-overflow refusal (the divider) are named,
 never silent.
@@ -35,7 +35,7 @@ OUT = HERE.parent / "out"
 sys.path.insert(0, str(HERE))
 
 from sel2rtl import slice as sl          # noqa: E402
-from sel2rtl import equiv, formal        # noqa: E402
+from sel2rtl import equiv, formal, tools # noqa: E402
 
 SEL_EX = pathlib.Path(sl.sel.__file__).resolve().parents[2] \
     / "examples" / "files"
@@ -64,17 +64,28 @@ def main():
           f"{rep['multipliers_or_tables']} mul/table sites")
     fin.icarus("attn4", "RTL OK")
 
-    # ------------------------- the REAL attn lowers, structurally
+    # ----------------------------- the REAL attn, built from its file
     src_t = (SEL_EX / "transformer" / "transformer.sel").read_text()
-    Wm = [[0.3] * 4 for _ in range(4)]
-    dt = sl.read_map_function(src_t, "attn", {"length": 12, "dim": 4},
-                              {"dm": 4, "dk": 4,
-                               "Wq": Wm, "Wk": Wm, "Wv": Wm},
-                              24, 16, "probe")
-    assert len(dt.regs) == 48, len(dt.regs)
-    print(f"transformer.sel attn lowers from source: {len(dt.regs)} "
-          f"registers, {sl.mul_count(dt)} mul/table sites (the survey "
-          "row is this assertion)")
+    survey = _load("survey")
+    Wm = rng.uniform(-0.5, 0.5, (3, 4, 4)).round(4).tolist()
+    real = {"dm": 4, "dk": 4, "Wq": Wm[0], "Wk": Wm[1], "Wv": Wm[2]}
+    rt = survey.build_map(src_t, "attn", 12, real)
+    assert rt["register_words"] == 48, rt
+    print(f"transformer.sel attn builds from its own file: "
+          f"{rt['register_words']} registers, "
+          f"{rt['multipliers_or_tables']} mul/table sites, "
+          f"{rt['max_error_vs_sel']:.2g} from SEL with the same weights")
+    # SEL must be running the weights the hardware got: give it others
+    honest = sl._weighted
+    sl._weighted = lambda src, fn, c: honest(src, fn, {**c, "Wv": Wm[0]})
+    try:
+        survey.build_map(src_t, "attn", 12, real)
+        raise SystemExit("SEL ran another network and nothing noticed")
+    except sl.Refuse as e:
+        assert "from SEL's own answer" in str(e), str(e)
+        print("with one matrix changed on SEL's side only: refused")
+    finally:
+        sl._weighted = honest
 
     # ------------------------------------------------ refusals by name
     # a one-expression helper inlines (example_router.py builds on it);
@@ -111,36 +122,26 @@ def main():
 
     # ------------------------------------- planted one-LSB bug caught
     elut = sl._exp_lut(10)
-    vtext = (OUT / "attn4.v").read_text()
     # corrupt the exp(0) entry: every softmax row reads it (the min
     # score's own weight is exp(0))
-    old = f"elut[{sl.EXPN}]={elut[sl.EXPN]};"
-    assert old in vtext
-    (OUT / "attn4.v").write_text(
-        vtext.replace(old, f"elut[{sl.EXPN}]={elut[sl.EXPN] + 1};", 1))
-    try:
-        fin.icarus("attn4", "RTL OK")
-        raise SystemExit("a planted one-LSB bug in attn4's exp table "
-                         "was NOT caught")
-    except AssertionError:
-        print("attn4: planted one-LSB bug in the exp table caught by "
-              "Icarus, as it must be")
-    finally:
-        (OUT / "attn4.v").write_text(vtext)
+    tools.planted("attn4", OUT, f"elut[{sl.EXPN}]={elut[sl.EXPN]};",
+                  f"elut[{sl.EXPN}]={elut[sl.EXPN] + 1};")
 
     # --------------------- gaps and refusals of the proofs, by name
     d4 = sl.read_map_function((EX / "attn4.sel").read_text(), "gate",
                               sc["map"], sc["constants"], 16, 10, "attn4")
     r = equiv.prove_emitter("attn4", (OUT / "attn4.v").read_text(), d4)
-    assert r["status"] == "gap" and "exp" in r["why"], r
-    print(f"attn4: equivalence gap named, not silent: {r['why'][:58]}...")
+    if tools.proof(r, "gap"):
+        assert "exp" in r["why"], r
+        print(f"attn4: equivalence gap named, not silent: "
+              f"{r['why'][:58]}...")
     rf = formal.prove(EX / "attn4.sel", sc, dict(sc["constants"]))
     assert rf["status"] == "unprovable" and "division" in rf["why"], rf
     print(f"attn4: no-overflow refuses by name: {rf['why'][:58]}...")
 
-    print("\nattention compiles from source and SEL referees every "
-          "clock; the map's positions are parallel in space, its "
-          "refusals, gaps and planted-bug catches are all named")
+    tools.closing("attention compiles from source and SEL referees every "
+                  "clock; the map's positions are parallel in space, its "
+                  "refusals, gaps and planted-bug catches are all named")
 
 
 if __name__ == "__main__":

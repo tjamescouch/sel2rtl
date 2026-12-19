@@ -29,6 +29,7 @@ OUT = ROOT / "out"
 sys.path.insert(0, str(HERE))
 from sel2rtl import equiv  # noqa: E402
 from sel2rtl import slice as sl  # noqa: E402
+from sel2rtl import tools  # noqa: E402
 
 # (sidecar, sel, build, format override or None)
 BUILDS = [
@@ -84,6 +85,8 @@ def main():
         elif r["status"] == "gap":
             assert build in ("pll_loop", "softmax2"), r
             print(f"gap     {build}: {r['why'][:100]}")
+        elif r["status"] == "skipped":
+            print(f"NOT RUN {build}: {r['why']}")
         else:
             raise SystemExit(f"{build}: {r}")
 
@@ -94,17 +97,20 @@ def main():
     m = re.search(r"16'sd(\d+)", verilog)
     bugged = verilog[:m.start()] + f"16'sd{int(m.group(1)) + 1}" + verilog[m.end():]
     r = equiv.prove_emitter(build, bugged, d)
-    assert r["status"] == "FAILED" and r["verdict"] == "sat", r
-    print(f"planted bug (one LSB in one constant of {build}): caught, as it must be")
+    if tools.proof(r, "FAILED"):
+        assert r["verdict"] == "sat", r
+        print(f"planted bug (one LSB in one constant of {build}): caught, "
+              "as it must be")
 
     # the reset branch must be checked too (F111): nudge one reset value
     rb = re.search(r"(if \(rst\) begin\n\s*r_\w+ <= 16'sd)(\d+);", verilog)
     bugged = verilog[:rb.start()] + rb.group(1) + str(int(rb.group(2)) + 1) + ";" \
         + verilog[rb.end():]
     r = equiv.prove_emitter(build, bugged, d)
-    assert r["status"] == "FAILED" and r["verdict"].startswith("sat"), r
-    print(f"planted reset bug (one LSB in one reset value of {build}): "
-          "caught, as it must be")
+    if tools.proof(r, "FAILED"):
+        assert r["verdict"].startswith("sat"), r
+        print(f"planted reset bug (one LSB in one reset value of {build}): "
+              "caught, as it must be")
 
     # and the clock edge: yosys's transition relation abstracts it, so
     # the text check must refuse a negedge edit (F111)
@@ -112,10 +118,10 @@ def main():
     assert r["status"] == "FAILED" and "clock edge" in r["verdict"], r
     print(f"planted edge bug (negedge clk in {build}): caught, as it must be")
 
-    assert len(proved) == len(BUILDS) - 2, proved
-    print(f"\nthe emitter is proved on {len(proved)} builds, "
-          "for all register states and inputs; pll_loop and softmax2 "
-          "are the named gaps (sine and exp LUTs)")
+    assert tools.UNCHECKED or len(proved) == len(BUILDS) - 2, proved
+    tools.closing(f"the emitter is proved on {len(proved)} builds, "
+                  "for all register states and inputs; pll_loop and softmax2 "
+                  "are the named gaps (sine and exp LUTs)")
 
 
 if __name__ == "__main__":

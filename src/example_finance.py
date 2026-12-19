@@ -160,8 +160,8 @@ def main():
           f"instead of four")
     icarus("bhedge18", "RTL OK")
 
-    print("\nthe finance rungs build from .sel + sidecar only; "
-          "all checks pass")
+    tools.closing("the finance rungs build from .sel + sidecar only; "
+                  "all checks pass")
 
 
 if __name__ == "__main__":

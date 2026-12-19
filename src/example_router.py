@@ -9,8 +9,8 @@ pick(i, b), itself an expectation over positions) inlined at their call, definit
 i), whose length comes from the arrays the index reads, and masks of
 1e9, which no word here holds.
 
-Each real function is asserted to lower exactly as docs/slice_survey.md's
-row does. A small version is built and refereed like attn4: SEL evaluates
+Each real function is built from router.sel itself, as
+docs/slice_survey.md's row says. A small version is built and refereed like attn4: SEL evaluates
 the same source on every clock's sequence and every output register is
 compared, and Icarus holds the netlist to the integer reference. Its
 masks, rms and where-block are asserted to be router.sel's own text.
@@ -36,7 +36,7 @@ EX = HERE.parent / "examples" / "slice"
 OUT = HERE.parent / "out"
 sys.path.insert(0, str(HERE))
 
-from sel2rtl import equiv, formal        # noqa: E402
+from sel2rtl import equiv, formal, tools # noqa: E402
 from sel2rtl import slice as sl          # noqa: E402
 
 ROUTER = pathlib.Path(sl.sel.__file__).resolve().parents[2] \
@@ -67,20 +67,20 @@ def same_text(small, fn):
 
 
 def survey_row(fn, survey):
-    """The real function, lowered with survey.py's own guesses."""
+    """The real function, built with survey.py's own guesses."""
     src = ROUTER.read_text()
     mod = sl.parse(src)
     f = next(d for d in mod if getattr(d, "name", None) == fn)
     L = int(sl._module_consts(mod)["L"])
-    d = sl.read_map_function(src, fn, {"length": L, "dim": 4},
-                             survey._map_guess(f, src, L), 24, 16, "probe")
-    assert len(d.regs) == L * 4, len(d.regs)
-    row = (f"| router/router.sel | {fn} | compiles (map): {len(d.regs)} "
-           f"register(s), {sl.mul_count(d)} multiplier/table site(s) |")
+    r = survey.build_map(src, fn, L, survey._map_guess(f, src, L))
+    regs, sites = r["register_words"], r["multipliers_or_tables"]
+    assert regs == L * 4, regs
+    row = (f"| router/router.sel | {fn} | compiles (map): {regs} "
+           f"register(s), {sites} multiplier/table site(s); built, ")
     doc = (HERE.parent / "docs" / "slice_survey.md").read_text()
     assert row in doc, f"docs/slice_survey.md does not read: {row}"
-    print(f"router.sel {fn} lowers from source: {len(d.regs)} registers, "
-          f"{sl.mul_count(d)} sites, as the survey's row says")
+    print(f"router.sel {fn} builds from its own file: {regs} registers, "
+          f"{sites} sites, {r['max_error_vs_sel']:.2g} from SEL")
 
 
 def build_small(name, fin, rng):
@@ -95,9 +95,8 @@ def build_small(name, fin, rng):
     # planted: exp(0), which every softmin's smallest score reads
     f = sc["format"]["fraction"]
     path, one = OUT / f"{name}.v", sl._q(1.0, f)
-    old = f"elut[{sl.EXPN}]={one};"
-    _load("example_softmax")._plant(path, old, old.replace(
-        f"{one};", f"{one + 1};"), fin, name)
+    tools.planted(name, OUT, f"elut[{sl.EXPN}]={one};",
+                  f"elut[{sl.EXPN}]={one + 1};")
 
     # planted in the lowering, where both the RTL and its reference are
     # wrong together and only SEL can tell
@@ -123,11 +122,13 @@ def build_small(name, fin, rng):
     d = sl.read_map_function((EX / f"{name}.sel").read_text(), name,
                              sc["map"], sc["constants"], w, f, name)
     r = equiv.prove_emitter(name, path.read_text(), d)
-    assert r["status"] == "gap" and "exp" in r["why"], r
+    if tools.proof(r, "gap"):
+        assert "exp" in r["why"], r
+        print(f"{name}: equivalence names the exp gap")
     r = formal.prove(EX / f"{name}.sel", sc, dict(sc["constants"]))
     assert r["status"] == "unprovable", r
     assert "division" in r["why"] or "sqrt" in r["why"], r
-    print(f"{name}: equivalence names the exp gap; no-overflow refuses: "
+    print(f"{name}: no-overflow refuses: "
           f"{r['why'][:50]}...")
 
 
@@ -155,12 +156,14 @@ def refusals():
 def main():
     fin, survey = _load("example_finance"), _load("survey")
     OUT.mkdir(exist_ok=True)
+    survey_row("dense", survey)
     for fn in ("pool", "route"):
         survey_row(fn, survey)
         same_text(f"{fn}8", fn)
         build_small(f"{fn}8", fin, np.random.default_rng(22))
     refusals()
-    print("\nthe router's pool and route compile from their own source")
+    tools.closing("the router's pool and route compile from their own "
+                  "source")
 
 
 if __name__ == "__main__":

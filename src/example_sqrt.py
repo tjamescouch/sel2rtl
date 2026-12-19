@@ -30,7 +30,7 @@ EX = HERE.parent / "examples" / "slice"
 OUT = HERE.parent / "out"
 sys.path.insert(0, str(HERE))
 
-from sel2rtl import equiv, formal        # noqa: E402
+from sel2rtl import equiv, formal, tools # noqa: E402
 from sel2rtl import slice as sl          # noqa: E402
 
 
@@ -60,16 +60,17 @@ def _refused(name, sc, data, needle):
                      "was built")
 
 
-def _plant(name, d, old, new, softmax, fin):
-    path = OUT / f"{name}.v"
-    softmax._plant(path, old, new, fin, name)
-    r = equiv.prove_emitter(name, path.read_text().replace(old, new, 1), d)
-    assert r["status"] == "FAILED" and r["verdict"] == "sat", r
-    print(f"{name}: the same bug fails the equivalence proof")
+def _plant(name, d, old, new):
+    tools.planted(name, OUT, old, new)
+    text = (OUT / f"{name}.v").read_text()
+    r = equiv.prove_emitter(name, text.replace(old, new, 1), d)
+    if tools.proof(r, "FAILED"):
+        assert r["verdict"] == "sat", r
+        print(f"{name}: the same bug fails the equivalence proof")
 
 
 def main():
-    fin, softmax = _load("example_finance"), _load("example_softmax")
+    fin = _load("example_finance")
     OUT.mkdir(exist_ok=True)
 
     # ------------------------------------------------ the root, alone
@@ -84,11 +85,11 @@ def main():
 
     d = _design("root", rsc)
     r = equiv.prove_emitter("root", (OUT / "root.v").read_text(), d)
-    assert r["status"] == "proved", r
+    if tools.proof(r, "proved"):
+        print("root: emitter proved")
     r = formal.prove(EX / "root.sel", rsc, {})
     assert r["status"] == "proved", r
-    print(f"root: emitter proved; no-overflow proved "
-          f"(headroom {r['headroom_bits']} bits)")
+    print(f"root: no-overflow proved (headroom {r['headroom_bits']} bits)")
 
     neg = {**rsc, "formal": {"bounds": {"x": [-1.0, 1.0]}}}
     r = formal.prove(EX / "root.sel", neg, {})
@@ -97,7 +98,7 @@ def main():
                    "negative argument, -0.25, at step 2")
     print(f"root: refused: {why}")
 
-    _plant("root", d, "u;", "u + 16'sd1;", softmax, fin)
+    _plant("root", d, "u;", "u + 16'sd1;")
 
     # -------------------------------------------- x / sqrt(mean(x^2))
     msc = json.loads((EX / "rms4.json").read_text())
@@ -112,8 +113,8 @@ def main():
 
     d = _design("rms4", msc)
     r = equiv.prove_emitter("rms4", (OUT / "rms4.v").read_text(), d)
-    assert r["status"] == "proved", r
-    print("rms4: emitter proved, root and dividers together")
+    if tools.proof(r, "proved"):
+        print("rms4: emitter proved, root and dividers together")
     r = formal.prove(EX / "rms4.sel", msc, {})
     assert r["status"] == "unprovable" and "division" in r["why"], r
     print("rms4: no-overflow refuses the division by name")
@@ -143,8 +144,8 @@ def main():
     print(f"rms4: on 400 zero-mean vectors slice is within {e1:.2g} of the "
           f"true answer, the hand-written rsqrt within {e2:.2g}")
 
-    print("\nsqrt of a signal carries the full battery, and both builds are "
-          "proved")
+    tools.closing("sqrt of a signal carries the full battery, and both "
+                  "builds are proved")
 
 
 if __name__ == "__main__":
