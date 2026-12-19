@@ -74,7 +74,12 @@ a - relu(a-b)): the weights are softmax(-(score-min)/tau), exactly
 SEL's softmin draw. The referee is SEL itself per clock -- the same
 source, weights and mask as data, every output register compared --
 plus Icarus bit for bit. Shared subgraphs are one wire each (a value
-read by all positions is computed once).
+read by all positions is computed once). What it costs is also a
+number: at 16 bits the one-clock datapath wants 316 MULT18X18D
+blocks, measured through yosys/nextpnr -- past the 25F's 28 and the
+85F's 156 -- so `attn4` is not in `example_fmax.py`'s table; it is a
+correctness artifact today, and the streaming engines (interleave,
+`block_seq.py`) are the path that fits.
 
 ## Retimed for clock rate: one multiply per register
 
