@@ -59,6 +59,19 @@ refused, no-overflow refusing division by name. The one-clock
 divider is slow and the number is published, not hidden: ratio 8.2
 MHz, softmax2 17.2 MHz on the 25F, both floored in CI.
 
+## The square root of a signal, and unit RMS
+
+`root.sel` is `sqrt(x)`; `rms4.sel` is `x / sqrt(mean(x^2) + 1e-6)`, the
+router's normalizer. The root is the restoring digit recurrence on
+`x << F`, rounded to nearest: no table, exact to the last bit.
+`example_sqrt.py` streams every non-negative Q6.10 word through Icarus
+against `math.isqrt`, and both builds are proved by yosys/z3.
+
+`1e-6` rounds to zero in Q6.10, and the build report lists it under
+`constants_below_lsb`. An all-zero input still gives exactly 0, as in
+SEL. Inputs of a few LSBs lose their energy to rounding, so a stream that
+has them drifts past the bound and is refused; so is a negative argument.
+
 ## Attention compiles from source: a map over positions
 
 `attn4.sel` is causal attention -- `y[i] = xs[i] + E[j ~ %[j; sqrt(dk)]

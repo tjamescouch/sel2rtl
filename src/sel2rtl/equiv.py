@@ -83,7 +83,9 @@ class _Render:
     Shared subgraphs (the lowering reuses Op objects) become one
     definition each, so the text stays linear in the graph size."""
 
-    def __init__(self, d, top):
+    def __init__(self, d, top, cuts=None):
+        self.cuts = cuts or {}       # id(sqrt op) -> its cut symbol
+        self.cut_goals: list[str] = []
         self.d, self.top, self.w, self.f = d, top, d.width, d.frac
         self.defs: list[str] = []
         self.memo: dict[int, str] = {}
@@ -91,6 +93,35 @@ class _Render:
 
     def acc(self, name: str) -> str:
         return f"(|{self.top}_n {name}| s)"
+
+    def _def(self, body: str, width: int) -> str:
+        self.n += 1
+        name = f"|g_{self.n}|"
+        self.defs.append(f"(define-fun {name} ((s |{self.top}_s|)) "
+                         f"(_ BitVec {width}) {body})")
+        return f"({name} s)"
+
+    def _sqrt(self, a: str) -> str:
+        # the restoring recurrence at the emitter's widths, rounded to
+        # nearest; example_sqrt.py holds it to math.isqrt on every
+        # non-negative Q6.10 word
+        w, f = self.w, self.f
+        k = (w + f + 1) // 2
+        x = self._def(f"(ite (bvslt {a} {_bv(0, w)}) {_bv(0, 2 * k)} (bvshl "
+                      f"((_ zero_extend {2 * k - w}) {a}) {_bv(f, 2 * k)}))",
+                      2 * k)
+        rem, root = _bv(0, k + 2), _bv(0, k)
+        for i in range(k - 1, -1, -1):
+            m = self._def(f"(concat ((_ extract {k - 1} 0) {rem}) "
+                          f"((_ extract {2 * i + 1} {2 * i}) {x}))", k + 2)
+            t = self._def(f"(concat {root} {_bv(1, 2)})", k + 2)
+            ge = f"(bvuge {m} {t})"
+            rem = self._def(f"(ite {ge} (bvsub {m} {t}) {m})", k + 2)
+            root = self._def(f"(concat ((_ extract {k - 2} 0) {root}) "
+                             f"(ite {ge} {_bv(1, 1)} {_bv(0, 1)}))", k)
+        up = f"(bvugt {rem} ((_ zero_extend 2) {root}))"
+        return (f"(bvadd ((_ zero_extend {w - k}) {root}) "
+                f"(ite {up} {_bv(1, w)} {_bv(0, w)}))")
 
     def ev(self, op) -> str:
         if id(op) in self.memo:
@@ -135,15 +166,42 @@ class _Render:
             b = f"((_ sign_extend {f}) {self.ev(op.b)})"
             e = (f"((_ extract {w - 1} 0) (ite (= {self.ev(op.b)} "
                  f"{_bv(0, w)}) {_bv(0, wf)} (bvsdiv {num} {b})))")
+        elif k == "sqrt":
+            e = self._sqrt(self.ev(op.a))
+            sym = self.cuts.get(id(op))
+            if sym is not None:
+                self.cut_goals.append(f"(= (|{sym}_def| s) {e})")
+                e = f"(|{sym}| s)"
         else:
             raise sl.Refuse(f"equiv cannot yet render '{k}' (the sine "
                             "and exp LUTs need an exact Array encoding)")
-        self.n += 1
-        name = f"|g_{self.n}|"
-        self.defs.append(f"(define-fun {name} ((s |{self.top}_s|)) "
-                         f"(_ BitVec {w}) {e})")
-        self.memo[id(op)] = f"({name} s)"
+        self.memo[id(op)] = self._def(e, w)
         return self.memo[id(op)]
+
+
+def _cut(smt2: str, top: str, wires: dict) -> tuple[str, dict]:
+    """Make each named wire's value an uninterpreted function of the
+    state, keeping its definition as |sym_def|. A multiplier or divider
+    fed by a square root is then proved equal for EVERY value of the
+    root, and the root's own definition is proved against the op graph
+    as a separate goal; by induction along the graph the two give the
+    original claim. An uninterpreted symbol only adds behaviours, so a
+    cut can cost a proof but never grant one."""
+    cuts = {}
+    for key, wire in wires.items():
+        m = re.search(rf"\(define-fun \|{top}_n {wire}\| \(\(state "
+                      rf"\|{top}_s\|\)\) (\(_ BitVec \d+\)) "
+                      rf"\(\|({top}#\d+)\| state\)\)", smt2)
+        if m is None:
+            continue
+        sort, sym = m.groups()
+        head = f"(define-fun |{sym}| ((state |{top}_s|)) {sort}"
+        assert smt2.count(head) == 1, head
+        smt2 = smt2.replace(
+            head, f"(declare-fun |{sym}| (|{top}_s|) {sort})\n"
+                  f"(define-fun |{sym}_def| ((state |{top}_s|)) {sort}")
+        cuts[key] = sym
+    return smt2, cuts
 
 
 def _z3_bin() -> str:
@@ -193,13 +251,14 @@ def prove_emitter(name: str, verilog: str, d) -> dict:
         if r.returncode != 0:
             raise RuntimeError(f"yosys failed on {name}:\n{r.stderr[-2000:]}")
 
+        wires: dict = {}
+        sl.emit_verilog(d, wires)
+        smt2_text, cuts = _cut(smt2.read_text(), top, wires)
         try:
-            rend = _Render(d, top)
-            eqs = _eqs(d, top, rend)
+            rend = _Render(d, top, cuts)
+            eqs = _eqs(d, top, rend) + rend.cut_goals
         except sl.Refuse as e:
             return {"name": name, "status": "gap", "why": str(e)}
-
-        smt2_text = smt2.read_text()
 
         def check(rst_lit: str, body_eqs: list[str], defs: list[str]) -> str:
             harness = "\n".join([
@@ -214,7 +273,7 @@ def prove_emitter(name: str, verilog: str, d) -> dict:
             ])
             hpath = tdp / "h.smt2"
             hpath.write_text(harness)
-            z = subprocess.run([_z3_bin(), "-smt2", hpath.name], cwd=td,
+            z = subprocess.run([_z3_bin(), "-T:300", "-smt2", hpath.name], cwd=td,
                                capture_output=True, text=True)
             return (z.stdout.strip().splitlines()[-1] if z.stdout.strip()
                     else z.stderr[:200])

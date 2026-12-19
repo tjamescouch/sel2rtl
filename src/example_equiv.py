@@ -49,6 +49,8 @@ BUILDS = [
     ("bhedge_i2.json", "bhedge.sel", "bhedge_i2", None),
     ("bhedge_i4.json", "bhedge.sel", "bhedge_i4", None),
     ("ratio.json", "ratio.sel", "ratio", None),
+    ("root.json", "root.sel", "root", None),
+    ("rms4.json", "rms4.sel", "rms4", None),
     ("softmax.json", "softmax.sel", "softmax2", None),  # gap: exp LUT
     ("pll.json", "pll.sel", "pll_loop", None),   # expected gap: sin LUT
 ]

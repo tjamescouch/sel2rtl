@@ -1,0 +1,9 @@
+{
+ "name": "rms4",
+ "function": "rms4",
+ "streams": [{"name": "x", "size": 4}],
+ "constants": {},
+ "format": {"width": 16, "fraction": 10},
+ "float_check": {"call": "rms4(x)", "register": "y__0", "max_error": 0.01},
+ "formal": {"bounds": {"x": [-2.0, 2.0]}}
+}

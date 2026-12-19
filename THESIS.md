@@ -52,6 +52,13 @@ slice with a sidecar and nothing else.
   ratio runs at 8.2 MHz and softmax2 (the two-way gate
   exp(a)/(exp(a)+exp(b))) at 17.2 MHz on the 25F -- the honest
   price of a one-clock divider, floored in CI. Maps remain.
+  sqrt of a signal (branch opus/O1) is exact to the last bit and
+  rounded to nearest, with no table: example_sqrt.py holds it to
+  math.isqrt on every non-negative Q6.10 word in Icarus, and root and
+  rms4 = x / sqrt(mean(x^2) + 1e-6) are both proved by yosys/z3. The
+  proof cuts at each root; a root taken OF a signal quotient is the
+  one shape tried that z3 does not finish (it reports a timeout, not a
+  pass). A negative argument on the data is refused by register.
 - [ ] The slice-built block agrees with SEL's float answer within its
   sidecar bound, and with the hand-written block4 within the same
   bound.

@@ -1,0 +1,9 @@
+{
+ "name": "root",
+ "function": "root",
+ "streams": ["x"],
+ "constants": {},
+ "format": {"width": 16, "fraction": 10},
+ "float_check": {"call": "root(x)", "register": "r", "max_error": 0.0005},
+ "formal": {"bounds": {"x": [0.0, 31.0]}}
+}
