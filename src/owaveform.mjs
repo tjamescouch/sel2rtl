@@ -15,7 +15,23 @@ const checkout =
   asked === 'checkout' || (asked === '' && fs.existsSync(new URL('kernel/src/index.ts', packages)));
 
 async function load(name) {
-  if (checkout) return import(new URL(`${name}/src/index.ts`, packages).href);
+  if (checkout) {
+    try {
+      return await import(new URL(`${name}/src/index.ts`, packages).href);
+    } catch (err) {
+      // what plain node says depends on its version: it cannot load .ts at all,
+      // or it can but not find the .js names TypeScript imports by
+      if (!['ERR_UNKNOWN_FILE_EXTENSION', 'ERR_MODULE_NOT_FOUND'].includes(err.code)) throw err;
+      throw new Error(
+        'the owaveform checkout beside this one is TypeScript, which plain node cannot run.\n' +
+          'Use its tsx: ../owaveform/tools/bench/node_modules/.bin/tsx ' +
+          `${process.argv[1] ? process.argv[1].split('/').slice(-2).join('/') : '<script>'}\n` +
+          '(no tsx there, or a file still missing: `pnpm install` in owaveform first),\n' +
+          'or OWAVEFORM=npm for the published packages',
+        { cause: err },
+      );
+    }
+  }
   try {
     return await import(`@owaveform/${name}`);
   } catch (err) {
