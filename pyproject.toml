@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sel2rtl"
-version = "0.2.0"
+version = "0.2.1"
 description = "Compile SEL programs to fixed-point Verilog: float-shadowed registers, z3 no-overflow proofs, bit-exact against Icarus and owaveform"
 readme = "README.md"
 requires-python = ">=3.10"
