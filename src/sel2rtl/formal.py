@@ -104,6 +104,7 @@ def _ival_prop(d, bounds_q, max_iters=256):
 
     for _ in range(max_iters):
         nxt = {}
+        ev.memo = {}
         for n, op, _ in d.regs:
             lo, hi = ev(op)
             if lo < -lim or hi >= lim:
@@ -205,7 +206,16 @@ def _z3_system(d, bounds_q, iv):
     obligations = []     # (label, value) -- each must fit the word
     fresh = [0]
 
+    zmemo: dict = {}
+
     def ev(op):
+        key = id(op)
+        if key in zmemo:
+            return zmemo[key]
+        zmemo[key] = v = _ev(op)
+        return v
+
+    def _ev(op):
         if op.kind == "const":
             return z3.BitVecVal(sl._mask(sl._q(op.a, f), w), WIDE)
         if op.kind == "in":
@@ -305,8 +315,12 @@ def prove(sel_path, sidecar, consts, data_example=None):
     src = sel_path.read_text()
     fmt = sidecar["format"]
     w, f = int(fmt["width"]), int(fmt["fraction"])
-    d = sl.read_function(src, sidecar["function"], sidecar["streams"],
-                         consts, w, f, name)
+    if "map" in sidecar:
+        d = sl.read_map_function(src, sidecar["function"], sidecar["map"],
+                                 consts, w, f, name)
+    else:
+        d = sl.read_function(src, sidecar["function"], sidecar["streams"],
+                             consts, w, f, name)
     bounds_q = {}
     for sdecl in sidecar["streams"]:
         nm, size = sl._stream_decl(sdecl)

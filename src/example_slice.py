@@ -371,15 +371,17 @@ def main():
     finally:
         (EX / "_lit.sel").unlink()
 
-    # a negated negative constant must emit Verilog that compiles:
-    # -(-16'sd128), not --16'sd128 (F77) -- held through Icarus
+    # a negative constant must emit Verilog that compiles: (-16'sd128),
+    # never --16'sd128 (F77) -- and a negated negative constant now
+    # FOLDS to its positive value before the emitter sees it, held
+    # through Icarus either way
     neg_sidecar = {"name": "negk", "function": "f", "streams": ["y"],
                    "constants": {"k": -0.5},
                    "format": {"width": 16, "fraction": 8},
                    "float_check": {"call": "f(y, -0.5)", "register": "a",
                                    "max_error": 0.01}}
     neg_src = ("f(y, k) = a\n"
-               "  where a[t: 0..3] = 0.5*a[t-1] + (-k)*y[t-1]\n"
+               "  where a[t: 0..3] = 0.5*a[t-1] + k*y[t-1] + (-k)*y[t-1]\n"
                "        a[0] = 0")
     (EX / "_negk.sel").write_text(neg_src)
     try:
@@ -389,6 +391,7 @@ def main():
     v = (OUT / "negk.v").read_text()
     assert "--16'sd" not in v, "double minus in emitted Verilog (F77)"
     assert "(-16'sd128)" in v, "the negative literal lost its parentheses"
+    assert "16'sd128 *" in v, "(-k) did not fold to its positive value"
     icarus("negk", "RTL OK")
     (OUT / "negk_report.json").unlink(missing_ok=True)  # a probe, not a build
 

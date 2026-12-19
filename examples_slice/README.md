@@ -59,6 +59,23 @@ refused, no-overflow refusing division by name. The one-clock
 divider is slow and the number is published, not hidden: ratio 8.2
 MHz, softmax2 17.2 MHz on the 25F, both floored in CI.
 
+## Attention compiles from source: a map over positions
+
+`attn4.sel` is causal attention -- `y[i] = xs[i] + E[j ~ %[j; sqrt(dk)]
+(M[i,j] - (Wq xs[i]) . (Wk xs[j]))] (Wv xs[j])` -- spelled exactly as
+`transformer.sel`'s attn and `router.sel`'s dense spell it, and the
+real transformer attn is asserted to lower too (the survey row
+"compiles (map)" is a test in `example_map.py`). The sidecar's `"map"`
+key unrolls positions at compile time: the whole sequence (4 positions
+x 4 dims) arrives each clock as 16 parallel words and the 16 outputs
+land one clock later. `E[j ~ %[j; tau] score] value` lowers to the exp
+table, one divider per output element and a relu min-tree (min(a,b) =
+a - relu(a-b)): the weights are softmax(-(score-min)/tau), exactly
+SEL's softmin draw. The referee is SEL itself per clock -- the same
+source, weights and mask as data, every output register compared --
+plus Icarus bit for bit. Shared subgraphs are one wire each (a value
+read by all positions is computed once).
+
 ## Retimed for clock rate: one multiply per register
 
 slice emits one combinational step per clock, so a learner that

@@ -8,12 +8,14 @@ Every function with a recurrence in `sel/examples/files` (81 files), fed to slic
 
 | outcome | functions |
 |---|---|
-| a plain helper definition | 6 |
-| a same-step helper | 4 |
+| a plain helper definition | 7 |
 | an indexed family | 3 |
-| two time indexes | 3 |
 | a non-constant base case | 2 |
-| an uncompiled function | 1 |
+| a non-constant bound or index | 2 |
+| compiles | 2 |
+| a same-step helper | 1 |
+| a multi-index family | 1 |
+| no positional answer | 1 |
 
 ## Every function
 
@@ -26,14 +28,14 @@ Every function with a recurrence in `sel/examples/files` (81 files), fed to slic
 | modern/modern.sel | modern | refused: 'qa' (in 'modern') has 3 indexes; a recurrence carries one time index -- for vector state carry the vector whole: qa[t] = ... wi... |
 | pll/detector.sel | cost | refused: the base case of 'ph' must be a constant |
 | pll/pll.sel | e | refused: 'err' (in 'e') has no base case: same-step helpers cannot be checked against SEL's own answer (SEL refuses them too) -- inline t... |
-| rosetta.sel | rnn | refused: cannot compile the call to 'tanh' (in the definition of 's'): sin, relu and exp are the supported functions |
-| rosetta.sel | head | refused: 'Q' (in 'head') has no base case: same-step helpers cannot be checked against SEL's own answer (SEL refuses them too) -- inline ... |
-| router/router.sel | route | refused: all recurrences must share one time index; 'kf' uses 'j', others use 'i' |
-| router/router.sel | pool | refused: all recurrences must share one time index; 'xc' uses 'b', others use 'i' |
-| router/router.sel | dense | refused: 'y' (in 'dense') has no base case: same-step helpers cannot be checked against SEL's own answer (SEL refuses them too) -- inline... |
-| slowrl/slowrl.sel | mix | refused: all recurrences must share one time index; 'kf' uses 'j', others use 'i' |
+| rosetta.sel | rnn | refused: 's' (in 'rnn') must be indexed by one position (as a recurrence: cannot compile the call to 'tanh' (in the definition of 's'): s... |
+| rosetta.sel | head | refused: the answer of 'head' must be one of its positional definitions (as a recurrence: 'Q' (in 'head') has no base case: same-step hel... |
+| router/router.sel | route | refused: 'tc' (in 'route') has no index and does not fold to a constant (as a recurrence: all recurrences must share one time index; 'kf'... |
+| router/router.sel | pool | refused: 'tc' (in 'pool') has no index and does not fold to a constant (as a recurrence: all recurrences must share one time index; 'xc' ... |
+| router/router.sel | dense | compiles (map): 96 register(s), 33504 multiplier/table site(s) |
+| slowrl/slowrl.sel | mix | refused: 'pick' (in 'mix') is a helper function; a map's where-block holds positional definitions (as a recurrence: all recurrences must ... |
 | stories/stories.sel | attn | refused: 'q' (in 'attn') has 2 indexes; a recurrence carries one time index -- for vector state carry the vector whole: q[t] = ... with q... |
-| transformer/transformer.sel | attn | refused: 'y' (in 'attn') has no base case: same-step helpers cannot be checked against SEL's own answer (SEL refuses them too) -- inline ... |
+| transformer/transformer.sel | attn | compiles (map): 48 register(s), 8400 multiplier/table site(s) |
 | zoo/policy_gradient.sel | surRF | refused: only indexed definitions compile; 's' (in 'surRF') is not one |
 | zoo/policy_gradient.sel | surLO | refused: only indexed definitions compile; 's' (in 'surLO') is not one |
 | zoo/policy_gradient.sel | surGR | refused: only indexed definitions compile; 's' (in 'surGR') is not one |
@@ -45,6 +47,7 @@ Every function with a recurrence in `sel/examples/files` (81 files), fed to slic
 
 | build | mode | format | steps | registers | mul/table sites | max error vs SEL | MULT18X18D | MHz 25F-6 | MHz 85F-8 |
 |---|---|---|---|---|---|---|---|---|---|
+| attn4 | map | Q6.10 | 200 | 1 | 944 | 0.0037 | -- | -- | -- |
 | bhedge18 | pre-training | Q4.14 | 601 | 1 | 3 | 0.00049 | 3 | 34 | 42 |
 | bhedge_i2 | pre-training | Q8.16 | 1202 | 2 | 3 | 8.9e-05 | -- | -- | -- |
 | bhedge_i4 | pre-training | Q8.16 | 2404 | 4 | 3 | 0.0001 | -- | -- | -- |
@@ -62,11 +65,11 @@ Every function with a recurrence in `sel/examples/files` (81 files), fed to slic
 | kelly | post-training | Q6.18 | 65 | 1 | 6 | 0.00011 | 8 | 27 | 34 |
 | lmp14 | pre-training | Q8.16 | 1001 | 8 | 37 | 0.00073 | -- | -- | -- |
 | lmp5 | pre-training | Q8.16 | 2000 | 10 | 58 | 0.00027 | -- | -- | -- |
-| lms416 | pre-training | Q6.10 | 601 | 4 | 24 | 0.004 | -- | -- | -- |
-| lms4_d | pre-training | Q8.16 | 601 | 4 | 24 | 6.2e-05 | -- | -- | -- |
+| lms416 | pre-training | Q6.10 | 601 | 4 | 12 | 0.004 | -- | -- | -- |
+| lms4_d | pre-training | Q8.16 | 601 | 4 | 12 | 6.2e-05 | -- | -- | -- |
 | lms4_p | pre-training | Q8.16 | 601 | 9 | 12 | 9.2e-05 | -- | -- | -- |
-| lms4 | pre-training | Q8.16 | 601 | 4 | 24 | 6.2e-05 | -- | -- | -- |
+| lms4 | pre-training | Q8.16 | 601 | 4 | 12 | 6.2e-05 | -- | -- | -- |
 | pll_loop | post-training | Q8.16 | 401 | 2 | 4 | 0.0053 | -- | -- | -- |
-| ratio | pre-training | Q6.10 | 601 | 1 | 2 | 0.0025 | 0 | 8 | 11 |
-| softmax2 | pre-training | Q6.10 | 601 | 1 | 5 | 0.0069 | 0 | 17 | 22 |
+| ratio | pre-training | Q6.10 | 601 | 1 | 2 | 0.0025 | -- | -- | -- |
+| softmax2 | pre-training | Q6.10 | 601 | 1 | 5 | 0.0069 | -- | -- | -- |
 | ss2 | post-training | Q8.16 | 401 | 2 | 6 | 8.7e-05 | -- | -- | -- |

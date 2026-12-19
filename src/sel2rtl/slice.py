@@ -103,12 +103,49 @@ def _fold(expr, ctx, ienv, modc):
     if isinstance(expr, N.Name):
         if expr.id in ienv:
             return float(ienv[expr.id])
-        if expr.id in modc:
+        if expr.id in modc and not isinstance(modc[expr.id], list):
             return float(modc[expr.id])
         k = ctx.get(expr.id)
         if k is not None and k[0] == "const":
             return float(k[1])
         return None
+    if isinstance(expr, N.Index) and isinstance(expr.base, N.Name):
+        # a constant vector or matrix read at folded positions (the
+        # causal mask M[i, j] and its pos[] inside an unrolled map)
+        nm = expr.base.id
+        idx = [_fold(a, ctx, ienv, modc) for a in expr.args]
+        if any(v is None or v != int(v) for v in idx):
+            return None
+        idx = [int(v) for v in idx]
+        vec = modc.get(nm)
+        if not isinstance(vec, list):
+            k = ctx.get(nm)
+            if k is not None and k[0] == "constv" and len(idx) == 1:
+                vec = k[1]
+            elif k is not None and k[0] == "constm" and len(idx) == 2:
+                r_, c_ = idx
+                rows = k[1]
+                if 0 <= r_ < len(rows) and 0 <= c_ < len(rows[0]):
+                    return float(rows[r_][c_])
+                return None
+            else:
+                return None
+        if len(idx) != 1 or not (0 <= idx[0] < len(vec)):
+            return None
+        return float(vec[idx[0]])
+    if isinstance(expr, N.BinOp) and expr.op in (">", ">=", "<", "<="):
+        a = _fold(expr.left, ctx, ienv, modc)
+        b = _fold(expr.right, ctx, ienv, modc)
+        if a is None or b is None:
+            return None
+        return float({">": a > b, ">=": a >= b,
+                      "<": a < b, "<=": a <= b}[expr.op])
+    if isinstance(expr, N.App):
+        a = _fold(expr.fn, ctx, ienv, modc)
+        b = _fold(expr.arg, ctx, ienv, modc)
+        if a is None or b is None:
+            return None
+        return a * b                       # juxtaposition of scalars
     if isinstance(expr, N.Neg):
         v = _fold(expr.expr, ctx, ienv, modc)
         return None if v is None else -v
@@ -209,6 +246,9 @@ def lower(expr, ctx, where_of: str, ienv, modc):
     indexes to ints; where_of names the definition for refusals."""
     if isinstance(expr, N.Num):
         return Op("const", float(expr.text))
+    fv = _fold(expr, ctx, ienv, modc)
+    if fv is not None:
+        return Op("const", fv)
     if isinstance(expr, N.Vec):
         return [lower(it, ctx, where_of, ienv, modc) for it in expr.items]
     if isinstance(expr, N.Name):
@@ -319,21 +359,94 @@ def lower(expr, ctx, where_of: str, ienv, modc):
                      "functions")
     if isinstance(expr, N.Binder) and getattr(expr, "kind", None) == "sum":
         binds = expr.binds
-        if len(binds) != 1 or not isinstance(binds[0], N.BindIn):
+        if len(binds) == 1 and isinstance(binds[0], N.BindVar) \
+                and ctx.get("__L__") is not None:
+            # a bare +[j] in a map: the positions, 0..L-1
+            lo, hi, bname = 0, ctx["__L__"] - 1, binds[0].name
+        elif len(binds) == 1 and isinstance(binds[0], N.BindIn):
+            b = binds[0]
+            lo, hi = _domain(b, ctx, ienv, modc, where_of)
+            bname = b.name
+        else:
             raise Refuse(f"only a sum over one i: lo..hi index compiles "
                          f"(in the definition of '{where_of}')")
-        b = binds[0]
-        lo, hi = _domain(b, ctx, ienv, modc, where_of)
         terms = []
         for e in range(lo, hi + 1):
             ienv2 = dict(ienv)
-            ienv2[b.name] = e
+            ienv2[bname] = e
             t_ = lower(expr.body, ctx, where_of, ienv2, modc)
             if _shape(t_) is not None:
                 raise Refuse(f"a sum's body must be scalar (in the "
                              f"definition of '{where_of}')")
             terms.append(t_)
         return _sumtree(terms)
+    if isinstance(expr, N.Binder) and getattr(expr, "kind", None) == "E":
+        # E[j ~ %[j; tau] score] value: the softmin expectation over
+        # positions -- attention's weighted sum (THESIS.md T1). SEL's
+        # weights are softmax(-score/tau); the datapath computes
+        # e_j = exp((min_k score_k - score_j)/tau) through the exp
+        # table (arguments <= 0, inside its domain while the scores
+        # stay within 8*tau of their minimum -- beyond that a weight
+        # saturates at exp(-8), the table's stated edge) and divides
+        # ONCE per output element: sum(e_j * v_j) / sum(e_j), the
+        # same real number as sum(softmax_j * v_j). min comes from
+        # relu: min(a, b) = a - relu(a - b), no new primitive.
+        L_ = ctx.get("__L__")
+        if L_ is None:
+            raise Refuse(f"E[...] compiles only inside a map over "
+                         f"positions (in the definition of '{where_of}')")
+        if len(expr.binds) != 1 or not isinstance(expr.binds[0], N.BindDraw):
+            raise Refuse(f"E takes one draw, j ~ %[j; tau] score (in "
+                         f"the definition of '{where_of}')")
+        bd = expr.binds[0]
+        dist = bd.dist
+        if not (isinstance(dist, N.Binder)
+                and getattr(dist, "kind", None) == "soft"):
+            raise Refuse(f"only a draw from a softmin %[j; tau] score "
+                         f"compiles (in the definition of '{where_of}')")
+        if len(bd.names) != 1 or len(dist.binds) != 1 \
+                or not isinstance(dist.binds[0], N.BindVar):
+            raise Refuse(f"the draw must bind the softmin's own single "
+                         f"index (in the definition of '{where_of}')")
+        j = bd.names[0]
+        if j != dist.binds[0].name:
+            raise Refuse(f"the draw '{j}' must be the softmin's own "
+                         f"index '{dist.binds[0].name}' (in the "
+                         f"definition of '{where_of}')")
+        tau = 1.0 if dist.temp is None else _fold(dist.temp, ctx, ienv, modc)
+        if tau is None or tau <= 0:
+            raise Refuse(f"the softmin temperature must fold to a "
+                         f"positive constant (in the definition of "
+                         f"'{where_of}')")
+        scores, vals = [], []
+        for e in range(L_):
+            ienv2 = dict(ienv)
+            ienv2[j] = e
+            s_ = lower(dist.body, ctx, where_of, ienv2, modc)
+            if _shape(s_) is not None:
+                raise Refuse(f"the softmin needs a scalar score per "
+                             f"position (in the definition of "
+                             f"'{where_of}')")
+            scores.append(s_)
+            vals.append(lower(expr.body, ctx, where_of, ienv2, modc))
+        m = scores[0]
+        for s_ in scores[1:]:
+            m = Op("sub", m, Op("relu", Op("sub", m, s_)))
+        inv = Op("const", 1.0 / tau)
+        es = [Op("exp", Op("mul", inv, Op("sub", m, s_))) for s_ in scores]
+        den = _sumtree(es)
+        sh = _shape(vals[0])
+        if any(_shape(v) != sh for v in vals):
+            raise Refuse(f"E's value must keep one shape across "
+                         f"positions (in the definition of '{where_of}')")
+        if sh is None:
+            return Op("div",
+                      _sumtree([Op("mul", e_, v)
+                                for e_, v in zip(es, vals)]), den)
+        return [Op("div",
+                   _sumtree([Op("mul", e_, v[d])
+                             for e_, v in zip(es, vals)]), den)
+                for d in range(sh)]
     raise Refuse(f"cannot compile a {type(expr).__name__} node "
                  f"(in the definition of '{where_of}')")
 
@@ -346,10 +459,49 @@ def _lower_index(expr, ctx, where_of, ienv, modc):
     k = ctx.get(name)
     if k is None:
         raise Refuse(f"unknown name '{name}' in the definition of '{where_of}'")
+    if k[0] == "constm" and len(expr.args) == 2:
+        # a constant matrix read at two folded positions (a mask M[i, j]
+        # inside an unrolled map)
+        r_ = _fold_int(expr.args[0], ctx, ienv, modc)
+        c_ = _fold_int(expr.args[1], ctx, ienv, modc)
+        if r_ is None or c_ is None:
+            raise Refuse(f"the indexes of '{name}' (in the definition of "
+                         f"'{where_of}') do not fold to constants")
+        rows = k[1]
+        if not (0 <= r_ < len(rows) and 0 <= c_ < len(rows[0])):
+            raise Refuse(f"'{name}[{r_}, {c_}]' is out of range (in the "
+                         f"definition of '{where_of}')")
+        return Op("const", float(rows[r_][c_]))
+    if k[0] == "mapdef" and len(expr.args) == len(k[2]):
+        pos = []
+        for a in expr.args:
+            v = _fold_int(a, ctx, ienv, modc)
+            if v is None:
+                raise Refuse(f"the position index of '{name}' (in the "
+                             f"definition of '{where_of}') does not fold "
+                             "to a constant inside the unrolled map")
+            pos.append(v)
+        return _map_read(name, tuple(pos), ctx, modc)
     if len(expr.args) != 1:
         raise Refuse(f"'{name}' takes one index (in the definition of "
                      f"'{where_of}'): a vector is carried whole, w[t-1], "
                      "not element by element")
+    if k[0] == "seq":
+        # the sequence input of a map: position p's vector is dm of the
+        # L*dm parallel input words, position-major
+        _, L_, dm_, snm = k
+        p_ = _fold_int(expr.args[0], ctx, ienv, modc)
+        if p_ is None:
+            raise Refuse(f"the position index of '{name}' (in the "
+                         f"definition of '{where_of}') does not fold to "
+                         "a constant inside the unrolled map")
+        if not (0 <= p_ < L_):
+            raise Refuse(f"'{name}[{p_}]' is outside the sequence "
+                         f"(length {L_}, in the definition of "
+                         f"'{where_of}')")
+        if dm_ is None:
+            return Op("in", _elem(snm, p_), 0)
+        return [Op("in", _elem(snm, p_ * dm_ + e), 0) for e in range(dm_)]
 
     if k[0] == "constv":
         e = _fold_int(expr.args[0], ctx, ienv, modc)
@@ -417,6 +569,17 @@ def _module_consts(mod):
             v = _fold(d.body, {}, {}, out)
             if v is not None:
                 out[d.name] = v
+                continue
+            b = d.body
+            if (isinstance(b, N.Call) and isinstance(b.fn, N.Name)
+                    and b.fn.id == "linspace" and len(b.args) == 3):
+                a0 = _fold(b.args[0], {}, {}, out)
+                a1 = _fold(b.args[1], {}, {}, out)
+                n_ = _fold(b.args[2], {}, {}, out)
+                if None not in (a0, a1, n_) and n_ == int(n_) and n_ >= 1:
+                    n_ = int(n_)
+                    out[d.name] = [a0 + (a1 - a0) * k / (n_ - 1)
+                                   for k in range(n_)] if n_ > 1 else [a0]
     return out
 
 
@@ -758,6 +921,150 @@ def render_retimed_sel(d: Design, fn_name: str, params: list,
     return "\n".join(lines) + "\n"
 
 
+def _map_read(name: str, pos: tuple, ctx, modc):
+    """Inline a positional definition at folded positions, memoized so
+    a value shared across positions is one subgraph, and cycles at one
+    position refuse by name (reads across positions are a DAG and
+    unroll -- a positional recurrence y[i] = f(y[i-1]) compiles as a
+    combinational chain)."""
+    memo = ctx["__memo__"]
+    key = (name,) + pos
+    if key in memo:
+        if memo[key] is None:
+            raise Refuse(f"'{name}{list(pos)}' depends on itself at the "
+                         "same position")
+        return memo[key]
+    memo[key] = None
+    _, d, idxnames = ctx[name]
+    memo[key] = lower(d.body, ctx, name,
+                      dict(zip(idxnames, pos)), modc)
+    return memo[key]
+
+
+def read_map_function(src: str, fn_name: str, seq: dict, consts: dict,
+                      width: int, frac: int, name: str) -> Design:
+    """A pure map over positions (THESIS.md T1): the function takes a
+    sequence (a lambda parameter, or a plain parameter named by the
+    sidecar), its where-block holds positional definitions y[i] = ...,
+    and nothing carries state across sequences. Positions unroll at
+    compile time: the whole sequence arrives each clock as L*dim
+    parallel input words (position-major), and the outputs land in
+    registers one clock later. seq = {"input": name, "length": L,
+    "dim": d}; a module's size parameters and learned '?' matrices
+    must come from the sidecar's constants."""
+    mod = parse(src)
+    modc = _module_consts(mod)
+    cands = [d for d in mod if getattr(d, "name", None) == fn_name]
+    if not cands:
+        raise Refuse(f"no function named '{fn_name}' in the program")
+    fn = cands[0]
+    L = int(seq["length"])
+    dm = seq.get("dim")
+    dm = int(dm) if dm is not None else None
+    if L < 1 or (dm is not None and dm < 1):
+        raise Refuse("a map needs a sequence length (and dim) of at "
+                     "least 1")
+
+    if isinstance(fn, N.Module):
+        if not isinstance(fn.body, N.Lambda) or len(fn.body.params) != 1:
+            raise Refuse(f"'{fn_name}' is a module but not a map: a map "
+                         "is \\xs. y over one sequence")
+        seq_name = fn.body.params[0]
+        out = fn.body.body
+        wdefs = fn.where
+        sizes = list(fn.params)
+        learned = [getattr(t, "name", None) for t in fn.decls]
+    else:
+        if fn.params is None or len(fn.params) != 1:
+            raise Refuse(f"'{fn_name}' must take the sequence as its one "
+                         "parameter")
+        seq_name = fn.params[0]
+        out = fn.body
+        wdefs = fn.where
+        sizes, learned = [], []
+    want = seq.get("input", seq_name)
+    if want != seq_name:
+        raise Refuse(f"the sidecar maps '{want}' but '{fn_name}' takes "
+                     f"'{seq_name}'")
+
+    ctx = {"__t__": ("map", None), "__L__": L, "__memo__": {}}
+    for c, v in consts.items():
+        if isinstance(v, (list, tuple)) and v \
+                and isinstance(v[0], (list, tuple)):
+            ctx[c] = ("constm", [[float(x) for x in row] for row in v])
+        elif isinstance(v, (list, tuple)):
+            ctx[c] = ("constv", [float(x) for x in v])
+        else:
+            ctx[c] = ("const", float(v))
+    for nm in sizes:
+        if _fold(N.Name(nm), ctx, {}, modc) is None:
+            raise Refuse(f"the size parameter '{nm}' of '{fn_name}' "
+                         "must be a sidecar constant")
+    for nm in learned:
+        if nm and ctx.get(nm, ("",))[0] not in ("constm", "constv"):
+            raise Refuse(f"the learned parameter '{nm}' of '{fn_name}' "
+                         "must be a constant matrix or vector in the "
+                         "sidecar (trained weights are data here)")
+    ctx[seq_name] = ("seq", L, dm, seq_name)
+
+    # program-level positional definitions (a causal mask M[i, j] and
+    # the like) are readable from inside the map when their indexes
+    # fold -- their bodies fold through pos/linspace or refuse by name
+    for d in mod:
+        if (getattr(d, "params", None) is None
+                and getattr(d, "index", None) is not None
+                and getattr(d, "name", None) is not None
+                and d.name not in ctx
+                and 1 <= len(d.index) <= 2
+                and all(isinstance(ix, N.Name) for ix in d.index)):
+            ctx[d.name] = ("mapdef", d, tuple(ix.id for ix in d.index))
+
+    for d in wdefs:
+        if d.params is not None:
+            raise Refuse(f"'{d.name}' (in '{fn_name}') is a helper "
+                         "function; a map's where-block holds positional "
+                         "definitions")
+        if d.index is None:
+            v = _fold(d.body, ctx, {}, modc)
+            if v is None:
+                raise Refuse(f"'{d.name}' (in '{fn_name}') has no index "
+                             "and does not fold to a constant")
+            ctx[d.name] = ("const", v)
+        elif len(d.index) == 1 and isinstance(d.index[0], N.Name):
+            ctx[d.name] = ("mapdef", d, (d.index[0].id,))
+        else:
+            raise Refuse(f"'{d.name}' (in '{fn_name}') must be indexed "
+                         "by one position")
+
+    if not (isinstance(out, N.Name)
+            and ctx.get(out.id, ("",))[0] == "mapdef"):
+        raise Refuse(f"the answer of '{fn_name}' must be one of its "
+                     "positional definitions")
+
+    reg_ops, odim = [], None
+    for i in range(L):
+        v = _map_read(out.id, (i,), ctx, modc)
+        sh = _shape(v)
+        if odim is None:
+            odim = sh
+        elif sh != odim:
+            raise Refuse(f"'{out.id}' must keep one shape across "
+                         "positions")
+        if sh is None:
+            reg_ops.append((_elem(out.id, i), v, 0.0))
+        else:
+            for e in range(sh):
+                reg_ops.append((_elem(out.id, i * sh + e), v[e], 0.0))
+
+    if dm is None:
+        ports = [_elem(seq_name, i) for i in range(L)]
+    else:
+        ports = [_elem(seq_name, k) for k in range(L * dm)]
+    return Design(name=name, width=width, frac=frac, streams=ports,
+                  consts=dict(consts), regs=reg_ops, sdelay={},
+                  rdelay={}, src=src)
+
+
 def read_function(src: str, fn_name: str, streams: list, consts: dict,
                   width: int, frac: int, name: str) -> Design:
     mod = parse(src)
@@ -908,10 +1215,12 @@ def read_function(src: str, fn_name: str, streams: list, consts: dict,
 
     # how much history each port and register must keep
     sdelay, rdelay = {}, {}
+    seen: set = set()
 
     def walk(op):
-        if not isinstance(op, Op):
+        if not isinstance(op, Op) or id(op) in seen:
             return
+        seen.add(id(op))
         if op.kind == "in" and op.b:
             sdelay[op.a] = max(sdelay.get(op.a, 0), op.b)
         if op.kind == "reg" and op.b:
@@ -1001,7 +1310,20 @@ def reference_run(d: Design, stream_vals: dict) -> dict:
     rhist = {n: [state[n]] * dd for n, dd in d.rdelay.items()}
     trace = {n: [] for n, _, _ in d.regs}
 
-    def ev(op, ins):
+    def ev(op, ins, memo):
+        key = id(op)
+        if key in memo:
+            return memo[key]
+        memo[key] = v = _ev(op, ins, memo)
+        return v
+
+    def _ev(op, ins, memo):
+        def ev(o, i=ins, m=memo):
+            k2 = id(o)
+            if k2 in m:
+                return m[k2]
+            m[k2] = v2 = _ev(o, i, m)
+            return v2
         if op.kind == "const":
             return _mask(_q(op.a, f), w)
         if op.kind == "in":
@@ -1040,7 +1362,9 @@ def reference_run(d: Design, stream_vals: dict) -> dict:
 
     for t in range(steps):
         ins = {s: _mask(_q(stream_vals[s][t], f), w) for s in d.streams}
-        nxt = {n: ev(op, ins) for n, op, _ in d.regs}
+        memo: dict = {}                 # one memo per step: a value
+        nxt = {n: ev(op, ins, memo)     # shared across positions is
+               for n, op, _ in d.regs}  # computed once, as in hardware
         for s in shist:
             shist[s] = [ins[s]] + shist[s][:-1]
         for n in rhist:
@@ -1062,7 +1386,20 @@ def float_run(d: Design, stream_vals: dict) -> dict:
     rhist = {n: [state[n]] * dd for n, dd in d.rdelay.items()}
     trace = {n: [] for n, _, _ in d.regs}
 
-    def ev(op, ins):
+    def ev(op, ins, memo):
+        key = id(op)
+        if key in memo:
+            return memo[key]
+        memo[key] = v = _ev(op, ins, memo)
+        return v
+
+    def _ev(op, ins, memo):
+        def ev(o, i=ins, m=memo):
+            k2 = id(o)
+            if k2 in m:
+                return m[k2]
+            m[k2] = v2 = _ev(o, i, m)
+            return v2
         if op.kind == "const":
             return float(op.a)
         if op.kind == "in":
@@ -1091,7 +1428,8 @@ def float_run(d: Design, stream_vals: dict) -> dict:
 
     for ti in range(steps):
         ins = {s: float(stream_vals[s][ti]) for s in d.streams}
-        nxt = {n: ev(op, ins) for n, op, _ in d.regs}
+        memo: dict = {}
+        nxt = {n: ev(op, ins, memo) for n, op, _ in d.regs}
         for s in shist:
             shist[s] = [ins[s]] + shist[s][:-1]
         for n in rhist:
@@ -1110,6 +1448,7 @@ def emit_verilog(d: Design) -> str:
     K = _q(SINN / (2 * math.pi), f)
     KE = _q(EXPN / -EXPLO, f)
     tmp, lines = [0], []
+    ememo: dict = {}
 
     def lit(v):
         # parenthesized when negative: the neg op prefixes '-' to its
@@ -1117,6 +1456,15 @@ def emit_verilog(d: Design) -> str:
         return f"{w}'sd{v}" if v >= 0 else f"(-{w}'sd{-v})"
 
     def ev(op) -> str:
+        # one wire per shared subgraph: a value several outputs read
+        # (a map's attention weights, say) is computed once
+        key = id(op)
+        if key in ememo:
+            return ememo[key]
+        ememo[key] = v = _ev(op)
+        return v
+
+    def _ev(op) -> str:
         if op.kind == "const":
             return lit(_mask(_q(op.a, f), w))
         if op.kind == "in":
@@ -1270,24 +1618,33 @@ def emit_verilog(d: Design) -> str:
     return head + "\n".join(body + lines + seq) + "\nendmodule\n"
 
 
-def _has_sin(op) -> bool:
-    if not isinstance(op, Op):
+def _has_kind(op, kind, seen=None) -> bool:
+    if seen is None:
+        seen = set()
+    if not isinstance(op, Op) or id(op) in seen:
         return False
-    return op.kind == "sin" or _has_sin(op.a) or _has_sin(op.b)
+    seen.add(id(op))
+    return (op.kind == kind or _has_kind(op.a, kind, seen)
+            or _has_kind(op.b, kind, seen))
+
+
+def _has_sin(op) -> bool:
+    return _has_kind(op, "sin")
 
 
 def _has_exp(op) -> bool:
-    if not isinstance(op, Op):
-        return False
-    return op.kind == "exp" or _has_exp(op.a) or _has_exp(op.b)
+    return _has_kind(op, "exp")
 
 
 def mul_count(d: Design) -> int:
-    n = [0]
+    # counts SITES in the shared graph: a subgraph two outputs read is
+    # one site, exactly as the emitter writes one wire for it
+    n, seen = [0], set()
 
     def walk(op):
-        if not isinstance(op, Op):
+        if not isinstance(op, Op) or id(op) in seen:
             return
+        seen.add(id(op))
         if op.kind in ("mul", "sin", "exp", "div"):
             n[0] += 1
         walk(op.a)
@@ -1415,8 +1772,16 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
                 consts[cname] = [[float(x) for x in row] for row in v]
             solved[cname] = consts[cname]
 
-    d = read_function(src, sidecar["function"], sidecar["streams"],
-                      consts, w, f, name)
+    if "map" in sidecar:
+        if "pipeline" in sidecar or "interleave" in sidecar:
+            raise Refuse("a map build cannot yet be pipelined or "
+                         "interleaved: its positions are already "
+                         "parallel in space")
+        d = read_map_function(src, sidecar["function"], sidecar["map"],
+                              consts, w, f, name)
+    else:
+        d = read_function(src, sidecar["function"], sidecar["streams"],
+                          consts, w, f, name)
     stream_vals = _flatten_streams(sidecar["streams"], data)
     steps = len(next(iter(stream_vals.values())))
 
@@ -1525,6 +1890,48 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
     call = sidecar["float_check"]["call"].format(
         **{k: repr(v) for k, v in consts.items()})
     import numpy as np
+
+    if "map" in sidecar:
+        # per clock: SEL evaluates the same source on that clock's
+        # sequence (the trained weights are data to both sides), and
+        # EVERY output register is compared -- there is no single
+        # named register in a map, the whole answer is the answer
+        mp = sidecar["map"]
+        L_, dm_ = int(mp["length"]), mp.get("dim")
+        dm_ = int(dm_) if dm_ is not None else None
+        seqn = mp.get("input", d.streams[0].split("__")[0])
+        err = 0.0
+        mdata = {k: v for k, v in consts.items()
+                 if isinstance(v, (list, tuple))}
+        for t in range(steps):
+            if dm_ is None:
+                xs_t = [stream_vals[_elem(seqn, i)][t] for i in range(L_)]
+            else:
+                xs_t = [[stream_vals[_elem(seqn, i * dm_ + e)][t]
+                         for e in range(dm_)] for i in range(L_)]
+            p2 = sel.Program(src, data={**mdata, seqn: xs_t})
+            fv = np.asarray(p2.eval(call), dtype=float)
+            flat = fv.ravel()
+            for k, (rname, _, _) in enumerate(d.regs):
+                got = trace[rname][t] / (1 << f)
+                err = max(err, abs(got - float(flat[k])))
+        if not (err <= bound):
+            raise Refuse(f"'{name}' drifts {err:.3g} from SEL's own answer "
+                         f"(bound {bound}); refusing the build")
+        report = {"name": name, "mode": "map", "width": w, "fraction": f,
+                  "steps": steps, "sequence": {"length": L_, "dim": dm_},
+                  "multipliers_or_tables": mul_count(d),
+                  "mult18_per_multiply_site": (-(-w // 18)) ** 2,
+                  "registers": sorted({r.split("__")[0]
+                                       for r, _, _ in d.regs}),
+                  "register_words": len(d.regs),
+                  "max_error_vs_sel": err, "error_bound": bound,
+                  "max_error_vs_float_by_register":
+                      {k: float(v) for k, v in reg_errs.items()},
+                  "solved_constants": solved}
+        (out_dir / f"{name}_report.json").write_text(
+            json.dumps(report, indent=1))
+        return report
 
     reg0 = sidecar["float_check"]["register"]
     if "__" in reg0 and reg0 not in trace:

@@ -32,9 +32,12 @@ on my machine once" is not met.
 `attn` in sel/examples/files/transformer/transformer.sel goes through
 slice with a sidecar and nothing else.
 
-- [ ] docs/slice_survey.md shows transformer/transformer.sel | attn as
+- [x] docs/slice_survey.md shows transformer/transformer.sel | attn as
   compiles. Today: refused (same-step helper).
-- [ ] slice lowers exp, division by a signal, and a map over positions
+  Status 2026-12-19: the row reads "compiles (map): 48 register(s),
+  8400 multiplier/table site(s)" -- and example_map.py asserts it, so
+  the survey row is a test, not just a table.
+- [x] slice lowers exp, division by a signal, and a map over positions
   (indexed families). Today: all three refused by name.
   Status 2026-12-19: exp and division by a signal lower (two of
   three). exp is a 2049-entry table over [-8, 0], nearest entry,
@@ -54,6 +57,11 @@ slice with a sidecar and nothing else.
   bound.
 - [ ] The survey headline moves off 0 of 19 compiling as spelled.
   Target: at least the attention and router families (proposed).
+  Status 2026-12-19: 2 of 19 compile -- transformer attn and router
+  dense, the attention family. router's route/pool still refuse (rms
+  helper calls, scalar helpers that read learned vectors); stories'
+  multi-head attn refuses on its 2-index q[h, i] family. The box
+  stays open until the router family is in.
 
 Not met by: adding a new hand-written emitter. That is the new
 `Transformer()` approach this thesis argues against.

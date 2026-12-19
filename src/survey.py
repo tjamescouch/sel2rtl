@@ -68,6 +68,35 @@ def candidates(src):
     return out
 
 
+def _map_guess(fn, src, modc_L):
+    """Guessed sidecar for a map attempt: sizes 4, learned matrices
+    0.3-filled with their declared shapes, the sequence as long as the
+    program's own L (or 4) and 4 wide."""
+    import sel.nodes as NN
+    consts = {}
+    if isinstance(fn, NN.Module):
+        for p in fn.params:
+            consts[p] = 4.0
+        for t in fn.decls:
+            shape = getattr(t, "shape", None) or \
+                    getattr(getattr(t, "type", None), "shape", None)
+            dims = []
+            if isinstance(shape, tuple):
+                for dx in shape:
+                    v = sl._fold(dx, {k: ("const", v) for k, v in
+                                      consts.items()}, {}, {})
+                    if v is None or v != int(v):
+                        return None
+                    dims.append(int(v))
+            if len(dims) == 2:
+                consts[t.name] = [[0.3] * dims[1] for _ in range(dims[0])]
+            elif len(dims) == 1:
+                consts[t.name] = [0.3] * dims[0]
+            else:
+                return None
+    return consts
+
+
 def classify(msg):
     """Fold a refusal message onto its construct, for the summary."""
     for key, label in [
@@ -95,6 +124,11 @@ def classify(msg):
         ("must be [0] = value", "a shifted base case"),
         ("must share one time index", "two time indexes"),
         ("only indexed definitions", "a plain helper definition"),
+        ("is a helper function", "a plain helper definition"),
+        ("must be indexed by one position", "a multi-index family"),
+        ("must be a constant matrix or vector", "a learned-parameter guess"),
+        ("must be a sidecar constant", "a size-parameter guess"),
+        ("positional definitions", "no positional answer"),
         ("only a sum over one", "a multi-index sum"),
         ("only a constant matrix", "a function application"),
         ("is a scalar constant and cannot be indexed", "a parameter guess"),
@@ -127,8 +161,48 @@ def main():
                              f"{sl.mul_count(d)} multiplier/table site(s)"))
                 counts["compiles"] += 1
             except sl.Refuse as e:
-                rows.append((f, fn.name, f"refused: {e}"))
-                counts[classify(str(e))] += 1
+                # a function that is not a recurrence may be a MAP over
+                # positions (THESIS.md T1): try the map frontend with
+                # the same guessing spirit before taking the refusal
+                import sel.nodes as NN
+                lam = getattr(fn, "body", None)
+                mappable = (isinstance(fn, NN.Module)
+                            and isinstance(lam, NN.Lambda)
+                            and len(lam.params) == 1) or \
+                           (not isinstance(fn, NN.Module)
+                            and isinstance(lam, NN.Name)
+                            and fn.params is not None
+                            and len(fn.params) == 1)
+                done = False
+                if mappable:
+                    try:
+                        modc = sl._module_consts(parse(src))
+                        Lg = modc.get("L", 4)
+                        Lg = int(Lg) if not isinstance(Lg, list) else 4
+                        g = _map_guess(fn, src, Lg)
+                        if g is not None:
+                            dmap = sl.read_map_function(
+                                src, fn.name, {"length": Lg, "dim": 4},
+                                g, 24, 16, "probe")
+                            rows.append((f, fn.name,
+                                         f"compiles (map): "
+                                         f"{len(dmap.regs)} register(s), "
+                                         f"{sl.mul_count(dmap)} "
+                                         "multiplier/table site(s)"))
+                            counts["compiles"] += 1
+                            done = True
+                    except sl.Refuse as e2:
+                        # both refusals are real: the recurrence one and
+                        # the map one -- name whichever is sharper, and
+                        # keep the other in the row
+                        rows.append((f, fn.name,
+                                     f"refused: {e2} (as a recurrence: "
+                                     f"{e})"))
+                        counts[classify(str(e2))] += 1
+                        done = True
+                if not done:
+                    rows.append((f, fn.name, f"refused: {e}"))
+                    counts[classify(str(e))] += 1
             except Exception as e:  # noqa: BLE001 -- surveys never crash
                 rows.append((f, fn.name, f"error: {type(e).__name__}: {e}"))
                 counts["an internal error"] += 1

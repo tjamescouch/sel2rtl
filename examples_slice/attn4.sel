@@ -1,0 +1,12 @@
+-- Causal attention as a pure map over positions (THESIS.md T1): the
+-- dense-attention body, spelled exactly as router.sel's dense and
+-- transformer.sel's attn spell it. The whole sequence (4 positions x
+-- 4 dims) arrives each clock as 16 parallel words; the 16 outputs
+-- land one clock later. E[j ~ %[j; tau] score] value unrolls to the
+-- exp table and ONE divider per output element: the weights are
+-- softmax(-(score - min)/tau), the min a relu tree. Wq, Wk, Wv and
+-- the mask M are data here (trained weights are constants to the
+-- datapath); SEL evaluates this same source per clock as the referee.
+
+gate(xs) = y
+  where y[i] = xs[i] + E[j ~ %[j; sqrt(4)] (M[i, j] - (Wq xs[i]) . (Wk xs[j]))] (Wv xs[j])
