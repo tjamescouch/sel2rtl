@@ -1,205 +1,77 @@
 # sel2rtl
 
-Compile solved [SEL](https://github.com/tjamescouch/sel) ReLU-MLP models to Q-format fixed-point Verilog and verify them bit-for-bit in [owaveform](https://github.com/tjamescouch/owaveform).
+Compile [Selection Calculus (SEL)](https://github.com/tjamescouch/sel) recurrences, constrained controllers, on-chip learners, and attention maps into Q-format fixed-point Verilog — verified bit-for-bit across Python, Icarus Verilog, [`owaveform`](https://github.com/tjamescouch/owaveform), `yosys`, and `z3`.
 
-**[Open the shipped XOR net in your browser](https://tjamescouch.github.io/owaveform/waveform.html#src=PTAEEEFcBcHsFoDmBTAdsgTgQ2sgJqAEYCeoAzsgDYBMG0loAFAGYCWAHvvAA6yurRQARXjNYGALY5QAJWQAZAKqgAsvIAKASgBQIUADEOXXv0HNsAY2itYqLA0KtoZAFygAHNomw8kSslB2cQB9dGhGbVBQfm4YUAtKAGsAGkjo1FjBDDJoVKiYuIA3e1Y8YP489MzyVkR0AgBtAGYARhcABgBdQPbKgsEyWvrQZrauwJbK2BhqjGREGrr8EdaO7uJetOnoWfnF4dG10GJJrZm4uYXD8e45vCnzrL3iylLg7e1NAG40y-3l67dABe7WC7R+UQA7qw5v9GqtxgALUHg357QZLeFjYGgloQ0DQ2EYg4I7rI4J4tELYkA0mgEHBaj4wkBGlYo7kplUuErbH00FNZkw1lDWl88mC7ls3lHIEtMFComi9lI+WoqJ-aWA+nyylQ4U87WI3X4vTyLDETCgdpMV6odqaNzUUDwAB8oAALMlQHNKJAALwAFQwkGQaXskItZFAAAFGAAqTT8sGgf1MRjwJrUADkZDwLRtAB5ix4kwBqJiZnN5loATlroHjPXLTCzubwAFYAOwtRsTTRJ11Djz4rBkYmgck2tOMBk291tvMO0AAfmTNrci7w6tAEajsYTSYZvZnjC37g9oGLhdLoArZ+reHcADZnU32Mv71X29RqF2++wLQDqAQ7uu4o7jkMk64qmTDHiBoBbsua7wZuj47nuxDRnGibJs6p7fjWRYlu4LYZlu1DtB2AGfq2j4drWNrvkBg7DuB4aQXU0GMrBs6gs6C7oUmKH8aAaHthhlCRlhB64QyTS8eRj5NM+V4kWRW4du4b7NnedHth2z7uABLEgWxEEThKvHyQhSHCcmCniUuppgOaloYKAvaMHaQFuJebqgNQ3q+gG+j2BQ4ZSfuOFHmqilbs+tb-tet5flutbuP+TZTmRhF4EZxnZbiuWaX2nIaY+7hNFl3FNMBoEjhxllxWmcoKpF0nYYeOoUopeWJcl6l6Q+7a1tQ1FFWCFXtgVZXFcNCWXpN1AlZVTSFbV9XmU1UHGr1rUmmkLLRGQwSEMgOQpjOe3zpOurfEdBqsKd52XSeTB7b2rppjdD36rC2qvdA5R4OwvHPWdF3A72a5tvmYmITm24PR10WMLwFB4Cg8RJEm52IPwaT5MwTDZNAePzITUTU8cRZpkh+I0ycV70+hjPU7cyyFqz2bbuzUQvG82ws552aEDuURoAQVAUEQlOoET1OC2Uwvc6AyvlKg-PRCTjAa-wFMEwrNNM3Td3tSb1PM2rn3a1EnMEGrQMg+w2tS4r7uS6geDaFL3i+P42heD4fgBNAhD4n8CQpD6OTevrWtSsqMrjB+kfosn2qAYqIqYin6w7sdWp0icOf56ADtlxr2w-GkQQYKEyCCL44SKwAdNHjDR5o3pt2TjBkz3oBtwneslGUBuVFEbcfowH49+3gFz0BU-DxsjAbAvNNtycG8r+3Dvo3cQ8j+P7wwGPrwqzAOhRCjUSYdGADEvbR7BAB+0e1-kqBOKw9hyyNorN+aZwSx0EGmPE6sz78FghLHosEGaK0Aogtmisn7OjJnAr40Cr6a1gnqamH5UHtjrEyCYJCaxjXZhg0AAASPAz1uCUAtIwAARAAZXACodQ8gACi1o3AO39AAUnaAQDYojxHHBaFIvAbDvQO29BsZRQF2bELTHlMhOCUGaK3No9BzoGFMJYcQdhXCeH8M8kIu4cjaZ2JOHIhRFc7jKN6DIv6RDpyI1IdQihejHwGJprQ4xZBmGsM4dw3hAjqA2PwA49oDjZFiPkYo1xtNVGeKiBol0+i-G6J8VQrkwSjGMLCaY8xUSrFNDiXgBJSSnFpPwG4zJ6jvH6PaOQgp+iOwehoaUkxESLHRM9LU+pKSZGNJcc0jJHi2mwS0dQcC-jCl4EYv0+hZTwlmMiZYgRHYxkTMkUc5J4jnFKNmScLJuC3iwNARsuhbBf5kERPid2fsQ6ByAA)** — the whole
-emitted design travels in that link's URL fragment (it never reaches a
-server): the [hosted owaveform](https://tjamescouch.github.io/owaveform/)
-opens with `xor_net` + its testbench loaded; press RUN and read the
-logits off the waveforms. Every verify script prints a link like this
-for the design it just proved.
+**[Open the shipped XOR net in your browser](https://tjamescouch.github.io/owaveform/waveform.html#src=PTAEEEFcBcHsFoDmBTAdsgTgQ2sgJqAEYCeoAzsgDYBMG0loAFAGYCWAHvvAA6yurRQARXjNYGALY5QAJWQAZAKqgAsvIAKASgBQIUADEOXXv0HNsAY2itYqLA0KtoZAFygAHNomw8kSslB2cQB9dGhGbVBQfm4YUAtKAGsAGkjo1FjBDDJoVKiYuIA3e1Y8YP489MzyVkR0AgBtAGYARhcABgBdQPbKgsEyWvrQZrauwJbK2BhqjGREGrr8EdaO7uJetOnoWfnF4dG10GJJrZm4uYXD8e45vCnzrL3iylLg7e1NAG40y-3l67dABe7WC7R+UQA7qw5v9GqtxgALUHg357QZLeFjYGgloQ0DQ2EYg4I7rI4J4tELYkA0mgEHBaj4wkBGlYo7kplUuErbH00FNZkw1lDWl88mC7ls3lHIEtMFComi9lI+WoqJ-aWA+nyylQ4U87WI3X4vTyLDETCgdpMV6odqaNzUUDwAB8oAALMlQHNKJAALwAFQwkGQaXskItZFAAAFGAAqTT8sGgf1MRjwJrUADkZDwLRtAB5ix4kwBqJiZnN5loATlroHjPXLTCzubwAFYAOwtRsTTRJ11Djz4rBkYmgck2tOMBk291tvMO0AAfmTNrci7w6tAEajsYTSYZvZnjC37g9oGLhdLoArZ+reHcADZnU32Mv71X29RqF2++wLQDqAQ7uu4o7jkMk64qmTDHiBoBbsua7wZuj47nuxDRnGibJs6p7fjWRYlu4LYZlu1DtB2AGfq2j4drWNrvkBg7DuB4aQXU0GMrBs6gs6C7oUmKH8aAaHthhlCRlhB64QyTS8eRj5NM+V4kWRW4du4b7NnedHth2z7uABLEgWxEEThKvHyQhSHCcmCniUuppgOaloYKAvaMHaQFuJebqgNQ3q+gG+j2BQ4ZSfuOFHmqilbs+tb-tet5flutbuP+TZTmRhF4EZxnZbiuWaX2nIaY+7hNFl3FNMBoEjhxllxWmcoKpF0nYYeOoUopeWJcl6l6Q+7a1tQ1FFWCFXtgVZXFcNCWXpN1AlZVTSFbV9XmU1UHGr1rUmmkLLRGQwSEMgOQpjOe3zpOurfEdBqsKd52XSeTB7b2rppjdD36rC2qvdA5R4OwvHPWdF3A72a5tvmYmITm24PR10WMLwFB4Cg8RJEm52IPwaT5MwTDZNAePzITUTU8cRZpkh+I0ycV70+hjPU7cyyFqz2bbuzUQvG82ws552aEDuURoAQVAUEQlOoET1OC2Uwvc6AyvlKg-PRCTjAa-wFMEwrNNM3Td3tSb1PM2rn3a1EnMEGrQMg+w2tS4r7uS6geDaFL3i+P42heD4fgBNAhD4n8CQpD6OTevrWtSsqMrjB+kfosn2qAYqIqYin6w7sdWp0icOf56ADtlxr2w-GkQQYKEyCCL44SKwAdNHjDR5o3pt2TjBkz3oBtwneslGUBuVFEbcfowH49+3gFz0BU-DxsjAbAvNNtycG8r+3Dvo3cQ8j+P7wwGPrwqzAOhRCjUSYdGADEvbR7BAB+0e1-kqBOKw9hyyNorN+aZwSx0EGmPE6sz78FghLHosEGaK0Aogtmisn7OjJnAr40Cr6a1gnqamH5UHtjrEyCYJCaxjXZhg0AAASPAz1uCUAtIwAARAAZXACodQ8gACi1o3AO39AAUnaAQDYojxHHBaFIvAbDvQO29BsZRQF2bELTHlMhOCUGaK3No9BzoGFMJYcQdhXCeH8M8kIu4cjaZ2JOHIhRFc7jKN6DIv6RDpyI1IdQihejHwGJprQ4xZBmGsM4dw3hAjqA2PwA49oDjZFiPkYo1xtNVGeKiBol0+i-G6J8VQrkwSjGMLCaY8xUSrFNDiXgBJSSnFpPwG4zJ6jvH6PaOQgp+iOwehoaUkxESLHRM9LU+pKSZGNJcc0jJHi2mwS0dQcC-jCl4EYv0+hZTwlmMiZYgRHYxkTMkUc5J4jnFKNmScLJuC3iwNARsuhbBf5kERPid2fsQ6ByAA)** — the emitted design and testbench travel in the URL fragment; press **RUN** in hosted `owaveform` to inspect the waveforms.
 
 [![verify](https://github.com/tjamescouch/sel2rtl/actions/workflows/verify.yml/badge.svg)](https://github.com/tjamescouch/sel2rtl/actions/workflows/verify.yml)
 
-![A real transformer-block check run: the emitter proves no accumulator can overflow, then 24 outputs match bit-for-bit between the Python integer reference and the simulated RTL, and Icarus Verilog independently agrees with owaveform on every result line](docs/proof.png)
+![Transformer-block proof card: no-overflow verified, 24 outputs bit-exact across Python, owaveform, and Icarus Verilog](docs/proof.png)
 
-That card is the actual output of the transformer-block pipeline (`src/render_proof.py` runs it and refuses to render unless both commands pass — the image cannot exist for a failing run). CI repeats the same check, and five more pipelines, on every commit; the badge above is live.
-
-![The quantized net's decision regions beside the simulated RTL waveforms — every pixel of the regions goes through the same integer forward pass the hardware implements, and the lanes are owaveform's actual change lists](docs/hero.png)
-
-The image is generated by the pipeline itself (`render.py`): the decision regions are computed through `q_ref_forward` on the shipped Q8.8 weights, the waveform lanes come from owaveform's simulated change lists, and the numbered test points on the left are the bus transactions on the right.
-
-## How it works
-1. **Solve in SEL** (`example_xor.py`): trains a 2-layer ReLU MLP (`lin(2, 4) >> relu >> lin(4, 2)`) on a 2D nonlinear classification task (`1.0000` float64 accuracy).
-2. **Quantize & emit Verilog** (`sel2rtl.py`): quantizes weights/biases to `Q8.8` signed 32-bit fixed-point (`32'sd` literals) and emits a self-contained `xor_net` module + `tb` testbench (`out/xor_net.v`, `out/xor_net_tb.v`).
-3. **Differential verify in `owaveform`** (`verify.mjs`): parses, elaborates, and simulates the emitted Verilog in `@owaveform/kernel`, asserting bit-exact agreement on every logit and `argmax` prediction against Python's exact integer reference.
-
-A missing tool never reads as a pass. In CI (or with `SEL2RTL_REQUIRE_TOOLS=1`) a run without Icarus Verilog or yosys stops with an error; elsewhere it carries on, warns where the check would have been, and ends with a list of what was **not** checked. `src/check_tools.py` takes the tools away in CI to prove it.
+![Quantized XOR decision regions (computed via integer forward pass) alongside owaveform's simulated RTL bus transactions](docs/hero.png)
 
 ## Quickstart
 
-The library is on PyPI (`pip install sel2rtl` — brings selection-calculus
-and z3): `from sel2rtl import slice` compiles a `.sel` + sidecar to
-verified fixed-point Verilog. The examples below run from a checkout.
+Install from PyPI (`selection-calculus` and `z3-solver` come with it):
 
-From this repository, with Node 18 or newer and (for the second opinion) Icarus Verilog:
+```sh
+pip install sel2rtl
+```
+
+To run the full verification pipelines from a checkout (Node 18+ and Icarus Verilog):
 
 ```sh
 pip install -e .
 git clone https://github.com/tjamescouch/owaveform ../owaveform
 (cd ../owaveform && pnpm install)
-python3 src/example_xor.py
-../owaveform/tools/bench/node_modules/.bin/tsx src/verify.mjs
-python3 src/render.py            # optional: regenerate docs/hero.png
+
+python3 src/example_slice.py
+python3 src/example_mpc.py
+../owaveform/tools/bench/node_modules/.bin/tsx src/verify_slice.mjs
 ```
 
-The checks use the owaveform checkout beside this repository. Without one
-they use the npm packages: `npm install`, then plain `node src/verify.mjs`.
-`OWAVEFORM=npm` or `OWAVEFORM=checkout` picks one outright, and each check
-prints which it used.
+Without a sibling `owaveform` checkout, run `npm install` and plain `node src/verify.mjs` (`OWAVEFORM=npm` or `OWAVEFORM=checkout` selects explicitly).
 
-You can also paste `sel2rtl/out/xor_net.v` + `sel2rtl/out/xor_net_tb.v` directly into the [hosted owaveform UI](https://tjamescouch.github.io/owaveform/) to inspect the waveforms — or skip the paste with the pre-loaded link at the top of this page.
+## What `slice` Compiles
 
-## Two engines, one arithmetic
+`src/sel2rtl/slice.py` is the single closed compiler ([`THESIS.md`](THESIS.md) T3, enforced in CI by `src/check_closed.py`). It reads a `.sel` syntax tree plus a JSON sidecar (word width, stream shapes, optional formal bounds) and lowers directly to fixed-point RTL:
 
-`emit_verilog` unrolls the net into combinational logic with the weights as literals: fastest to simulate, but the source grows with the parameter count. `emit_verilog_seq` puts the weights in memories and runs an FSM at one MAC per cycle: the source stays small as the net grows, which is the engine style that scales toward attention blocks (where runtime-by-runtime matrix products rule out weights-in-source entirely). Both perform the same operations in the same order with the same shifts, and `verify.mjs` holds **both** to the integer reference bit-for-bit.
+- **Post-training hardware** (`pll`, `fir8`, `ss2`, `ewma`, `kelly`): SEL solves the optimization problem in software; witness scalars, vectors, or matrices bake into hardware constants and delay lines.
+- **Derived on-chip learning & constrained control** (`lms4_d`, `gd_learner_d`, `mlp3`, `boxqp4`): `sel2rtl.derive` differentiates `@[...] E (...)` objectives symbolically on SEL's AST and emits the update recurrence `.sel` file automatically — supporting unconstrained `via sgd(step)` (including hidden ReLU layers) and box-constrained `via pgd(step)` (`st u >= lo, u <= hi`, lowered to exact `clip`/`relu` projections).
+- **Parallel positional maps** (`attn4`, `mhattn4`, `route8`, `pool8`): unrolls single-head and multi-head pre-norm causal attention (`q[h, i] = Wq[h] norm(xs[i])`) and routers directly from source. **5 of 19** recurrence/map functions in `sel`'s own examples corpus compile and build *as written* ([`docs/slice_survey.md`](docs/slice_survey.md), including `transformer.sel | attn`, `stories.sel | attn`, and `router.sel`).
 
-## Two modes: compile after training, or compile the training
+Unsupported constructs are refused by name, each pinned by a test in `src/check_compiler.py`. Compiler internals and design trade-offs live in [`NOTES.md`](NOTES.md).
 
-`src/sel2rtl/slice.py` is a compiler for SEL itself (stage 2 of the compiler
-note; stage 1 was 17 Dec 2026): it reads the `.sel` file's own syntax
-tree and lowers a named recurrence to fixed-point Verilog -- a SEL
-recurrence is already a register update, so `ph[t] = ph[t-1] + ...`
-becomes a register and the right-hand side becomes the logic between
-clock edges. No per-model code: examples are a `.sel` file, a sidecar
-config and test inputs. Two modes of compilation:
+## Verification Stack
 
-- **post-training**: the sidecar names a selection to solve -- SEL
-  tunes in software and the witness's values are baked into the
-  datapath as constants, scalars or whole vectors and matrices.
-  `pll.sel` (solved loop gains), `fir.sel` (8 solved taps become one
-  multiplier each, the deep samples `x[t-1-i]` a delay line -- the
-  taps match the generating filter to 4e-9), `ss.sel` (a state-space
-  plant identified from its trajectory to 2e-10; the dynamics line is
-  sel's own mpc recurrence, `x[t] = Am x[t-1] + Bm u[t-1]`, each
-  matrix-vector product lowered to rows of multiply-add).
-- **pre-training**: no solve -- the gradient-descent step is itself a
-  recurrence in the program, so the weights are registers and the chip
-  keeps learning. `learn.sel` (two scalar weights), `learnvec.sel`
-  (SEL's value-level idiom: `w[t]` carries a `[4]` whole, the dot
-  product and the broadcast step unroll to four registers and an adder
-  chain). When the target flips at step 300, the hardware re-learns it
-  by step 600 -- in every build.
+A missing tool never passes silently (`SEL2RTL_REQUIRE_TOOLS=1` in CI, verified by `src/check_tools.py`). Every new primitive and build runs through five independent referees:
 
-Stage 2 (18 Dec 2026) widened what one lowering covers: value-level
-**vectors** (`w[t-1]` a `[4]`, dot products, broadcasts), constant
-**matrices** applied by juxtaposition, **sums** `+[i: lo..hi]`
-unrolled to adder chains, **deep lags of streams**
-(`x[t-1-k]`) as delay-line registers (a deep lag of *state*, `a[t-2]`,
-is refused with the workaround named: SEL's extra base cases are
-given, not generated by the recurrence, so no stepping RTL can agree
-with SEL on every step -- carry the older value in its own register),
-vector streams (one port per element), `relu`,
-literal powers, and division by a constant (a multiply by its
-reciprocal -- the same graph in every referee). SEL indexes a stream
-cyclically where hardware pre-history is zeros, so a deep-lag build
-whose streams do not end in silence is **refused**, not checked on a
-subset.
+| Referee | Script | What It Proves |
+|---|---|---|
+| **SEL float & KKT** | `slice.build`, `example_mpc.py` | Every hardware register tracks SEL's float64 evaluation within its sidecar error bound; constrained QPs satisfy KKT complementary slackness. |
+| **3-way bit-exact RTL** | `verify_slice.mjs` | Python integer reference == Icarus Verilog == `owaveform` across all 34 slice and grid builds at production bit width. |
+| **Emitter equivalence** | `example_equiv.py` | `yosys` parses the emitted `.v` to SMT2 and `z3` proves next-state + reset equality against the op graph for **all** register states and inputs (17 builds proved; sine/exp LUTs are named gaps). |
+| **Infinite-horizon no-overflow** | `example_formal.py` | `z3` inductive invariant proof over all streams within `formal.bounds`: `fir8`, `ewma`, `root`, and `boxqp4` prove overflow-free; unconstrained learners refuse by named register. |
+| **Planted-bug falsifiability** | `tools.planted` | Nudging a constant, LUT entry, reset literal, or clock edge by 1 LSB must turn the check red. |
 
-The integer reference and the RTL come from the same lowering, so
-bit-exactness alone cannot catch a lowering bug: every build is also
-checked against SEL's float answer, and a build that drifts past its
-sidecar bound is refused. Unsupported constructs (tanh, non-constant
-lags, indexed families, helpers SEL itself cannot evaluate, a program's own
-function under a builtin's name) are refused by name, each with a test, and a planted
-wrong-shift in the RTL is caught at step 2. `python3
-src/example_slice.py` builds its designs and runs every check, and
-`src/verify_slice.mjs` then holds every slice build in this repository
-three ways (integer reference, Icarus, owaveform) at the width it ships
-at.
+## Example Ladder
 
-**Formal, where formal is honest.** The float-shadow check is
-empirical: it tracks one test stream. `src/sel2rtl/formal.py` proves the
-universal claim by z3 induction on the lowered op graph -- for EVERY
-stream within the sidecar's declared `formal.bounds`, at every step, no
-intermediate exceeds the word, so the mask never changes a value. The
-FIR and the EWMA filter prove (4 and 3 bits of headroom, measured over
-every intermediate, for all streams of any length; when interval
-propagation loses dependencies, exact z3 checks candidate invariants
-directly); a contract whose bounds, base cases or constants do not fit
-the word is refused outright -- a proof about wrapped values would not
-be about the program; a learner's weights, a PLL's
-integrator and a compounding wealth product can drift under an
-adversarial in-range stream, and the state-space plant needs an
-invariant that carries correlations between registers, so those builds
-refuse by named register and keep the float-shadow check as their
-guarantee. CI
-asserts the split exactly: what proves, proves; what cannot, says why
-(`src/example_formal.py`). The formal contract covers the lowered op
-graph; the EMITTER is proved separately: yosys reads the emitted
-Verilog -- its own, independent interpretation of the text -- and z3
-shows every register's next state equal to the op graph's, for all
-register states and all input values (both sides wrap identically, so
-no bounds are needed, and one step is the whole machine), and, under
-rst=1, equal to its declared base value; the active clock edge is held
-on the text, since yosys's transition relation abstracts it. Sixteen
-builds prove; the two that read a table (sine, exp) are the named gaps;
-three planted bugs -- a one-LSB constant nudge, a one-LSB reset-value
-nudge, and a negedge edit -- must each fail the check for the proof to
-count (`src/example_equiv.py`).
+Stories, architecture notes, and training lessons for every rung live in [`NOTES.md`](NOTES.md):
 
-**How far does it reach?** The number, outright: **4 of the 19**
-recurrence-bearing functions in sel's own examples corpus compile as
-spelled, each built from its own file with random weights and held to
-SEL's answer -- the transformer's attention block and the router's dense,
-pool and route paths, all as parallel maps over positions --
-[`docs/slice_survey.md`](docs/slice_survey.md), generated by
-`src/survey.py`, is one row per function with the exact construct
-refused. The remaining refusals are structural, not arithmetic: the
-corpus's clocked recurrences live inline in selection binders (`lqr`,
-`kelly`, `turing`), and slice compiles functions. Wrapping one as a
-function with the unknowns as parameters is a mechanical transform
-this repo has now done twice by hand -- `ss.sel` is the corpus's lqr
-idiom, `kelly.sel` is wiener/kelly itself, solve and all.
-
-**The training step is derived, not written.** Given an objective and
-a solver line -- `loss = @[w: [4]] E ((w . x - yt)^2)` with `loss via
-sgd(0.025)` -- `sel2rtl.derive` takes the gradient symbolically on
-SEL's own parse and writes the update recurrence out as a .sel file
-nobody typed; SEL referees the derived program and slice builds it
-like any other. For the linear learners the derived build is
-bit-identical to the hand-written one (`src/example_derived.py`). The
-same calculus now carries a hidden layer: a one-hidden-ReLU-layer
-network's four updates -- the relu gate `(u > 0)` is a comparator in
-hardware, the matrix's adjoint is an outer product, the matrix itself
-is carried whole and flattened to registers -- are derived, built,
-held bit-exact in Icarus, and shown LEARNING on the exact integer
-trace: the prediction error falls, a mid-stream teacher change breaks
-it, and it falls again (`src/example_mlp.py`). What the deriver cannot
-invert it refuses by name: a transposed adjoint, a quadratic
-self-product, a power past 2, a function it has no rule for.
-
-`src/check_compiler.py` holds the rules no shipped build exercises: random
-programs interleaved and pipelined against the originals, derived steps
-against a difference quotient of SEL's own objective, formats too narrow for
-an op's answer.
-
-## CI
-
-`.github/workflows/verify.yml` checks out `sel`, `owaveform` and this repo side by side and runs every pipeline on every push — the bit-exact claims above are continuously true, not a snapshot. Each verify script also runs the identical sources through Icarus Verilog and requires the result lines to agree value-for-value, so every commit proves the agreement: Python integer reference == Icarus == owaveform on every build, each at its full production width. The verify scripts also print a zero-install `#src=` link that opens the exact simulated design in the hosted owaveform instance (https://tjamescouch.github.io/owaveform/) — the whole design travels in the URL fragment, which never reaches the server; set `OWAVEFORM_URL` to point the links elsewhere.
-
-## The example ladder
-
-Each rung is a pipeline CI re-proves on every push -- solve in SEL, emit
-fixed point, verify bit-for-bit against the integer reference in
-Icarus and in owaveform. The stories, design
-decisions and training lessons live in [NOTES.md](NOTES.md):
-
-| rung | the claim its checks pin |
+| Rung | Highlights |
 |---|---|
-| XOR net (`example_xor.py`) | the hero above: 2-layer ReLU MLP, Q8.8, every logit bit-exact |
-| [LQR pendulum](NOTES.md#controller-demo-the-riccati-equation-is-a-selection) | the Riccati equation solved as a selection (P to 1e-9 of scipy), the gain + nonlinear plant compiled from `pend.sel` as one closed loop, shoved to the actuator's limit, 385 steps bit-exact |
-| [Attention head](NOTES.md#attention-head-softmax-and-division-in-the-datapath) | exp-LUT softmax + restoring divider; the score hinge in the SEL objective *is* the fixed-point budget |
-| [Self-attention](NOTES.md#self-attention-runtime-qkt) | sixteen runtime-by-runtime score dots, one shared divider; 86.5% partner hit and every miss a near-tie |
-| [Layernorm](NOTES.md#layernorm-the-rsqrt-primitive) | exact centering + Q26 variance + rsqrt LUT/Newton; max error 1.4e-3, measured |
-| [Transformer block](NOTES.md#a-transformer-block-end-to-end) | the whole stack in Q5.11, error budget measured against four yardsticks, 24 outputs bit-exact |
-| [The board](NOTES.md#the-block-on-a-board) | the block behind a UART on an ECP5, both simulators agreeing before any bitstream exists |
-| [slice examples](examples/slice/README.md) | PLL, FIR, state-space plant, two learners -- compiled from `.sel` + sidecar alone, above |
-| [finance rungs](examples/slice/README.md#finance-the-arithmetic-of-a-trading-decision-at-one-tick-per-clock) | sel's stochastic-finance idiom at one tick per clock: a Kelly bet-sizer landing on Merton's closed form, a solved-gain EWMA filter sitting by the Kalman gain (no-overflow proved), an adaptive hedge ratio that re-tracks a correlation flip |
-| [grid examples](examples/grid/README.md) | an electricity market priced in hardware: DC flow, dispatch and congested locational prices as dual-ascent registers, held to a certified independent OPF reference (pjm5 lands the published answer by assertion); the binding line's 240 MW limit charged at 44.52 $/MWh in a waveform, and a +50 MW load step tracked with no reset to 1.1e-4 $/MWh |
+| **Constrained Box-QP / MPC** (`src/example_mpc.py`) | 4-actuator coupled SPD QP derived via `pgd(0.1875)` in 18-bit `Q4.14` (1 ECP5 DSP/mul), tracking 3 active-set disturbance regimes within `1.25e-4` of KKT, `z3`-proved overflow-free. |
+| **Power-Grid LMP Solvers** ([`examples/grid/`](examples/grid/README.md)) | Hardware DC power flow, economic dispatch, and congested locational marginal pricing (`pjm5` matches published MATPOWER `44.52 $/MWh`; tracks a `+50 MW` load step to `1.1e-4 $/MWh`). |
+| **Derived On-Chip Learners** (`example_derived.py`, `example_mlp.py`) | Linear LMS and a 2-layer ReLU MLP derived from `@[...] E (...)`, learning and re-learning a mid-stream target flip in fixed-point integer hardware. |
+| **Attention & Router Maps** (`example_map.py`, `example_router.py`) | Single-head (`transformer.sel`), 2-head pre-norm (`stories.sel`, `mhattn4`), and top-$k$ router maps (`router.sel`) compiled from untouched `.sel` source. |
+| **Signal, Control & Finance** ([`examples/slice/`](examples/slice/README.md)) | Continuous-time LQR [pendulum](NOTES.md#controller-demo-the-riccati-equation-is-a-selection) (`pend.sel`), PLL, 8-tap FIR, state-space plant, Kelly bet-sizer, Kalman-matched EWMA, and pipelined/C-slow interleaved adaptive hedge. |
+| **Sequential Block & ECP5 Board** ([`boards/icesugar-pro/`](boards/icesugar-pro/README.md)) | End-to-end [transformer block](NOTES.md#a-transformer-block-end-to-end) (`Q5.11`) and micro-coded sequential engine (`3` `MULT18X18D`, `47 MHz` placed-and-routed on Lattice LFE5U-25F behind UART). |
 
-Overflow proofs, the owaveform signedness story and the logit penalty
-are in [NOTES.md](NOTES.md#notes) too.
+## Repository Guides
+
+- [`NOTES.md`](NOTES.md) — compiler internals, stage history, formal boundary details, and per-rung deep dives.
+- [`THESIS.md`](THESIS.md) — machine-checked completion criteria (`T1`–`T9`) and falsification conditions.
+- [`docs/slice_survey.md`](docs/slice_survey.md) — generated function-by-function report across `sel`'s 88-file examples corpus.
 
 ## License
 

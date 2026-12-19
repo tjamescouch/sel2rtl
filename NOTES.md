@@ -1,9 +1,25 @@
-# sel2rtl notes: the example ladder, in depth
+# sel2rtl notes: compiler internals and the example ladder
 
-The README carries the claims; this file carries the stories -- how each
-pipeline earned its row, the design decisions, and the training lessons
-written down where they were learned. Every number here is asserted by
-the example that states it, re-proven by CI on every push.
+The README carries the overview; this file carries the technical depth —
+how `slice`, `derive`, and the `z3`/`yosys` provers draw their boundaries,
+how each pipeline earned its row, and the training and fixed-point lessons
+written down where they were learned. Every number here is asserted in CI.
+
+## Compiler internals: slice, derive, and the formal boundary
+
+- **Combinational vs. sequential engines**: `emit_verilog` unrolls a net or recurrence into combinational datapaths (one clock per step; fastest to simulate and lowest latency), whereas `emit_verilog_seq` (`block_seq.py`) stores weights in memories and steps a micro-coded FSM through shared multipliers (`3` `MULT18X18D` on LFE5U-25F at `47 MHz`). Both share exact rounding and shift semantics.
+- **Lowering recurrences and maps in `slice.py`**:
+  - A SEL recurrence `ph[t] = ph[t-1] + ...` lowers directly to registers (`ph[t-1]`) and combinational logic between clock edges.
+  - Value-level vectors (`w[t-1]` as `[4]`) and whole-matrix state (`W1[t-1]`) flatten to per-element registers at compile time; 1D/2D/3D constant weight tensors (`constv`, `constm`, `const3`), dot products, broadcasts, balanced `+[i: lo..hi]` adder trees, `relu`, `(u > 0)` step gates, `clip`/`min`/`max`/`abs` (via exact `relu` algebra), `sqrt` (restoring bit-exact rounded-to-nearest), signal division `(a << F) / b` (0-guarded), `mean`, `norm` (LayerNorm), `sin` (1024-entry LUT), and `exp` (2049-entry LUT over `[-8, 0]`) lower through one shared op graph.
+  - **Deep stream lags vs. deep state lags**: stream history `x[t-1-k]` compiles to delay-line registers initialized to zero. Because SEL indexes streams cyclically while hardware starts from zero pre-history, deep-lag builds require the final `max_lag` stream samples to be silent so SEL and RTL agree on *every* step rather than carving out a warmup window. Deep *state* lags (`a[t-2]`) are refused with the exact workaround named (`p[t] = a[t-1]`): SEL's extra base cases `a[1]..a[k-1]` are arbitrary inputs rather than recurrence outputs, so no stepping RTL could match arbitrary multi-step base cases on every clock.
+  - **Retiming and C-slow interleaving**: `pipeline_rewrite` (`stages: 2`) registers feed-forward multiplies outside feedback loops and renders the retimed `.sel` program back to SEL so the float referee checks the retimed machine itself. `interleave_rewrite(d, C)` inserts `C - 1` registers along feedback loops so one datapath carries `C` independent streams round-robin, bit-identical per phase to `C` separate runs (`check_compiler.py` fuzzes 300 random programs each).
+- **Symbolic derivation (`sel2rtl.derive`)**:
+  - Reads `@[...] E (...)` selections on SEL's own AST in reverse mode: chain rule through `relu` becomes the comparator gate `(u > 0)`, matrix unknowns differentiate to outer products `reshape(g, n, 1) * reshape(x, 1, m)`, symmetric quadratic forms `u . (P u)` verify $P = P^\top$ against the sidecar constants before emitting $P u$, and numeric factors (`2 * 0.025 = 0.05`, `0.5 * 2 = 1`) fold into the step size in exact binary.
+  - Under `via pgd(step)`, closed box constraints `st u >= lo, u <= hi` lower to `clip(..., lo, hi)` / `relu(...)` projections and verify initial iterates start inside the box; empty boxes, coupled inequalities, asymmetric Hessians, powers above 2, and self-products refuse by name.
+- **Formal no-overflow (`formal.py`) and emitter equivalence (`equiv.py`)**:
+  - `formal.py` propagates integer intervals (falling back to candidate `z3` boxes when interval arithmetic loses variable correlations) and proves inductively in 64-bit `z3` bitvectors that *every* intermediate wire and next-state register stays inside the `Q`-format word for all infinite-length streams in `formal.bounds`. Feed-forward filters (`fir8`), contractions (`ewma`), bounded roots (`root`), and box-projected controllers (`boxqp4` — where `hi - relu(hi - (lo + relu(x - lo)))` references `x` once so interval bounds close in two steps) prove universally. Unconstrained learners (`lms4`, `gd_learner`), integrators (`pll_loop`), and signal dividers refuse honestly by named register and rely on the per-register float-shadow check (`F60`). Ill-posed contracts (bounds, constants, or base cases outside the word, or reversed empty ranges) refuse outright (`F106`, `F116`).
+  - `equiv.py` runs `yosys` (`read_verilog` $\to$ `write_smt2`) and proves in `z3` that the synthesized transition relation matches the op graph bit-for-bit across *all* register states and input words (wrapping identically, plus `rst = 1` base-value checks and `posedge clk` text verification), falsified in CI by three planted bugs (1-LSB constant, 1-LSB reset, and `negedge clk`).
+- **Corpus survey (`docs/slice_survey.md`)**: **5 of 19** top-level recurrence/map functions in `sel/examples/files` build as written (`transformer.sel | attn`, `stories.sel | attn`, and `router.sel`'s `route`, `pool`, `dense`). Most remaining corpus recurrences sit inline inside `@[...]` selection binders (`lqr`, `kelly`, `turing`) or scalar RL loss helpers rather than standalone top-level stepping functions.
 
 ## Controller demo: the Riccati equation is a selection
 
