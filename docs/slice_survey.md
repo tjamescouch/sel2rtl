@@ -56,7 +56,7 @@ Every function with a recurrence in `sel/examples/files` (81 files), fed to slic
 | kelly | post-training | Q6.18 | 65 | 1 | 6 | 0.00011 | 8 | 27 | 35 |
 | lmp14 | pre-training | Q8.16 | 1001 | 8 | 37 | 0.00073 | -- | -- | -- |
 | lmp5 | pre-training | Q8.16 | 2000 | 10 | 58 | 0.00027 | -- | -- | -- |
-| lms416 | pre-training | Q6.10 | 601 | 4 | 24 | 0.004 | 12 | 29 | 35 |
-| lms4 | pre-training | Q8.16 | 601 | 4 | 24 | 6.2e-05 | 40 | does not fit | 26 |
+| lms416 | pre-training | Q6.10 | 601 | 4 | 24 | 0.004 | 12 | 29 | 36 |
+| lms4 | pre-training | Q8.16 | 601 | 4 | 24 | 6.2e-05 | 40 | does not fit | 27 |
 | pll_loop | post-training | Q8.16 | 401 | 2 | 4 | 0.0053 | 8 | 27 | 39 |
 | ss2 | post-training | Q8.16 | 401 | 2 | 6 | 8.7e-05 | 8 | 65 | 83 |

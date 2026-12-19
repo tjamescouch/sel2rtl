@@ -189,10 +189,15 @@ def _zip2(a, b, f, where_of, what):
 
 
 def _sumtree(terms):
-    out = terms[0]
-    for t_ in terms[1:]:
-        out = Op("add", out, t_)
-    return out
+    """Balanced tree of adds: depth ceil(log2(n)) instead of n-1, so an
+    8-tap FIR adds in 3 levels, not 7. Fixed-point addition that wraps
+    at the word is associative, so every register value is bit-identical
+    to the chain's and the integer reference does not change."""
+    while len(terms) > 1:
+        terms = [Op("add", terms[i], terms[i + 1])
+                 if i + 1 < len(terms) else terms[i]
+                 for i in range(0, len(terms), 2)]
+    return terms[0]
 
 
 def lower(expr, ctx, where_of: str, ienv, modc):
