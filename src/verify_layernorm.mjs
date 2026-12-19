@@ -13,9 +13,9 @@ const ref = JSON.parse(
 );
 
 const sim = simulate(elaborate(parse(design + '\n' + tb)), {
-  cycles: ref.steps * 2 + 20,
+  maxTime: 20 * ref.steps + 1000,
 });
-if (sim.warnings.length) console.warn('Warnings:', sim.warnings);
+if (sim.warnings.length) throw new Error(`ln4: ${sim.warnings.join('; ')}`);
 
 const last = sim.output.at(-1) ?? '';
 if (!last.startsWith(`RTL OK: ${ref.steps} steps bit-exact`)) {

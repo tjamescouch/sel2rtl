@@ -37,9 +37,11 @@ def examples(bare):
         return name, *run([sys.executable, str(SRC / f"example_{name}.py")],
                           bare)
     with ThreadPoolExecutor(4) as pool:
-        results = list(pool.map(script, ("slice", "finance", "retimed")))
-        results += pool.map(script, ("derived", "softmax", "sqrt", "mlp",
-                                     "map", "router", "pendulum", "equiv"))
+        results = list(pool.map(script, ("slice", "finance", "retimed",
+                                         "softmax", "sqrt", "mpc",
+                                         "mpc_loop")))
+        results += pool.map(script, ("derived", "mlp", "map", "router",
+                                     "pendulum", "equiv"))
     for name, code, out in results:
         assert code == 0, f"example_{name} without tools:\n{out[-2000:]}"
         assert "check(s) did NOT run" in out, f"example_{name} is silent"

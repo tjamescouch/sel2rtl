@@ -28,9 +28,9 @@ Every function with a recurrence in `sel/examples/files` (88 files), fed to slic
 | pll/pll.sel | e | refused: 'err' (in 'e') has no base case: same-step helpers cannot be checked against SEL's own answer (SEL refuses them too) -- inline t... |
 | rosetta.sel | rnn | refused: 's' (in 'rnn') must be indexed by one to three positions (as a recurrence: cannot compile the call to 'tanh' (in the definition ... |
 | rosetta.sel | head | refused: the answer of 'head' must be one of its single-position definitions (as a recurrence: 'Q' (in 'head') has no base case: same-ste... |
-| router/router.sel | route | compiles (map): 48 register(s), 3278 multiplier/table site(s); built, 0.0007 from SEL |
-| router/router.sel | pool | compiles (map): 48 register(s), 1814 multiplier/table site(s); built, 0.0008 from SEL |
-| router/router.sel | dense | compiles (map): 48 register(s), 4572 multiplier/table site(s); built, 0.0004 from SEL |
+| router/router.sel | route | compiles (map): 96 register(s), 6178 multiplier/table site(s); built, 0.001 from SEL |
+| router/router.sel | pool | compiles (map): 96 register(s), 3618 multiplier/table site(s); built, 0.001 from SEL |
+| router/router.sel | dense | compiles (map): 96 register(s), 17496 multiplier/table site(s); built, 0.0004 from SEL |
 | slowrl/slowrl.sel | mix | refused: the range of the index 'b' (in the definition of 'yc') is not determined: no array gives it a length (as a recurrence: all recur... |
 | stories/stories.sel | attn | compiles (map): 48 register(s), 7968 multiplier/table site(s); built, 0.0003 from SEL |
 | transformer/transformer.sel | attn | compiles (map): 48 register(s), 4572 multiplier/table site(s); built, 0.0004 from SEL |
@@ -66,8 +66,10 @@ Every function with a recurrence in `sel/examples/files` (88 files), fed to slic
 | lms4_d | pre-training | Q8.16 | 601 | 4 | 12 | 6.2e-05 | -- | -- | -- |
 | lms4_p | pre-training | Q8.16 | 601 | 9 | 12 | 9.2e-05 | 40 | does not fit | 72 |
 | lms4 | pre-training | Q8.16 | 601 | 4 | 12 | 6.2e-05 | 40 | does not fit | 27 |
+| ln4 | pre-training | Q14.26 | 2506 | 4 | 15 | 0.00033 | -- | -- | -- |
 | mhattn4 | map | Q8.12 | 100 | 16 | 656 | 0.0015 | -- | -- | -- |
 | mlp3 | pre-training | Q8.16 | 1201 | 13 | 88 | 0.00033 | -- | -- | -- |
+| mpc_loop4 | pre-training | Q4.14 | 401 | 8 | 68 | 0.00026 | -- | -- | -- |
 | pend | post-training | Q11.13 | 385 | 3 | 14 | 0.0069 | -- | -- | -- |
 | pll_loop | post-training | Q8.16 | 401 | 2 | 4 | 0.0053 | 8 | 30 | 39 |
 | pool8 | map | Q6.12 | 200 | 32 | 1134 | 0.0032 | -- | -- | -- |

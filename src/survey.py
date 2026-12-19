@@ -232,7 +232,7 @@ def main():
                     try:
                         modc = sl._module_consts(parse(src))
                         Lg = modc.get("L", 4)
-                        Lg = min(int(Lg), 12) if not isinstance(Lg, list) else 4
+                        Lg = (12 if int(Lg) > 24 else int(Lg)) if not isinstance(Lg, list) else 4
                         g = _map_guess(fn, src, Lg)
                         if g is not None:
                             dmap = sl.read_map_function(
