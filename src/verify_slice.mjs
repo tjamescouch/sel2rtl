@@ -26,12 +26,12 @@ const CORE = {
   every_sin: 65535,
   // example_retimed.py
   bhedge_p: 601, lms4_p: 601, fir8_p: 301, bhedge_i2: 1202, bhedge_i4: 2404,
-  // example_derived.py, example_mlp.py
-  gd_learner_d: 601, lms4_d: 601, mlp3: 1201,
+  // example_derived.py, example_mlp.py, example_mpc.py
+  gd_learner_d: 601, lms4_d: 601, mlp3: 1201, boxqp4: 401,
   // example_softmax.py, example_sqrt.py
   softmax2: 601, ratio: 601, root: 32768, rms4: 601,
   // example_map.py, example_router.py
-  attn4: 200, route8: 200, pool8: 200,
+  attn4: 200, mhattn4: 100, route8: 200, pool8: 200,
 };
 const GRID = { dcflow5: 65, dispatch14: 256, lmp5: 2000, lmp14: 1001 };
 const ELSEWHERE = {

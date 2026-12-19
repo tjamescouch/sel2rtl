@@ -163,6 +163,13 @@ def _fold(expr, ctx, ienv, modc):
                 if 0 <= r_ < len(rows) and 0 <= c_ < len(rows[0]):
                     return float(rows[r_][c_])
                 return None
+            elif k is not None and k[0] == "const3" and len(idx) == 3:
+                b_, r_, c_ = idx
+                mats = k[1]
+                if (0 <= b_ < len(mats) and 0 <= r_ < len(mats[0])
+                        and 0 <= c_ < len(mats[0][0])):
+                    return float(mats[b_][r_][c_])
+                return None
             else:
                 return None
         if len(idx) != 1 or not (0 <= idx[0] < len(vec)):
@@ -194,6 +201,30 @@ def _fold(expr, ctx, ienv, modc):
             and not _own("exp", ctx):
         v = _fold(expr.args[0], ctx, ienv, modc)
         return None if v is None or v > 700 else math.exp(v)
+    if isinstance(expr, N.Call) and isinstance(expr.fn, N.Name) \
+            and expr.fn.id in ("relu", "abs") and len(expr.args) == 1 \
+            and not _own(expr.fn.id, ctx):
+        v = _fold(expr.args[0], ctx, ienv, modc)
+        if v is None:
+            return None
+        return max(0.0, v) if expr.fn.id == "relu" else abs(v)
+    if isinstance(expr, N.Call) and isinstance(expr.fn, N.Name) \
+            and expr.fn.id in ("min", "max") and len(expr.args) == 2 \
+            and not _own(expr.fn.id, ctx):
+        va = _fold(expr.args[0], ctx, ienv, modc)
+        vb = _fold(expr.args[1], ctx, ienv, modc)
+        if va is None or vb is None:
+            return None
+        return min(va, vb) if expr.fn.id == "min" else max(va, vb)
+    if isinstance(expr, N.Call) and isinstance(expr.fn, N.Name) \
+            and expr.fn.id == "clip" and len(expr.args) == 3 \
+            and not _own("clip", ctx):
+        vx = _fold(expr.args[0], ctx, ienv, modc)
+        vlo = _fold(expr.args[1], ctx, ienv, modc)
+        vhi = _fold(expr.args[2], ctx, ienv, modc)
+        if vx is None or vlo is None or vhi is None or vlo > vhi:
+            return None
+        return min(max(vx, vlo), vhi)
     if isinstance(expr, N.BinOp) and expr.op in ("+", "-", "*", "/", "^"):
         a = _fold(expr.left, ctx, ienv, modc)
         b = _fold(expr.right, ctx, ienv, modc)
@@ -413,6 +444,10 @@ def _extents(var, expr, ctx, modc, seen=None):
             found.setdefault(len(k[1]), nm)
         elif k[0] == "constm" and pos < 2:
             found.setdefault(len(k[1]) if pos == 0 else len(k[1][0]), nm)
+        elif k[0] == "const3" and pos < 3:
+            found.setdefault(
+                len(k[1]) if pos == 0 else
+                len(k[1][0]) if pos == 1 else len(k[1][0][0]), nm)
         elif k[0] == "mapdef" and pos < len(k[2]):
             _, d, names, scope = k
             if (id(d), pos) not in seen:
@@ -607,6 +642,23 @@ def lower(expr, ctx, where_of: str, ienv, modc):
                 raise Refuse(f"mean takes one vector (in the definition "
                              f"of '{where_of}')")
             return Op("mul", _sumtree(list(a)), Op("const", 1.0 / sh[0]))
+        if fn == "norm" and len(expr.args) == 1:
+            a = lower(expr.args[0], ctx, where_of, ienv, modc)
+            sh = _vshape(a)
+            if sh is None:
+                raise Refuse(f"norm takes a vector (in the definition "
+                             f"of '{where_of}')")
+
+            def _norm_vec(vec):
+                inv_n = Op("const", 1.0 / len(vec))
+                mu = Op("mul", _sumtree(list(vec)), inv_n)
+                centered = [Op("sub", x, mu) for x in vec]
+                var = Op("mul", _sumtree([Op("mul", d_, d_)
+                                          for d_ in centered]), inv_n)
+                std = Op("sqrt", Op("add", var, Op("const", 1e-5)))
+                return [Op("div", d_, std) for d_ in centered]
+
+            return _norm_vec(a) if len(sh) == 1 else [_norm_vec(r_) for r_ in a]
         if fn == "sqrt" and len(expr.args) == 1:
             c = _fold(expr.args[0], ctx, ienv, modc)
             if c is not None:
@@ -619,6 +671,61 @@ def lower(expr, ctx, where_of: str, ienv, modc):
         if fn in ("sin", "relu", "exp") and len(expr.args) == 1:
             a = lower(expr.args[0], ctx, where_of, ienv, modc)
             return _emap(lambda x: Op(fn, x), a)
+        if fn == "abs" and len(expr.args) == 1:
+            a = lower(expr.args[0], ctx, where_of, ienv, modc)
+            return _emap(lambda x: Op("add", Op("relu", x),
+                                      Op("relu", Op("neg", x))), a)
+        if fn in ("min", "max") and len(expr.args) == 1:
+            a = lower(expr.args[0], ctx, where_of, ienv, modc)
+            sh = _vshape(a)
+            if sh is None or len(sh) != 1:
+                raise Refuse(f"{fn} over one argument takes a 1D vector "
+                             f"(in the definition of '{where_of}')")
+            acc = a[0]
+            for x in a[1:]:
+                acc = (Op("sub", acc, Op("relu", Op("sub", acc, x)))
+                       if fn == "min"
+                       else Op("add", acc, Op("relu", Op("sub", x, acc))))
+            return acc
+        if fn in ("min", "max") and len(expr.args) == 2:
+            la = lower(expr.args[0], ctx, where_of, ienv, modc)
+            lb = lower(expr.args[1], ctx, where_of, ienv, modc)
+            pair = ((lambda x, y: Op("sub", x, Op("relu", Op("sub", x, y))))
+                    if fn == "min"
+                    else (lambda x, y: Op("add", x, Op("relu", Op("sub", y, x)))))
+            return _zip2(la, lb, pair, where_of, f"'{fn}'")
+        if fn == "clip" and len(expr.args) == 3:
+            lx = lower(expr.args[0], ctx, where_of, ienv, modc)
+            llo = lower(expr.args[1], ctx, where_of, ienv, modc)
+            lhi = lower(expr.args[2], ctx, where_of, ienv, modc)
+
+            def _cvals(v):
+                if isinstance(v, Op) and v.kind == "const":
+                    return [v.a]
+                if isinstance(v, list) and v and all(
+                        isinstance(it, Op) and it.kind == "const" for it in v):
+                    return [it.a for it in v]
+                return None
+
+            clo, chi = _cvals(llo), _cvals(lhi)
+            if clo is not None and chi is not None:
+                n_ = max(len(clo), len(chi))
+                if len(clo) in (1, n_) and len(chi) in (1, n_):
+                    for i_ in range(n_):
+                        if clo[i_ if len(clo) > 1 else 0] > chi[i_ if len(chi) > 1 else 0]:
+                            raise Refuse(
+                                f"clip's lower bound exceeds its upper bound "
+                                f"(in the definition of '{where_of}')")
+            # hi - relu(hi - (lo + relu(x - lo))) references x ONCE, so
+            # interval arithmetic in formal.py keeps exact [lo, hi] bounds.
+            clamped_lo = _zip2(
+                lx, llo,
+                lambda x, lo_: Op("add", lo_, Op("relu", Op("sub", x, lo_))),
+                where_of, "'clip'")
+            return _zip2(
+                clamped_lo, lhi,
+                lambda u_, hi_: Op("sub", hi_, Op("relu", Op("sub", hi_, u_))),
+                where_of, "'clip'")
         if fn == "reshape" and len(expr.args) >= 2:
             dims = [_fold_int(d, ctx, ienv, modc) for d in expr.args[1:]]
             if any(d is None or d < 1 for d in dims) or len(dims) > 2:
@@ -637,8 +744,8 @@ def lower(expr, ctx, where_of: str, ienv, modc):
             m = dims[1]
             return [flat[i * m:(i + 1) * m] for i in range(dims[0])]
         raise Refuse(f"cannot compile the call to '{fn}' (in the definition of "
-                     f"'{where_of}'): sin, relu, exp and sqrt are the "
-                     "supported functions")
+                     f"'{where_of}'): sin, relu, exp, sqrt, mean, norm, abs, "
+                     "min, max, clip and reshape are the supported functions")
     if isinstance(expr, N.Binder) and getattr(expr, "kind", None) == "sum":
         binds = expr.binds
         if len(binds) == 1 and isinstance(binds[0], N.BindVar) \
@@ -763,6 +870,22 @@ def _lower_index(expr, ctx, where_of, ienv, modc):
     k = ctx.get(name)
     if k is None:
         raise Refuse(f"unknown name '{name}' in the definition of '{where_of}'")
+    if k[0] == "const3" and 1 <= len(expr.args) <= 3:
+        idxs = [_fold_int(a, ctx, ienv, modc) for a in expr.args]
+        if any(v is None for v in idxs):
+            raise Refuse(f"the indexes of '{name}' (in the definition of "
+                         f"'{where_of}') do not fold to constants")
+        mats = k[1]
+        dims3 = (len(mats), len(mats[0]), len(mats[0][0]))
+        if any(not (0 <= idxs[m] < dims3[m]) for m in range(len(idxs))):
+            raise Refuse(f"'{name}{idxs}' is out of range (in the "
+                         f"definition of '{where_of}')")
+        if len(idxs) == 1:
+            return [[Op("const", float(c)) for c in row]
+                    for row in mats[idxs[0]]]
+        if len(idxs) == 2:
+            return [Op("const", float(c)) for c in mats[idxs[0]][idxs[1]]]
+        return Op("const", float(mats[idxs[0]][idxs[1]][idxs[2]]))
     if k[0] == "constm" and len(expr.args) == 2:
         # a constant matrix read at two folded positions (a mask M[i, j]
         # inside an unrolled map)
@@ -883,7 +1006,7 @@ def _holds_one(d: Design) -> Design:
     return d
 
 
-def _module_consts(mod):
+def _module_consts(mod, overrides=None):
     """Top-level `K = 4` definitions: the numbers range bounds fold over."""
     out = {}
     scope = {"__own__": _own_names(mod)}
@@ -892,6 +1015,10 @@ def _module_consts(mod):
                 and getattr(d, "index", None) is None
                 and getattr(d, "name", None) is not None
                 and getattr(d, "body", None) is not None):
+            if (overrides and d.name in overrides
+                    and not isinstance(overrides[d.name], (list, tuple))):
+                out[d.name] = float(overrides[d.name])
+                continue
             v = _fold(d.body, scope, {}, out)
             if v is not None:
                 out[d.name] = v
@@ -1327,7 +1454,11 @@ def _weighted(src: str, fn_name: str, consts: dict) -> str:
     mod = parse(src)
     out = []
     for d in mod:
-        if isinstance(d, N.Module) and d.name == fn_name \
+        if (isinstance(d, N.Def) and d.params is None and d.index is None
+                and d.name in consts
+                and not isinstance(consts[d.name], (list, tuple))):
+            d = N.Def(d.name, None, None, _literal(consts[d.name]), d.where)
+        elif isinstance(d, N.Module) and d.name == fn_name \
                 and isinstance(d.body, N.Lambda):
             bound = tuple(
                 N.Def(nm, None, None, _literal(consts[nm]))
@@ -1350,7 +1481,7 @@ def read_map_function(src: str, fn_name: str, seq: dict, consts: dict,
     "dim": d}; a module's size parameters and learned '?' matrices
     must come from the sidecar's constants."""
     mod = parse(src)
-    modc = _module_consts(mod)
+    modc = _module_consts(mod, consts)
     cands = [d for d in mod if getattr(d, "name", None) == fn_name]
     if not cands:
         raise Refuse(f"no function named '{fn_name}' in the program")
@@ -1391,7 +1522,12 @@ def read_map_function(src: str, fn_name: str, seq: dict, consts: dict,
              "__own__": _own_names(mod)}
     ctx = {}
     for c, v in consts.items():
-        if isinstance(v, (list, tuple)) and v \
+        if (isinstance(v, (list, tuple)) and v
+                and isinstance(v[0], (list, tuple)) and v[0]
+                and isinstance(v[0][0], (list, tuple))):
+            ctx[c] = ("const3", [[[float(x) for x in row] for row in mat]
+                                 for mat in v])
+        elif isinstance(v, (list, tuple)) and v \
                 and isinstance(v[0], (list, tuple)):
             ctx[c] = ("constm", [[float(x) for x in row] for row in v])
         elif isinstance(v, (list, tuple)):
@@ -1423,9 +1559,9 @@ def read_map_function(src: str, fn_name: str, seq: dict, consts: dict,
             raise Refuse(f"the size parameter '{nm}' of '{fn_name}' "
                          "must be a sidecar constant")
     for nm in learned:
-        if nm and ctx.get(nm, ("",))[0] not in ("constm", "constv"):
+        if nm and ctx.get(nm, ("",))[0] not in ("const3", "constm", "constv"):
             raise Refuse(f"the learned parameter '{nm}' of '{fn_name}' "
-                         "must be a constant matrix or vector in the "
+                         "must be a constant tensor, matrix or vector in the "
                          "sidecar (trained weights are data here)")
     ctx[seq_name] = ("seq", L, dm, seq_name)
 
@@ -1438,16 +1574,17 @@ def read_map_function(src: str, fn_name: str, seq: dict, consts: dict,
                 raise Refuse(f"'{d.name}' (in '{fn_name}') has no index "
                              "and does not fold to a constant")
             ctx[d.name] = ("const", v)
-        elif len(d.index) == 1 and isinstance(d.index[0], N.Name):
-            ctx[d.name] = ("mapdef", d, (d.index[0].id,), ctx)
+        elif 1 <= len(d.index) <= 3 and all(isinstance(ix, N.Name) for ix in d.index):
+            ctx[d.name] = ("mapdef", d, tuple(ix.id for ix in d.index), ctx)
         else:
             raise Refuse(f"'{d.name}' (in '{fn_name}') must be indexed "
-                         "by one position")
+                         "by one to three positions")
 
     if not (isinstance(out, N.Name)
-            and ctx.get(out.id, ("",))[0] == "mapdef"):
+            and ctx.get(out.id, ("",))[0] == "mapdef"
+            and len(ctx[out.id][2]) == 1):
         raise Refuse(f"the answer of '{fn_name}' must be one of its "
-                     "positional definitions")
+                     "single-position definitions")
 
     reg_ops, odim = [], None
     _, od, (oi,), _ = ctx[out.id]
@@ -1549,7 +1686,12 @@ def read_function(src: str, fn_name: str, streams: list, consts: dict,
         nm, size = _stream_decl(s)
         ctx[nm] = ("stream", size)
     for c, v in consts.items():
-        if isinstance(v, (list, tuple)) and v and isinstance(v[0], (list, tuple)):
+        if (isinstance(v, (list, tuple)) and v
+                and isinstance(v[0], (list, tuple)) and v[0]
+                and isinstance(v[0][0], (list, tuple))):
+            ctx[c] = ("const3", [[[float(x) for x in row] for row in mat]
+                                 for mat in v])
+        elif isinstance(v, (list, tuple)) and v and isinstance(v[0], (list, tuple)):
             ctx[c] = ("constm", [[float(x) for x in row] for row in v])
         elif isinstance(v, (list, tuple)):
             ctx[c] = ("constv", [float(x) for x in v])

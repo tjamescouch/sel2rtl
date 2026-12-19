@@ -1,26 +1,11 @@
-"""A map over positions: attention compiles from source (THESIS.md T1).
+"""A map over positions: single-head and multi-head pre-norm attention compile
+from source (THESIS.md T1).
 
     python3 sel2rtl/src/example_map.py
 
-attn4.sel spells causal attention exactly as transformer.sel's attn and
-router.sel's dense spell it: y[i] = xs[i] + E[j ~ %[j; sqrt(dk)]
-(M[i,j] - q.k)] (Wv xs[j]). The sidecar's "map" key unrolls positions
-at compile time: the whole sequence (4 positions x 4 dims) arrives
-each clock as 16 parallel words, the 16 outputs land one clock later.
-E[j ~ %[...]] lowers to the exp table and one divider per output
-element -- the weights are softmax(-(score - min)/tau), the min a relu
-tree -- so this is exactly the arithmetic the exp and division
-primitives were built for.
-
-The referee is SEL itself, per clock: build() evaluates the SAME
-source on every clock's sequence (weights and mask are data to both
-sides) and compares every output register. Icarus holds the netlist
-to the integer reference bit for bit. The REAL transformer.sel attn
-is built from its own file, with its learned matrices given to the
-hardware and to SEL alike. A planted one-LSB bug is caught; the
-constructs a map cannot carry refuse by name; the equivalence gap
-(the exp table) and the no-overflow refusal (the divider) are named,
-never silent.
+Covers both `transformer.sel` (single-head `attn`) and `stories.sel` /
+`bigbabytalk` (multi-head pre-norm `attn(dm, dk, nh)` with 3D weight tensors
+`Wq[nh, dk, dm]`, 2-index positional families `q[h, i]`, and `norm(xs[i])`).
 """
 import importlib.util
 import json
@@ -53,7 +38,7 @@ def main():
     rng = np.random.default_rng(14)
     OUT.mkdir(exist_ok=True)
 
-    # ------------------------------------------------ the map build
+    # ------------------------------------------------ single-head map build
     T = 200
     data = {"xs": rng.uniform(-1, 1, (T, 16)).round(4).tolist()}
     sc = json.loads((EX / "attn4.json").read_text())
@@ -64,7 +49,17 @@ def main():
           f"{rep['multipliers_or_tables']} mul/table sites")
     fin.icarus("attn4", "RTL OK")
 
-    # ----------------------------- the REAL attn, built from its file
+    # ------------------------------------ multi-head pre-norm map build (T1)
+    mh_data = {"xs": rng.uniform(-1.0, 1.0, (100, 16)).round(4).tolist()}
+    mh_sc = json.loads((EX / "mhattn4.json").read_text())
+    mh_rep = sl.build(EX / "mhattn4.sel", mh_sc, OUT, mh_data)
+    print(f"mhattn4: 2-head pre-norm causal attention (q[h, i] = Wq[h] norm(xs[i])), "
+          f"max error vs SEL {mh_rep['max_error_vs_sel']:.2g} "
+          f"(bound {mh_rep['error_bound']}), "
+          f"{mh_rep['multipliers_or_tables']} mul/table sites")
+    fin.icarus("mhattn4", "RTL OK")
+
+    # ----------------------------- the REAL transformer.sel attn, built
     src_t = (SEL_EX / "transformer" / "transformer.sel").read_text()
     survey = _load("survey")
     Wm = rng.uniform(-0.5, 0.5, (3, 4, 4)).round(4).tolist()
@@ -75,6 +70,22 @@ def main():
           f"{rt['register_words']} registers, "
           f"{rt['multipliers_or_tables']} mul/table sites, "
           f"{rt['max_error_vs_sel']:.2g} from SEL with the same weights")
+
+    # ----------------------------- the REAL stories.sel multi-head attn, built
+    src_s = (SEL_EX / "stories" / "stories.sel").read_text()
+    W3 = rng.uniform(-0.35, 0.35, (3, 2, 2, 4)).round(4).tolist()
+    Wo3 = rng.uniform(-0.35, 0.35, (2, 4, 2)).round(4).tolist()
+    real_stories = {
+        "L": 4.0, "dm": 4.0, "dk": 2.0, "nh": 2.0,
+        "Wq": W3[0], "Wk": W3[1], "Wv": W3[2], "Wo": Wo3,
+    }
+    rs = survey.build_map(src_s, "attn", 4, real_stories)
+    assert rs["register_words"] == 16, rs
+    print(f"stories.sel multi-head pre-norm attn builds from its own file: "
+          f"{rs['register_words']} registers, "
+          f"{rs['multipliers_or_tables']} mul/table sites, "
+          f"{rs['max_error_vs_sel']:.2g} from SEL")
+
     # SEL must be running the weights the hardware got: give it others
     honest = sl._weighted
     sl._weighted = lambda src, fn, c: honest(src, fn, {**c, "Wv": Wm[0]})
@@ -88,8 +99,6 @@ def main():
         sl._weighted = honest
 
     # ------------------------------------------------ refusals by name
-    # a one-expression helper inlines (example_router.py builds on it);
-    # one with definitions of its own is still refused
     helper = ("g(a) = b\n  where b = a + 1\n"
               "f(xs) = y\n"
               "  where y[i] = g(xs[i])\n")
@@ -109,7 +118,6 @@ def main():
     except sl.Refuse as e:
         assert "depends on itself" in str(e), str(e)
         print(f"refused cycle: {str(e)[:64]}")
-    # E outside a map: the time frontend must refuse it by name
     tsrc = ("f(x) = a\n"
             "  where a[t: 0..9] = a[t-1] + E[j ~ %[j] x[t-1]] x[t-1]\n"
             "        a[0] = 0\n")
@@ -120,28 +128,33 @@ def main():
         assert "map over" in str(e), str(e)
         print(f"refused E outside a map: {str(e)[:64]}")
 
-    # ------------------------------------- planted one-LSB bug caught
-    elut = sl._exp_lut(10)
-    # corrupt the exp(0) entry: every softmax row reads it (the min
-    # score's own weight is exp(0))
-    tools.planted("attn4", OUT, f"elut[{sl.EXPN}]={elut[sl.EXPN]};",
-                  f"elut[{sl.EXPN}]={elut[sl.EXPN] + 1};")
+    # ------------------------------------- planted one-LSB bugs caught
+    elut10 = sl._exp_lut(10)
+    tools.planted("attn4", OUT, f"elut[{sl.EXPN}]={elut10[sl.EXPN]};",
+                  f"elut[{sl.EXPN}]={elut10[sl.EXPN] + 1};")
+    elut12 = sl._exp_lut(12)
+    tools.planted("mhattn4", OUT, f"elut[{sl.EXPN}]={elut12[sl.EXPN]};",
+                  f"elut[{sl.EXPN}]={elut12[sl.EXPN] + 1};")
 
     # --------------------- gaps and refusals of the proofs, by name
-    d4 = sl.read_map_function((EX / "attn4.sel").read_text(), "gate",
-                              sc["map"], sc["constants"], 16, 10, "attn4")
-    r = equiv.prove_emitter("attn4", (OUT / "attn4.v").read_text(), d4)
-    if tools.proof(r, "gap"):
-        assert "exp" in r["why"], r
-        print(f"attn4: equivalence gap named, not silent: "
-              f"{r['why'][:58]}...")
-    rf = formal.prove(EX / "attn4.sel", sc, dict(sc["constants"]))
-    assert rf["status"] == "unprovable" and "division" in rf["why"], rf
-    print(f"attn4: no-overflow refuses by name: {rf['why'][:58]}...")
+    for bname, sfile, sc_d, fn_n, w_, f_ in [
+        ("attn4", "attn4.sel", sc, "gate", 16, 10),
+        ("mhattn4", "mhattn4.sel", mh_sc, "mhattn", 20, 12),
+    ]:
+        dm = sl.read_map_function((EX / sfile).read_text(), fn_n,
+                                  sc_d["map"], sc_d["constants"], w_, f_, bname)
+        r = equiv.prove_emitter(bname, (OUT / f"{bname}.v").read_text(), dm)
+        if tools.proof(r, "gap"):
+            assert "exp" in r["why"], r
+            print(f"{bname}: equivalence gap named, not silent: "
+                  f"{r['why'][:58]}...")
+        rf = formal.prove(EX / sfile, sc_d, dict(sc_d["constants"]))
+        assert rf["status"] == "unprovable" and "division" in rf["why"], rf
+        print(f"{bname}: no-overflow refuses by name: {rf['why'][:58]}...")
 
-    tools.closing("attention compiles from source and SEL referees every "
-                  "clock; the map's positions are parallel in space, its "
-                  "refusals, gaps and planted-bug catches are all named")
+    tools.closing("single-head and multi-head pre-norm attention compile from "
+                  "source and SEL referees every clock; refusals, gaps and "
+                  "planted-bug catches are all named")
 
 
 if __name__ == "__main__":

@@ -49,6 +49,7 @@ BUILDS = [
     ("ratio.json", "ratio.sel", "ratio", None),
     ("root.json", "root.sel", "root", None),
     ("rms4.json", "rms4.sel", "rms4", None),
+    ("boxqp.json", "boxqp.sel", "boxqp4", None),
     ("softmax.json", "softmax.sel", "softmax2", None),  # gap: exp LUT
     ("pll.json", "pll.sel", "pll_loop", None),   # expected gap: sin LUT
 ]

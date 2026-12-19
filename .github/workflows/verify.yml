@@ -158,6 +158,11 @@ jobs:
         env:
           SEL2RTL_REQUIRE_ICARUS: "1"
 
+      - name: constrained box-QP control core (THESIS.md T2 + T4)
+        run: python3 sel2rtl/src/example_mpc.py
+        env:
+          SEL2RTL_REQUIRE_ICARUS: "1"
+
       - name: attention map (THESIS.md T1, SEL referees every clock)
         run: python3 sel2rtl/src/example_map.py
         env:

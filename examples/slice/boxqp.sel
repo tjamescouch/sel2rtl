@@ -1,0 +1,10 @@
+-- DERIVED by sel2rtl.derive (THESIS.md T2): nobody wrote
+-- the update below. It is the projected-gradient step on
+--   0.5 * u . P u + q . u
+-- at step size 0.1875; numeric factors fold into the step.
+P = [[2.0, 0.5, -0.25, 0.0], [0.5, 2.25, 0.375, -0.125], [-0.25, 0.375, 1.75, 0.5], [0.0, -0.125, 0.5, 2.0]]
+N = 400
+
+solve_qp(q) = u
+  where u[t: 0..N] = clip(u[t-1] - 0.1875 * ((1.0 * (P u[t-1])) + q[t-1]), -0.75, 0.75)
+        u[0] = [0.0, 0.0, 0.0, 0.0]

@@ -113,12 +113,16 @@ def _map_guess(fn, src, modc_L):
                     if v is None or v != int(v):
                         return None
                     dims.append(int(v))
-            if len(dims) == 2:
+            if len(dims) == 3:
+                consts[t.name] = rng.uniform(-0.35, 0.35, dims).round(4).tolist()
+            elif len(dims) == 2:
                 consts[t.name] = rng.uniform(-0.5, 0.5, dims).round(4).tolist()
             elif len(dims) == 1:
                 consts[t.name] = rng.uniform(-0.5, 0.5, dims).round(4).tolist()
             else:
                 return None
+    if modc_L is not None:
+        consts.setdefault("L", float(modc_L))
     return consts
 
 
@@ -228,7 +232,7 @@ def main():
                     try:
                         modc = sl._module_consts(parse(src))
                         Lg = modc.get("L", 4)
-                        Lg = int(Lg) if not isinstance(Lg, list) else 4
+                        Lg = min(int(Lg), 12) if not isinstance(Lg, list) else 4
                         g = _map_guess(fn, src, Lg)
                         if g is not None:
                             dmap = sl.read_map_function(

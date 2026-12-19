@@ -1,0 +1,14 @@
+-- Multi-head pre-norm causal attention (`stories.sel` / `bigbabytalk` idiom):
+-- 2 heads, 4 positions, 4-dim residual stream, 2-dim per-head queries/keys.
+-- Exercises 3D learned tensors Wq[nh, dk, dm], multi-index positional family
+-- q[h, i], and pre-norm LayerNorm `norm(xs[i])` through `slice.py`.
+
+L = 4
+pos = linspace(0, L - 1, L)
+M[i, j] = 1e9 ((pos[j] - pos[i]) > 0)
+
+mhattn(xs) = y
+  where q[h, i] = Wq[h] norm(xs[i]),
+        k[h, j] = Wk[h] norm(xs[j]),
+        v[h, j] = Wv[h] norm(xs[j]),
+        y[i] = xs[i] + +[h: 0..1] Wo[h] E[j ~ %[j; sqrt(2)] (M[i, j] - q[h, i] . k[h, j])] v[h, j]

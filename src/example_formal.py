@@ -35,13 +35,14 @@ BUILDS = [
     ("softmax.json", "softmax.sel", "softmax2"),
     ("root.json", "root.sel", "root"),
     ("rms4.json", "rms4.sel", "rms4"),
+    ("boxqp.json", "boxqp.sel", "boxqp4"),
 ]
 
 # the honest split, asserted: feedforward datapaths and contractions
 # prove; state that can drift (a learner's weights, an integrator, a
 # compounding product) or that needs a correlation-carrying invariant
 # refuses by name
-EXPECT_PROVED = {"fir8", "ewma", "root"}
+EXPECT_PROVED = {"fir8", "ewma", "root", "boxqp4"}
 EXPECT_UNPROVABLE = {"ss2", "lms4", "gd_learner", "pll_loop",
                      "kelly", "bhedge", "softmax2", "rms4"}
 

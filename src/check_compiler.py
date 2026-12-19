@@ -176,14 +176,38 @@ def arithmetic(out):
                           out), "'q'", "divides by zero at step 6")
     print("a zero divisor is refused in a register the sidecar never names")
 
+    bad_clip = ("f(x) = y\n  where y[t: 0..9] = 0*y[t-1] + "
+                "clip(x[t-1], 0.5, -0.5)\n        y[0] = 0\n")
+    refused(lambda: read(bad_clip, ["x"]), "clip", "lower bound exceeds")
+    prim_src = (
+        "N = 19\n"
+        "f(a, b) = y\n"
+        "  where y[t: 0..N] = 0.25*y[t-1] + clip(a[t-1], -0.4, 0.4)"
+        " + 0.2*min(a[t-1], b[t-1]) - 0.15*max(a[t-1], b[t-1])"
+        " + 0.1*abs(b[t-1])\n"
+        "        y[0] = 0\n"
+    )
+    xs_a = np.linspace(-0.9, 0.9, 20).round(4).tolist()
+    xs_b = np.linspace(0.8, -0.8, 20).round(4).tolist()
+    build(prim_src, {"a": xs_a, "b": xs_b}, out)
+    tools.icarus("probe", out)
+    print("clip, min, max and abs match SEL and Icarus; reversed clip bounds "
+          "refuse by name")
+
 
 # ------------------------------------------------- the program's own names
 def own_names(out):
-    for fn in ("sqrt", "mean", "sin", "exp", "relu"):
-        for arg in ("x[t-1]", "0.25"):
-            src = (f"{fn}(a) = 2*a\nf(x) = y\n  where y[t: 0..9] = "
-                   f"0*y[t-1] + x[t-1] + {fn}({arg})\n        y[0] = 0\n")
-            refused(lambda: read(src, ["x"]), f"'{fn}'", "itself")
+    for fn in ("sqrt", "mean", "norm", "sin", "exp", "relu", "abs", "min",
+               "max", "clip"):
+        args = ("x[t-1], -0.5, 0.5" if fn == "clip"
+                else "x[t-1], 0.25" if fn in ("min", "max")
+                else "x[t-1]")
+        params = ("a, b, c" if fn == "clip"
+                  else "a, b" if fn in ("min", "max")
+                  else "a")
+        src = (f"{fn}({params}) = 2*a\nf(x) = y\n  where y[t: 0..9] = "
+               f"0*y[t-1] + x[t-1] + {fn}({args})\n        y[0] = 0\n")
+        refused(lambda: read(src, ["x"]), f"'{fn}'", "itself")
     # in a map the program's helper is inlined, and SEL agrees
     path = out / "own.sel"
     path.write_text("exp(a) = 2*a\nf(xs) = y\n"
@@ -194,8 +218,8 @@ def own_names(out):
                     "format": {"width": W, "fraction": F},
                     "float_check": {"call": "f(xs)", "max_error": 1e-3}},
              out, {"xs": [[0.5, -0.5, 1.0], [0.1, 0.2, 0.3]]})
-    print("a program's own sqrt, mean, sin, exp or relu is never taken for "
-          "the builtin")
+    print("a program's own sqrt, mean, norm, sin, exp, relu, abs, min, max "
+          "or clip is never taken for the builtin")
 
 
 # ------------------------------------------------------ derived gradients
@@ -235,6 +259,20 @@ def gradients():
                 want = (loss(**{n: up}) - loss(**{n: dn})) / 2e-5
                 slope = (here[e] - got[e]) / 0.5
                 assert abs(slope - want) < 1e-6, (obj, n, e, slope, want)
+
+    # symmetric quadratic form u . (P u) + box projection via pgd
+    P2 = [[2.0, -0.5], [-0.5, 1.5]]
+    u0 = [0.25, -0.3]
+    q0 = [1.8, -1.7]
+    src_pgd = derive.derive_sgd(
+        "ctrl = @[u: [2]] E (0.5 * (u . (P u)) + q . u) "
+        "st u >= -0.5, u <= 0.5\nctrl via pgd(0.25)",
+        ["q"], 3, "f", init={"u": u0}, constants={"P": P2})
+    p_pgd = sl.sel.Program(src_pgd, data={"q": [q0] * 3})
+    got_pgd = np.asarray(p_pgd.eval("f(q)"))[1]
+    want_pgd = np.clip(np.array(u0) - 0.25 * (np.array(P2) @ u0 + q0),
+                       -0.5, 0.5)
+    assert np.max(np.abs(got_pgd - want_pgd)) < 1e-12, (got_pgd, want_pgd)
 
     def d(text):
         return lambda: derive.derive_sgd(text, ["x0", "yt"], 4, "f")
