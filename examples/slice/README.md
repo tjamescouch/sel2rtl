@@ -28,6 +28,7 @@ python3 sel2rtl/src/example_formal.py     # the proved/refused boundary
 | `gd_learner` / `gd_learner16` | [`learn.sel`](learn.sel) | pre-training | the gradient step is a recurrence, so the weights are registers: the chip learns on-stream, 601 steps bit-exact |
 | `lms4` / `lms416` | [`learnvec.sel`](learnvec.sel) | pre-training | the vector LMS: `w[t-1]` carries a `[4]` whole, dot product and broadcast lower to per-element registers; re-learns a mid-stream target flip |
 | `ss2` | [`ss.sel`](ss.sel) | post-training | an identified state-space plant: `Am x[t-1] + Bm u[t-1]` with the solved matrices baked in, A recovered to 1.7e-10 |
+| `pend` / `pend16` | [`pend.sel`](pend.sel) | post-training | an inverted pendulum, controller and nonlinear plant both on the chip; the gain comes from a Riccati selection (P to 1e-9 of scipy); shoved until the actuator pins, it recovers; 385 steps bit-exact, `pend16` in owaveform as well; a shove the 16-bit word cannot hold is refused (`src/example_pendulum.py`) |
 
 ## Finance: the arithmetic of a trading decision, at one tick per clock
 

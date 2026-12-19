@@ -171,7 +171,7 @@ decisions and training lessons live in [NOTES.md](NOTES.md):
 | rung | the claim its checks pin |
 |---|---|
 | XOR net (`example_xor.py`) | the hero above: 2-layer ReLU MLP, Q8.8, every logit bit-exact |
-| [LQR pendulum](NOTES.md#controller-demo-the-riccati-equation-is-a-selection) | the Riccati equation solved as a selection (P to 1e-9 of scipy), the gain + nonlinear plant closed-loop in RTL, 256 steps bit-exact |
+| [LQR pendulum](NOTES.md#controller-demo-the-riccati-equation-is-a-selection) | the Riccati equation solved as a selection (P to 1e-9 of scipy), the gain + nonlinear plant compiled from `pend.sel` as one closed loop, shoved to the actuator's limit, 385 steps bit-exact |
 | [Attention head](NOTES.md#attention-head-softmax-and-division-in-the-datapath) | exp-LUT softmax + restoring divider; the score hinge in the SEL objective *is* the fixed-point budget |
 | [Self-attention](NOTES.md#self-attention-runtime-qkt) | sixteen runtime-by-runtime score dots, one shared divider; 86.5% partner hit and every miss a near-tie |
 | [Layernorm](NOTES.md#layernorm-the-rsqrt-primitive) | exact centering + Q26 variance + rsqrt LUT/Newton; max error 1.4e-3, measured |

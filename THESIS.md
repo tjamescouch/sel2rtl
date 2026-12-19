@@ -121,12 +121,13 @@ emits Verilog.
   writes design Verilog (testbench generators such as
   boards/icesugar-pro/gen_tb.py are exempt). Today these do:
   src/example_attention.py, src/example_pairs.py, src/example_block.py,
-  src/example_pendulum.py, src/primitives_layernorm.py, and inside the
+  src/primitives_layernorm.py, and inside the
   package src/sel2rtl/mlp.py and src/sel2rtl/block_seq.py.
   Status 2026-12-19: src/check_closed.py runs in CI -- any NEW emitter
-  fails the build, and the seven above sit on a burn-down list that may
-  only shrink (a stale entry fails too). The box closes when the list
-  is empty.
+  fails the build, and the six above sit on a burn-down list that may
+  only shrink (a stale entry fails too). The pendulum left it: pend.sel
+  carries every check its emitter had. NOTES.md says what each of the
+  rest needs. The box closes when the list is empty.
 - [ ] Each hand-written emitter is either deleted or kept only as an
   independent cross-check of the slice build.
 - [ ] Every refusal has a name and a test. Today: true for slice; keep

@@ -6,46 +6,36 @@ import { elaborate, simulate } from '../../owaveform/packages/kernel/src/index.t
 import { crossCheckIcarus } from './icarus.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const ctrl = fs.readFileSync(path.join(here, '..', 'out', 'pendulum_ctrl.v'), 'utf8');
-const tb = fs.readFileSync(path.join(here, '..', 'out', 'pendulum_tb.v'), 'utf8');
-const ref = JSON.parse(
-  fs.readFileSync(path.join(here, '..', 'out', 'pendulum_ref.json'), 'utf8'),
-);
+// the 16-bit build: its products fit owaveform's 32-bit arithmetic
+const read = (f) => fs.readFileSync(path.join(here, '..', 'out', f), 'utf8');
+const rtl = read('pend16.v');
+const tb = read('pend16_tb.v');
+const ref = JSON.parse(read('pendulum_ref.json'));
 
-const sim = simulate(elaborate(parse(ctrl + '\n' + tb)), {
-  cycles: 2 * ref.steps + 20,
+const sim = simulate(elaborate(parse(rtl + '\n' + tb)), {
+  cycles: 2 * ref.steps + 40,
 });
 if (sim.warnings.length) console.warn('Warnings:', sim.warnings);
-
-if (sim.output.length !== ref.traj.length) {
-  throw new Error(`Expected ${ref.traj.length} steps, got ${sim.output.length}`);
-}
-for (let i = 0; i < ref.traj.length; i++) {
-  const m = sim.output[i].match(/STEP (\d+): th=(-?\d+) om=(-?\d+) u=(-?\d+)/);
-  if (!m) throw new Error(`Failed to parse: ${sim.output[i]}`);
-  const [th, om, u] = [m[2], m[3], m[4]].map((s) => Number(s) | 0);
-  const r = ref.traj[i];
-  if (th !== r.th || om !== r.om || u !== r.u) {
-    throw new Error(
-      `Mismatch at step ${i}: RTL (${th}, ${om}, ${u}) vs ref ` +
-        `(${r.th}, ${r.om}, ${r.u})`,
-    );
-  }
+// the testbench holds every register to the integer reference on every step
+const want = `RTL OK: ${ref.steps} steps bit-exact`;
+if (!sim.output.some((l) => l.includes(want))) {
+  throw new Error(`owaveform did not reach "${want}":\n` + sim.output.join('\n'));
 }
 console.log(
-  `SUCCESS: ${ref.traj.length} closed-loop steps match bit-for-bit ` +
+  `SUCCESS: ${ref.steps} closed-loop steps match bit-for-bit ` +
     `(theta, omega, u) between the integer reference and the simulated RTL.`,
 );
-
-crossCheckIcarus('pendulum closed loop', [ctrl, tb], sim.output);
+crossCheckIcarus('pendulum closed loop', [rtl, tb], sim.output);
 
 // trace for render_pendulum.py
-const keep = ['theta', 'omega', 'u'];
+const keep = { theta: 'o_th', omega: 'o_om', u: 'o_u' };
 fs.writeFileSync(
   path.join(here, '..', 'out', 'pendulum_trace.json'),
   JSON.stringify({
     endTime: sim.endTime,
-    changes: Object.fromEntries(keep.map((k) => [k, sim.changes.get(k) ?? []])),
+    changes: Object.fromEntries(
+      Object.entries(keep).map(([k, net]) => [k, sim.changes.get(net) ?? []]),
+    ),
   }),
 );
 console.log('Wrote out/pendulum_trace.json');
@@ -64,6 +54,6 @@ const base =
   'https://tjamescouch.github.io/owaveform/waveform.html';
 console.log(
   'Watch the hardware balance the pendulum in owaveform:\n  ' +
-    base + '#src=' + compressToEncodedURIComponent(ctrl + '\n' + tb),
+    base + '#src=' + compressToEncodedURIComponent(rtl + '\n' + tb),
 );
 

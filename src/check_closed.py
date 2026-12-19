@@ -39,7 +39,6 @@ BURN_DOWN = {
     "src/example_attention.py",
     "src/example_block.py",
     "src/example_pairs.py",
-    "src/example_pendulum.py",
     "src/primitives_layernorm.py",
     "src/sel2rtl/block_seq.py",
     "src/sel2rtl/mlp.py",

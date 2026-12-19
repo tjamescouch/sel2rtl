@@ -1895,8 +1895,11 @@ def emit_verilog(d: Design, sqrt_wires: dict | None = None) -> str:
             x = ev(op.a)
             tmp[0] += 1
             n = f"s_{tmp[0]}"
-            lines.append(f"  wire signed [{2 * w + 31}:0] {n}a = {x} * SINK;")
-            lines.append(f"  wire [9:0] {n}i = {n}a >>> {2 * f};")
+            # (x*K)>>2F mod 1024 is bits 2F+9..2F of the product, which
+            # depend on nothing above them: keep no more
+            lines.append(f"  wire [{2 * f + 9}:0] {n}a = {x} * "
+                         f"{f + 9}'sd{K};")
+            lines.append(f"  wire [9:0] {n}i = {n}a[{2 * f + 9}:{2 * f}];")
             lines.append(f"  wire signed [{w - 1}:0] {n} = slut[{n}i];")
             return n
         if op.kind == "exp":
@@ -1980,7 +1983,6 @@ def emit_verilog(d: Design, sqrt_wires: dict | None = None) -> str:
             f"module {d.name}(\n" + ",\n".join(ports) + "\n);\n")
     body = []
     if any(_has_sin(op) for _, op, _ in d.regs):
-        body.append(f"  localparam signed [31:0] SINK = {K};")
         body.append(f"  reg signed [{w - 1}:0] slut [0:{SINN - 1}];")
         body.append("  integer gi;")
         body.append("  initial begin")
