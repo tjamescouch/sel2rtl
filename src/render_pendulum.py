@@ -25,8 +25,9 @@ plt.rcParams.update({
     "axes.edgecolor": GRID, "xtick.color": DIM, "ytick.color": DIM,
 })
 
-th = np.array([r["th"] for r in ref["traj"]]) / SC
-om = np.array([r["om"] for r in ref["traj"]]) / SC
+free = ref["traj"][:ref["free"]]         # released and settling, before the shove
+th = np.array([r["th"] for r in free]) / SC
+om = np.array([r["om"] for r in free]) / SC
 th_float = np.array(ref["th_float"])
 
 fig = plt.figure(figsize=(13.2, 5.4), dpi=150)
@@ -42,7 +43,7 @@ uu = np.clip(-(K[0] * tt + K[1] * ww), -U_MAX, U_MAX)
 dth, dom = ww, G_L * np.sin(tt) - B_DAMP * ww + uu
 ax.streamplot(tt, ww, dth, dom, color="#232d3f", density=1.1, linewidth=0.7,
               arrowsize=0.7)
-ax.plot(th, om, color=C0, lw=1.8, label="RTL trajectory (Q5.11)")
+ax.plot(th, om, color=C0, lw=1.8, label="RTL trajectory (Q6.10)")
 ax.plot(th[0], om[0], "o", color=C1, ms=8)
 ax.annotate("release at 0.6 rad", (th[0], om[0]), textcoords="offset points",
             xytext=(8, 6), fontsize=8, color=C1)
@@ -63,20 +64,24 @@ leg.get_frame().set_facecolor(PANEL); leg.get_frame().set_edgecolor(GRID)
 axw = fig.add_axes([0.50, 0.11, 0.47, 0.70])
 axw.set_facecolor(PANEL)
 
-def series(name):
-    ch = trace["changes"][name]
-    ts = [c[0] / 2.0 / 32.0 for c in ch]          # clk period 2 -> dt
-    vs = [(c[1] - (1 << 32) if c[1] >= (1 << 31) else c[1]) / SC for c in ch]
-    ts.append(trace["endTime"] / 2.0 / 32.0)       # hold the last value
+# the testbench clock rises at 5, 15, 25, ...; the edge at 5 is the reset.
+# u is registered one step after the state it was computed from.
+def series(name, late=0):
+    ch = [c for c in trace["changes"][name] if not c[2]]      # drop unknowns
+    ts = [max((c[0] - 5) / 10 - late, 0.0) / 32.0 for c in ch]
+    vs = [(c[1] - (1 << 16) if c[1] >= (1 << 15) else c[1]) / SC for c in ch]
+    if late:                                # its reset value is no torque
+        ts, vs = ts[1:], vs[1:]
+    ts.append((trace["endTime"] - 5) / 10 / 32.0)      # hold the last value
     vs.append(vs[-1])
     return np.array(ts), np.array(vs)
 
 t_th, v_th = series("theta")
 t_om, v_om = series("omega")
-t_u, v_u = series("u")
+t_u, v_u = series("u", late=1)
 axw.axhline(0, color=GRID, lw=0.8)
 axw.axhline(-16.0, color="#e2504a", lw=0.8, ls="--")
-axw.text(0.06, -15.5, "actuator limit (u never hits it)", fontsize=7,
+axw.text(0.06, -15.5, "actuator limit (not reached here)", fontsize=7,
          color="#e2504a", ha="left", va="bottom")
 axw.step(t_u, v_u, where="post", color=C1, lw=1.0, alpha=0.9,
          label="u  (torque)")
@@ -99,13 +104,13 @@ fig.text(0.5, 0.945, "sel2rtl: the Riccati equation is a selection; "
          fontweight="bold")
 fig.text(0.5, 0.885,
          "care = @[l1, l2, l3] mean((AᵀP + PA − PBBᵀP/r + Q)²)"
-         "   where P = LLᵀ  →  u = sat(−Kx) in Q5.11",
+         "   where P = LLᵀ  →  u = sat(−Kx) in Q6.10",
          ha="center", fontsize=9, color="#7ea4cc")
 fig.text(0.5, 0.022,
-         "256 closed-loop steps bit-exact (plant + controller in Verilog)   "
-         "·   P matches scipy CARE to 1e-9, closed-loop eigs −3.13, "
-         "−3.44   ·   MAC headroom proven 3.8×   ·   final "
-         "|θ| = 6.4e-3 rad",
+         f"{ref['steps']} closed-loop steps bit-exact (plant + controller, "
+         "compiled from pend.sel)   ·   P matches scipy CARE to 1e-9, "
+         "closed-loop eigs −3.13, −3.44   ·   final "
+         f"|θ| = {abs(th[-1]):.1e} rad",
          ha="center", fontsize=8, color=DIM)
 
 docs = here.parent / "docs"

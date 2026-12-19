@@ -1,0 +1,11 @@
+-- A vector scaled to unit RMS: the router's rms(x) with a four-sample
+-- mean. 1e-6 is below one LSB of Q6.10 and rounds to zero, so a
+-- zero-energy input divides 0 by 0: the divider's mux gives 0, which is
+-- also SEL's answer, 0 / sqrt(1e-6). Inputs of a few LSBs lose their
+-- energy to rounding; the float check refuses a stream that has them.
+
+N = 600
+
+rms4(x) = y
+  where y[t: 0..N] = 0.0 * y[t-1] + x[t-1] / sqrt((x[t-1] . x[t-1]) / 4 + 1e-6)
+        y[0] = [0, 0, 0, 0]

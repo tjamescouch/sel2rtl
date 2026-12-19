@@ -9,7 +9,7 @@ the example that states it, re-proven by CI on every push.
 
 ![Phase portrait of the fixed-point closed loop beside the simulated RTL traces](docs/pendulum.png)
 
-`example_pendulum.py` solves the continuous-time LQR Riccati equation **in SEL** — the residual is a selection objective, `P = LL^T` makes positive-definiteness structural (the stabilizing solution is the unique PSD root), and starting large exploits the classical fact that the stabilizing solution is the maximal one. The certified gain becomes a Q5.11 Verilog controller, and the emitted testbench contains the **nonlinear plant too** (sine LUT, Euler integrator), so owaveform simulates the whole closed loop: 256 steps of (theta, omega, u), bit-for-bit against the integer reference, released at 0.6 rad and stabilized upright. The solved P matches `scipy.linalg.solve_continuous_are` to 1e-9; the MAC headroom under the LUT-domain state bounds is proven (3.8x) before emission.
+`example_pendulum.py` solves the continuous-time LQR Riccati equation **in SEL** — the residual is a selection objective, `P = LL^T` makes positive-definiteness structural (the stabilizing solution is the unique PSD root), and starting large exploits the classical fact that the stabilizing solution is the maximal one. The solved P matches `scipy.linalg.solve_continuous_are` to 1e-9. `slice` folds the gain into [`pend.sel`](examples/slice/pend.sel), which holds the controller **and the nonlinear plant** (sine table, Euler step) as registers, so the whole closed loop is hardware. Released at 0.6 rad it stays within 0.02 rad of the unquantized ODE and settles upright. Then it is shoved until the actuator pins at its limit, and recovers. Every step of (theta, omega, u) is bit-exact in Icarus at 24 bits, and at 16 bits in owaveform too; the 16-bit word cannot hold the hard shove, and the build is refused. This was a hand-written emitter until 2026-12-19.
 
 ```sh
 python3 sel2rtl/src/example_pendulum.py
@@ -91,6 +91,25 @@ attempt. The numbers and the engine's story live in the
 [board README](boards/icesugar-pro/README.md). No logits have come off
 a physical board yet; until they do, two agreeing simulators plus a
 placed-and-routed bitstream is the honest ceiling.
+
+## The hand-written emitters, one by one
+
+THESIS.md T3 wants one compiler. Seven files wrote their own Verilog;
+`src/check_closed.py` lets that list only shrink. What each would take, from
+feeding its arithmetic to slice (2026-12-19), easiest first:
+
+| file | lines | slice today | what is missing |
+|---|---|---|---|
+| `example_pendulum.py` | 192 | **done** | now `pend.sel`; two of its checks became stricter and none was dropped |
+| `primitives_layernorm.py` | 195 | compiles, centering and root together | a wide word. The hand unit renormalizes, so it holds 2e-3 down to a spread of 0.005; slice needs about 40 bits there (4.5e-6), and 32 bits give 9.8e-3. `example_block.py` and `example_sqrt.py` import its integer model, which can stay as a cross-check |
+| `sel2rtl/mlp.py` | 402 | `W2 relu(W1 x + b1) + b2` compiles | a decision: it is the published package API and the README's first example. Its sequential form, one multiplier shared by all weights, has no slice equivalent |
+| `example_pairs.py` | 312 | the attention core compiles (`attn4`) | a readout after the map, and scores to -16 where slice's exp table stops at -8 |
+| `example_attention.py` | 248 | the same core | one query over many positions: a map whose answer is a single row; the same exp range |
+| `example_block.py` | 547 | its parts, separately | composing attention, layernorm and MLP in one map; it also inherits the two rows above |
+| `sel2rtl/block_seq.py` | 531 | no | a schedule. One multiplier run by a micro-program is THESIS.md T6, not a datapath slice can describe. The board build depends on it |
+
+The middle rows are read off the code and slice's own refusals; only the first
+three were built or lowered here. Line counts are from before the change.
 
 ## Notes
 

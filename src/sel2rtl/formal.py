@@ -47,19 +47,21 @@ WIDE = 64        # evaluation width: wide enough that 24-bit words never wrap
 
 
 # ------------------------------------------------------------- intervals
-def _ival_prop(d, bounds_q, max_iters=256):
-    """Propagate per-register integer intervals through the op graph to a
-    fixpoint. Returns {reg: (lo, hi)} or None when a register diverges
-    (its interval leaves the word before the iteration closes)."""
+def _ival_ev(d, bounds_q, iv, clamp_sqrt=False):
+    """An evaluator: op -> its integer interval, for registers in iv."""
     w, f = d.width, d.frac
-    lim = 1 << (w - 1)
     lut = sl._sin_lut(f)
     smin, smax = min(lut), max(lut)
     elut = sl._exp_lut(f)
     emin, emax = min(elut), max(elut)
-    iv = {n: (sl._mask(sl._q(b, f), w),) * 2 for n, _, b in d.regs}
+    memo: dict = {}
 
     def ev(op):
+        if id(op) not in memo:
+            memo[id(op)] = _ev(op)
+        return memo[id(op)]
+
+    def _ev(op):
         if op.kind == "const":
             v = sl._mask(sl._q(op.a, f), w)
             return (v, v)
@@ -79,6 +81,8 @@ def _ival_prop(d, bounds_q, max_iters=256):
         if op.kind == "mul":
             (a, b), (c, e) = ev(op.a), ev(op.b)
             ps = [a * c, a * e, b * c, b * e]
+            if op.a is op.b:             # a square is never negative
+                ps = [a * a, b * b] + ([0] if a <= 0 <= b else [])
             # round to nearest, matching reference and RTL
             h = 1 << (f - 1)
             return ((min(ps) + h) >> f, (max(ps) + h) >> f)
@@ -103,11 +107,29 @@ def _ival_prop(d, bounds_q, max_iters=256):
                 "the quotient's range needs the divisor proved away from "
                 "zero, which intervals cannot carry -- the float shadow "
                 "stays the guarantee")
+        if op.kind == "sqrt":
+            a, b = ev(op.a)
+            if a < 0 and not clamp_sqrt:
+                raise sl.Refuse(
+                    "a sqrt's argument is not proved non-negative: its "
+                    f"interval reaches {a / (1 << f):.6g}")
+            return (sl._sqrt_q(a, f), sl._sqrt_q(b, f))    # monotone
         raise AssertionError(op.kind)
+
+    return ev
+
+
+def _ival_prop(d, bounds_q, max_iters=256):
+    """Propagate per-register integer intervals through the op graph to a
+    fixpoint. Returns {reg: (lo, hi)} or None when a register diverges
+    (its interval leaves the word before the iteration closes)."""
+    w, f = d.width, d.frac
+    lim = 1 << (w - 1)
+    iv = {n: (sl._mask(sl._q(b, f), w),) * 2 for n, _, b in d.regs}
 
     for _ in range(max_iters):
         nxt = {}
-        ev.memo = {}
+        ev = _ival_ev(d, bounds_q, iv)
         for n, op, _ in d.regs:
             lo, hi = ev(op)
             if lo < -lim or hi >= lim:
@@ -210,6 +232,7 @@ def _z3_system(d, bounds_q, iv):
     fresh = [0]
 
     zmemo: dict = {}
+    ival = _ival_ev(d, bounds_q, iv, clamp_sqrt=True)
 
     def ev(op):
         key = id(op)
@@ -232,6 +255,18 @@ def _z3_system(d, bounds_q, iv):
             a = ev(op.a)
             v = z3.If(a > 0, z3.BitVecVal(sl._q(1.0, f), WIDE),
                       z3.BitVecVal(0, WIDE))
+            obligations.append((op.kind, v))
+            return v
+        if op.kind == "sqrt":
+            a = ev(op.a)
+            # a negative argument counts as a violation of the word
+            obligations.append(("sqrt argument", z3.If(
+                a < 0, z3.BitVecVal(1 << (w - 1), WIDE),
+                z3.BitVecVal(0, WIDE))))
+            lo, hi = ival(op)
+            fresh[0] += 1
+            v = z3.BitVec(f"sqrt_{fresh[0]}", WIDE)
+            s.add(v >= lo, v <= hi)
             obligations.append((op.kind, v))
             return v
         if op.kind in ("add", "sub", "mul", "neg", "relu", "sin", "exp"):

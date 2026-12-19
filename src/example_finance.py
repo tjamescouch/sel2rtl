@@ -31,7 +31,7 @@ import numpy as np
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
-EX = ROOT / "examples_slice"
+EX = ROOT / "examples" / "slice"
 OUT = ROOT / "out"
 
 sys.path.insert(0, str(HERE))

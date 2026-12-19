@@ -13,7 +13,7 @@ dependencies = ["selection-calculus>=1.1", "z3-solver"]
 
 [project.urls]
 Homepage = "https://github.com/tjamescouch/sel2rtl"
-Examples = "https://github.com/tjamescouch/sel2rtl/blob/main/examples_slice/README.md"
+Examples = "https://github.com/tjamescouch/sel2rtl/blob/main/examples/slice/README.md"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

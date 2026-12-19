@@ -13,10 +13,11 @@ wrote, so the proof covers the datapath that actually shipped.
 import json
 import pathlib
 import sys
+from concurrent.futures import ProcessPoolExecutor
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
-EX = ROOT / "examples_slice"
+EX = ROOT / "examples" / "slice"
 OUT = ROOT / "out"
 
 sys.path.insert(0, str(HERE))
@@ -32,29 +33,37 @@ BUILDS = [
     ("ewma.json", "ewma.sel", "ewma"),
     ("bhedge.json", "bhedge.sel", "bhedge"),
     ("softmax.json", "softmax.sel", "softmax2"),
+    ("root.json", "root.sel", "root"),
+    ("rms4.json", "rms4.sel", "rms4"),
 ]
 
 # the honest split, asserted: feedforward datapaths and contractions
 # prove; state that can drift (a learner's weights, an integrator, a
 # compounding product) or that needs a correlation-carrying invariant
 # refuses by name
-EXPECT_PROVED = {"fir8", "ewma"}
+EXPECT_PROVED = {"fir8", "ewma", "root"}
 EXPECT_UNPROVABLE = {"ss2", "lms4", "gd_learner", "pll_loop",
-                     "kelly", "bhedge", "softmax2"}
+                     "kelly", "bhedge", "softmax2", "rms4"}
+
+
+def prove_build(entry):
+    sc_name, sel_name, build = entry
+    sidecar = json.loads((EX / sc_name).read_text())
+    consts = dict(sidecar.get("constants", {}))
+    rep_path = OUT / f"{build}_report.json"
+    if rep_path.exists():
+        consts.update(json.loads(rep_path.read_text())["solved_constants"])
+    elif "solve" in sidecar:
+        raise SystemExit(f"{build}: run example_slice.py first (the "
+                         "proof wants the shipped constants)")
+    return build, formal.prove(EX / sel_name, sidecar, consts)
 
 
 def main():
     statuses = {}
-    for sc_name, sel_name, build in BUILDS:
-        sidecar = json.loads((EX / sc_name).read_text())
-        consts = dict(sidecar.get("constants", {}))
-        rep_path = OUT / f"{build}_report.json"
-        if rep_path.exists():
-            consts.update(json.loads(rep_path.read_text())["solved_constants"])
-        elif "solve" in sidecar:
-            raise SystemExit(f"{build}: run example_slice.py first (the "
-                             "proof wants the shipped constants)")
-        r = formal.prove(EX / sel_name, sidecar, consts)
+    with ProcessPoolExecutor() as pool:      # the proofs are independent
+        results = list(pool.map(prove_build, BUILDS))
+    for build, r in results:
         statuses[build] = r["status"]
         if r["status"] == "proved":
             print(f"PROVED      {build}: {r['claim']} "

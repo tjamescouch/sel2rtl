@@ -30,7 +30,7 @@ import sys
 import numpy as np
 
 HERE = pathlib.Path(__file__).resolve().parent
-EX = HERE.parent / "examples_slice"
+EX = HERE.parent / "examples" / "slice"
 OUT = HERE.parent / "out"
 sys.path.insert(0, str(HERE))
 
@@ -77,16 +77,18 @@ def main():
           "row is this assertion)")
 
     # ------------------------------------------------ refusals by name
-    helper = ("f(xs) = y\n"
-              "  where g(a) = a + 1,\n"
-              "        y[i] = g(xs[i])\n")
+    # a one-expression helper inlines (example_router.py builds on it);
+    # one with definitions of its own is still refused
+    helper = ("g(a) = b\n  where b = a + 1\n"
+              "f(xs) = y\n"
+              "  where y[i] = g(xs[i])\n")
     try:
         sl.read_map_function(helper, "f", {"length": 2, "dim": None},
                              {}, 16, 10, "bad")
-        raise SystemExit("a helper function inside a map was not refused")
+        raise SystemExit("a helper with a where-block was not refused")
     except sl.Refuse as e:
-        assert "helper function" in str(e), str(e)
-        print(f"refused helper function: {str(e)[:64]}")
+        assert "where-block" in str(e), str(e)
+        print(f"refused helper with a where-block: {str(e)[:64]}")
     cyc = ("f(xs) = y\n"
            "  where y[i] = y[i] + xs[i]\n")
     try:

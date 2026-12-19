@@ -1,16 +1,25 @@
-"""Controller-to-RTL demo: SEL solves the continuous-time Riccati equation
-as a selection (newton certificate, stabilizing root by construction), the
-gain is quantized to Q4.12, and the emitted Verilog is a closed loop: the
-controller AND the nonlinear pendulum plant (sine LUT, Euler integrator)
-run together in owaveform, where the waveform shows the hardware balancing
-the pendulum.
+"""An inverted pendulum, balanced by a gain SEL solves: pend.sel compiled.
 
-The CARE residual has several zeros; two tricks select the right one and
-both are classical: parameterize P as a Cholesky square so positive
-semidefiniteness holds by construction (the stabilizing solution is the
-unique PSD root), and start large (the stabilizing solution is the maximal
-root; Riccati-Newton iterations converge to it from above).
+    python3 sel2rtl/src/example_pendulum.py
+
+The Riccati equation is a selection, and the gain it yields is folded into
+a closed loop whose controller AND nonlinear plant are both registers on
+the chip. This replaces a hand-written emitter (THESIS.md T3); every check
+that one carried is here:
+
+  - SEL's P is scipy's stabilizing Riccati root, and the closed loop is
+    stable;
+  - under |theta| <= 4, |omega| <= 8 no word of the Q11.13 step overflows;
+  - released at 0.6 rad, the fixed-point loop tracks a Radau solution of
+    the unquantized ODE and settles upright;
+  - every step of (theta, omega, u) is bit-exact in Icarus and, for the
+    16-bit build, in owaveform (verify_pendulum.mjs).
+
+New with slice: SEL's own float run referees the loop, and the loop is
+shoved hard enough to pin the actuator at its limit, which the old run
+never reached. The 16-bit word cannot hold that shove, and is refused.
 """
+import importlib.util
 import json
 import pathlib
 import sys
@@ -19,174 +28,149 @@ import numpy as np
 from scipy.integrate import solve_ivp
 from scipy.linalg import solve_continuous_are
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "sel" / "src"))
-import sel
+HERE = pathlib.Path(__file__).resolve().parent
+EX = HERE.parent / "examples" / "slice"
+OUT = HERE.parent / "out"
+sys.path.insert(0, str(HERE))
 
-here = pathlib.Path(__file__).resolve().parent
-out_dir = here.parent / "out"
-out_dir.mkdir(exist_ok=True)
+from sel2rtl import equiv, formal        # noqa: E402
+from sel2rtl import slice as sl          # noqa: E402
 
-# ---------------------------------------------------------------- the plant
-# theta'' = (g/l) sin(theta) - b_damp * theta' + u      (upright = 0)
-G_L, B_DAMP = 9.81, 0.2
-A = np.array([[0.0, 1.0], [G_L, -B_DAMP]])     # linearized about upright
+G_L, B_DAMP, R_COST, U_MAX = 9.81, 0.2, 0.5, 16.0     # as in pend.sel
+A = np.array([[0.0, 1.0], [G_L, -B_DAMP]])
 B = np.array([[0.0], [1.0]])
 Q = np.diag([10.0, 1.0])
-R_COST = 0.5
-
-# ------------------------------------------------- 1. solve the CARE in SEL
-prog_src = """
-care = @[l1: R, l2: R, l3: R]
-  mean((At P + P A - (P B) (Bt P) / r + Q)^2)
-  where P = [[l1 * l1, l1 * l2], [l1 * l2, l2 * l2 + l3 * l3]]
-care via lbfgs >> newton start l1: a0 start l2: b0 start l3: c0
-"""
-w = sel.Program(prog_src, data=dict(A=A, At=A.T, B=B, Bt=B.T, Q=Q, r=R_COST,
-                                    a0=20.0, b0=5.0, c0=2.5)).run("care")
-assert w.converged
-l1, l2, l3 = (float(w[k]) for k in ("l1", "l2", "l3"))
-P = np.array([[l1 * l1, l1 * l2], [l1 * l2, l2 * l2 + l3 * l3]])
-
-P_ref = solve_continuous_are(A, B, Q, np.array([[R_COST]]))
-assert np.max(np.abs(P - P_ref)) < 1e-9          # same root as scipy's CARE
-K = (B.T @ P / R_COST).ravel()                   # u = -K x
-cl_eigs = np.linalg.eigvals(A - B @ K.reshape(1, 2))
-assert np.all(cl_eigs.real < 0)                  # certified stabilizing
-print(f"CARE solved in SEL: K = {K}, closed-loop eigs {np.round(cl_eigs, 3)}")
-
-# --------------------------------------------- 2. fixed-point design (Q4.12)
-FRAC = 11
-SC = 1 << FRAC
-DT_SHIFT = 5                                     # dt = 1/32 s
-N_STEPS = 256                                    # 8 seconds
-THETA0 = 0.6                                     # initial tilt, rad
-U_MAX = 16.0                                     # actuator saturation
-LUT_BITS = 10                                    # 1024-entry sine LUT
-LUT_N = 1 << LUT_BITS
-LUT_LO, LUT_HI = -4.0, 4.0                       # LUT domain, power-of-two span
-
-K1_Q, K2_Q = int(round(K[0] * SC)), int(round(K[1] * SC))
-GL_Q = int(round(G_L * SC))
-BD_Q = int(round(B_DAMP * SC))
-UMAX_Q = int(round(U_MAX * SC))
-LUT = [int(round(np.sin(LUT_LO + (LUT_HI - LUT_LO) * i / LUT_N) * SC))
-       for i in range(LUT_N)]
-
-# MAC headroom under the LUT-domain state bounds |theta| <= 4, |omega| <= 8
-I32_MAX = (1 << 31) - 1
-worst = max(abs(K1_Q) * 4 * SC + abs(K2_Q) * 8 * SC,
-            abs(GL_Q) * SC + abs(BD_Q) * 8 * SC + UMAX_Q * SC)
-assert worst < I32_MAX, "32-bit MACs would overflow under the state bounds"
-print(f"MAC headroom under |theta|<=4, |omega|<=8: {I32_MAX / worst:.1f}x")
+FREE, STEPS = 256, 385                   # released, then shoved at FREE
 
 
-def lut_index(th_q: int) -> int:
-    th_q = max(-4 * SC, min(4 * SC - 1, th_q))
-    return (th_q + 4 * SC) >> (FRAC + 3 - LUT_BITS)
+def _load(name):
+    spec = importlib.util.spec_from_file_location(name, HERE / f"{name}.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
 
 
-def int_step(th: int, om: int) -> tuple[int, int, int]:
-    """One exact integer step; mirrors the RTL bit for bit."""
-    u = -((K1_Q * th + K2_Q * om) >> FRAC)
-    u = max(-UMAX_Q, min(UMAX_Q, u))
-    acc = ((GL_Q * LUT[lut_index(th)]) >> FRAC) - ((BD_Q * om) >> FRAC) + u
-    th2 = th + (om >> DT_SHIFT)
-    om2 = om + (acc >> DT_SHIFT)
-    return th2, om2, u
+def shove(torque, ticks=8):
+    d = np.zeros(STEPS)
+    d[FREE:FREE + ticks] = torque
+    return {"d": d.tolist()}
 
 
-def int_trajectory():
-    th, om = int(round(THETA0 * SC)), 0
-    rows = []
-    for _ in range(N_STEPS):
-        th2, om2, u = int_step(th, om)
-        rows.append((th, om, u))                 # state entering the step
-        th, om = th2, om2
-        assert abs(th) <= 4 * SC and abs(om) <= 8 * SC, "left the proven range"
-    return rows
+def trace(sc, rep, data):
+    w, f = sc["format"]["width"], sc["format"]["fraction"]
+    d = sl.read_function((EX / "pend.sel").read_text(), "pend", ["d"],
+                         rep["solved_constants"], w, f, sc["name"])
+    tr = {k: np.array(v) / (1 << f)
+          for k, v in sl.reference_run(d, data).items()}
+    # entry t is the register AFTER step t; the state that step t starts
+    # from is one earlier, with the base case in front. u[t] is computed
+    # from that state, so the rows line up as (theta, omega, u).
+    for k, base in (("th", 0.6), ("om", 0.0)):
+        tr[k] = np.concatenate([[round(base * (1 << f)) / (1 << f)],
+                                tr[k][:-1]])
+    return d, tr
 
 
-traj = int_trajectory()
+def main():
+    fin, softmax = _load("example_finance"), _load("example_softmax")
+    OUT.mkdir(exist_ok=True)
+    sc = json.loads((EX / "pend.json").read_text())
+    hard = shove(20.0)
+    rep = sl.build(EX / "pend.sel", sc, OUT, hard)
 
-# --------------------------------- 3. float reference: same loop, no quantize
-def rhs(t, x):
-    u = float(np.clip(-K @ x, -U_MAX, U_MAX))
-    return [x[1], G_L * np.sin(x[0]) - B_DAMP * x[1] + u]
+    # ------------------------------------------ the gain, against scipy
+    l1, l2, l3 = (rep["solved_constants"][k] for k in ("l1", "l2", "l3"))
+    P = np.array([[l1 * l1, l1 * l2], [l1 * l2, l2 * l2 + l3 * l3]])
+    assert np.max(np.abs(P - solve_continuous_are(
+        A, B, Q, np.array([[R_COST]])))) < 1e-9
+    K = (B.T @ P / R_COST).ravel()
+    eigs = np.linalg.eigvals(A - B @ K.reshape(1, 2))
+    assert np.all(eigs.real < 0)
+    print(f"pend: Riccati root solved in SEL matches scipy to 1e-9: "
+          f"K = {K.round(4)}, closed-loop eigs {eigs.round(3)}")
+
+    # ------------------------------ headroom under the same state bounds
+    top = 2.0 ** (sc["format"]["width"] - 1 - sc["format"]["fraction"])
+    worst = max(U_MAX + K[0] * 4 + K[1] * 8,
+                G_L + B_DAMP * 8 + 20.0 + U_MAX + K[0] * 4 + K[1] * 8)
+    assert worst < top, "a word overflows under the state bounds"
+    print(f"pend: headroom under |theta|<=4, |omega|<=8: {top / worst:.1f}x")
+
+    # --------------------- fixed point against the ODE, then SEL's answer
+    d, tr = trace(sc, rep, hard)
+
+    def rhs(t, x):
+        u = float(np.clip(-K @ x, -U_MAX, U_MAX))
+        return [x[1], G_L * np.sin(x[0]) - B_DAMP * x[1] + u]
+    ts = np.arange(FREE) / 32.0
+    ode = solve_ivp(rhs, [0, ts[-1]], [0.6, 0.0], t_eval=ts, method="Radau",
+                    rtol=1e-10, atol=1e-12).y[0]
+    gap = float(np.max(np.abs(tr["th"][:FREE] - ode)))
+    assert gap < 2e-2 and abs(tr["th"][FREE - 1]) < 1e-2, gap
+    print(f"pend: within {gap:.2g} rad of the unquantized ODE; settles to "
+          f"{abs(tr['th'][FREE - 1]):.2g} rad")
+    err = rep["max_error_vs_float"]
+    assert rep["max_error_vs_sel"] < 0.01 and err["om"] < 0.03, err
+    pinned = int(np.sum(tr["u"] == -U_MAX))
+    assert pinned >= 5 and np.abs(tr["u"]).max() == U_MAX
+    assert abs(tr["th"][FREE:]).max() > 0.5 and abs(tr["th"][-1]) < 1e-2
+    print(f"pend: shoved to {abs(tr['th'][FREE:]).max():.2f} rad, u pinned "
+          f"at its limit for {pinned} steps, and it recovers; max error vs "
+          f"SEL {rep['max_error_vs_sel']:.2g} rad")
+    fin.icarus("pend", "RTL OK")
+    old = "wire signed [23:0] n_th = "
+    softmax._plant(OUT / "pend.v", old, old + "24'sd1 + ", fin, "pend")
+
+    # the sine on every word a 16-bit build accepts: Icarus against the integer reference
+    every = OUT / "every_sin.sel"
+    every.write_text("sine(x) = y\n  where y[t: 0..65534] = 0.0 * y[t-1] + "
+                     "sin(x[t-1])\n        y[0] = 0\n")
+    words = np.arange(-(1 << 15) + 1, 1 << 15) / 1024
+    srep = sl.build(every, {
+        "name": "every_sin", "function": "sine", "streams": ["x"],
+        "format": {"width": 16, "fraction": 10},
+        "float_check": {"call": "sine(x)", "register": "y",
+                        "max_error": 0.01}}, OUT, {"x": words.tolist()})
+    assert srep["steps"] == (1 << 16) - 1
+    fin.icarus("every_sin", "RTL OK: 65535 steps")
+    print("sine: the 1024-entry table is the reference's on every Q6.10 word; "
+          f"within {srep['max_error_vs_sel']:.2g} of sin")
+
+    # the two proofs say by name why they do not apply here
+    r = equiv.prove_emitter("pend", (OUT / "pend.v").read_text(), d)
+    assert r["status"] == "gap" and "sin" in r["why"], r
+    r = formal.prove(EX / "pend.sel", sc, rep["solved_constants"])
+    assert r["status"] == "unprovable", r
+    print("pend: named gaps: the sine table (equivalence), correlated state "
+          "(no-overflow)")
+
+    # ------------------------------------- 16 bits, for owaveform as well
+    narrow = {**sc, "name": "pend16", "format": {"width": 16, "fraction": 10}}
+    try:
+        sl.build(EX / "pend.sel", narrow, OUT, hard)
+        raise SystemExit("pend16: a shove that overflows Q6.10 was built")
+    except sl.Refuse as e:
+        assert "drifts" in str(e), str(e)
+        print(f"pend16: the same shove is refused: {e}")
+    soft = shove(12.0)
+    rep16 = sl.build(EX / "pend.sel", narrow, OUT, soft)
+    _, tr = trace(narrow, rep16, soft)
+    gap16 = float(np.max(np.abs(tr["th"][:FREE] - ode)))
+    assert gap16 < 2e-2 and abs(tr["th"][FREE - 1]) < 1e-2
+    assert abs(tr["th"][-1]) < 1e-2
+    assert rep16["max_error_vs_sel"] < 0.01, rep16
+    assert np.abs(tr["u"]).max() < U_MAX        # render_pendulum.py says so
+    print(f"pend16: one multiplier block per product, within {gap16:.2g} rad "
+          f"of the ODE, max error vs SEL {rep16['max_error_vs_sel']:.2g} rad")
+    fin.icarus("pend16", "RTL OK")
+
+    (OUT / "pendulum_ref.json").write_text(json.dumps({
+        "frac": 10, "steps": STEPS, "free": FREE, "K": K.tolist(),
+        "th_float": ode.tolist(),
+        "traj": [{"step": i, "th": th, "om": om, "u": u} for i, (th, om, u)
+                 in enumerate(zip(*((tr[k] * 1024).astype(int).tolist()
+                                    for k in ("th", "om", "u"))))]}))
 
 
-ts = np.arange(N_STEPS) / 32.0
-sol = solve_ivp(rhs, [0, ts[-1]], [THETA0, 0.0], t_eval=ts,
-                method="Radau", rtol=1e-10, atol=1e-12)
-th_fix = np.array([r[0] for r in traj]) / SC
-th_float = sol.y[0]
-gap = float(np.max(np.abs(th_fix - th_float)))
-print(f"fixed-point vs float trajectory: max |dtheta| = {gap:.2e} rad; "
-      f"final |theta| = {abs(th_fix[-1]):.2e}")
-assert gap < 2e-2                                # quantized Euler tracks Radau
-assert abs(th_fix[-1]) < 1e-2                    # the hardware stabilizes it
-
-# ------------------------------------------------------- 4. emit the Verilog
-def fmt(v: int) -> str:
-    return f"-32'sd{-v}" if v < 0 else f"32'sd{v}"
-
-
-ctrl = f"""// Auto-generated by sel2rtl: LQR state feedback u = sat(-K x), Q4.12
-// K solved in SEL as the Riccati residual's PSD (stabilizing) root.
-module pendulum_ctrl(
-  input signed [31:0] theta,
-  input signed [31:0] omega,
-  output signed [31:0] u
-);
-  wire signed [31:0] raw = -(({fmt(K1_Q)} * theta + {fmt(K2_Q)} * omega) >>> {FRAC});
-  assign u = (raw > {fmt(UMAX_Q)}) ? {fmt(UMAX_Q)} :
-             (raw < {fmt(-UMAX_Q)}) ? {fmt(-UMAX_Q)} : raw;
-endmodule
-"""
-
-lut_lines = "\n".join(f"    sin_lut[{i}] = {fmt(v)};" for i, v in enumerate(LUT))
-tb = f"""// Closed loop: the controller above against the nonlinear pendulum,
-// integrated in fixed point with a sine LUT. The plant is the testbench.
-module tb;
-  reg clk;
-  reg signed [31:0] theta, omega;
-  reg signed [31:0] sin_lut [0:{LUT_N - 1}];
-  reg [31:0] step;
-  wire signed [31:0] u;
-
-  pendulum_ctrl dut(.theta(theta), .omega(omega), .u(u));
-
-  wire signed [31:0] th_c = (theta > {fmt(4 * SC - 1)}) ? {fmt(4 * SC - 1)} :
-                            (theta < {fmt(-4 * SC)}) ? {fmt(-4 * SC)} : theta;
-  wire [31:0] idx = (th_c + {fmt(4 * SC)}) >>> {FRAC + 3 - LUT_BITS};
-  wire signed [31:0] acc = (({fmt(GL_Q)} * sin_lut[idx]) >>> {FRAC})
-                         - (({fmt(BD_Q)} * omega) >>> {FRAC}) + u;
-
-  always #1 clk = ~clk;
-
-  always @(posedge clk) begin
-    if (step < {N_STEPS}) begin
-      $display("STEP %0d: th=%0d om=%0d u=%0d", step, theta, omega, u);
-      theta <= theta + (omega >>> {DT_SHIFT});
-      omega <= omega + (acc >>> {DT_SHIFT});
-      step  <= step + 1;
-    end else
-      $finish;
-  end
-
-  initial begin
-    clk = 0; step = 0;
-    theta = {fmt(int(round(THETA0 * SC)))}; omega = 32'sd0;
-{lut_lines}
-  end
-endmodule
-"""
-
-(out_dir / "pendulum_ctrl.v").write_text(ctrl)
-(out_dir / "pendulum_tb.v").write_text(tb)
-(out_dir / "pendulum_ref.json").write_text(json.dumps({
-    "frac": FRAC, "steps": N_STEPS, "K": K.tolist(),
-    "traj": [{"step": i, "th": th, "om": om, "u": u}
-             for i, (th, om, u) in enumerate(traj)],
-    "th_float": th_float.tolist(),
-}))
-print(f"Wrote {out_dir / 'pendulum_ctrl.v'} and {out_dir / 'pendulum_tb.v'}")
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,34 @@
+-- An inverted pendulum balanced by a solved gain, controller and plant
+-- on one chip. `care` is the continuous-time Riccati equation as a
+-- selection: P = L L^T makes positive semidefiniteness structural, so the
+-- root it finds is the stabilizing one, and a large start finds it
+-- because that root is the largest (Riccati-Newton comes from above).
+--
+-- The gain is K = B^T P / r, which for B = [0, 1] is the second row of P
+-- over r. slice folds it from the solved entries of L, so the hardware
+-- holds two numbers. The plant is the nonlinear one, sin(th) and all,
+-- stepped by Euler at 1/32 s; d is a disturbance torque.
+
+T = 384
+r = 0.5
+
+A  = [[0, 1], [9.81, -0.2]]        -- linearized about upright
+At = [[0, 9.81], [1, -0.2]]
+B  = [[0], [1]]
+Bt = [[0, 1]]
+Q  = [[10, 0], [0, 1]]
+
+care = @[l1: R, l2: R, l3: R]
+  mean((At P + P A - (P B) (Bt P) / r + Q)^2)
+  where P = [[l1 * l1, l1 * l2], [l1 * l2, l2 * l2 + l3 * l3]]
+care via lbfgs >> newton start l1: 20.0 start l2: 5.0 start l3: 2.5
+
+-- The actuator saturates at 16: sat(v) = relu(v + 16) - relu(v - 16) - 16.
+-- u is the torque of the step just taken; the plant uses the same wires.
+pend(d, l1, l2, l3) = th
+  where th[t: 0..T] = th[t-1] + om[t-1] / 32
+        om[t: 0..T] = om[t-1] + (9.81 * sin(th[t-1]) - 0.2 * om[t-1] + d[t-1] + relu(16 - l1 * l2 / r * th[t-1] - (l2 * l2 + l3 * l3) / r * om[t-1]) - relu(0 - 16 - l1 * l2 / r * th[t-1] - (l2 * l2 + l3 * l3) / r * om[t-1]) - 16) / 32
+        u[t: 0..T] = 0.0 * u[t-1] + relu(16 - l1 * l2 / r * th[t-1] - (l2 * l2 + l3 * l3) / r * om[t-1]) - relu(0 - 16 - l1 * l2 / r * th[t-1] - (l2 * l2 + l3 * l3) / r * om[t-1]) - 16
+        th[0] = 0.6
+        om[0] = 0
+        u[0] = 0

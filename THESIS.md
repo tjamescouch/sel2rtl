@@ -52,16 +52,24 @@ slice with a sidecar and nothing else.
   ratio runs at 8.2 MHz and softmax2 (the two-way gate
   exp(a)/(exp(a)+exp(b))) at 17.2 MHz on the 25F -- the honest
   price of a one-clock divider, floored in CI. Maps remain.
+  sqrt of a signal (branch opus/O1) is exact to the last bit and
+  rounded to nearest, with no table: example_sqrt.py holds it to
+  math.isqrt on every non-negative Q6.10 word in Icarus, and root and
+  rms4 = x / sqrt(mean(x^2) + 1e-6) are both proved by yosys/z3. The
+  proof cuts at each root; a root taken OF a signal quotient is the
+  one shape tried that z3 does not finish (it reports a timeout, not a
+  pass). A negative argument on the data is refused by register.
 - [ ] The slice-built block agrees with SEL's float answer within its
   sidecar bound, and with the hand-written block4 within the same
   bound.
 - [ ] The survey headline moves off 0 of 19 compiling as spelled.
   Target: at least the attention and router families (proposed).
-  Status 2026-12-19: 2 of 19 compile -- transformer attn and router
-  dense, the attention family. router's route/pool still refuse (rms
-  helper calls, scalar helpers that read learned vectors); stories'
+  Status 2026-12-19: 4 of 19 compile -- transformer attn and the
+  router's dense, pool and route (branches opus/O2 and opus/O3, with
+  the rows asserted by example_router.py and no router-specific code in
+  slice). The target is met once those branches merge; stories'
   multi-head attn refuses on its 2-index q[h, i] family. The box
-  stays open until the router family is in.
+  stays open until the checks run in CI on main.
 
 Not met by: adding a new hand-written emitter. That is the new
 `Transformer()` approach this thesis argues against.
@@ -113,12 +121,13 @@ emits Verilog.
   writes design Verilog (testbench generators such as
   boards/icesugar-pro/gen_tb.py are exempt). Today these do:
   src/example_attention.py, src/example_pairs.py, src/example_block.py,
-  src/example_pendulum.py, src/primitives_layernorm.py, and inside the
+  src/primitives_layernorm.py, and inside the
   package src/sel2rtl/mlp.py and src/sel2rtl/block_seq.py.
   Status 2026-12-19: src/check_closed.py runs in CI -- any NEW emitter
-  fails the build, and the seven above sit on a burn-down list that may
-  only shrink (a stale entry fails too). The box closes when the list
-  is empty.
+  fails the build, and the six above sit on a burn-down list that may
+  only shrink (a stale entry fails too). The pendulum left it: pend.sel
+  carries every check its emitter had. NOTES.md says what each of the
+  rest needs. The box closes when the list is empty.
 - [ ] Each hand-written emitter is either deleted or kept only as an
   independent cross-check of the slice build.
 - [ ] Every refusal has a name and a test. Today: true for slice; keep

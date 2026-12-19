@@ -25,8 +25,8 @@ slackness, and no random feasible perturbation lowering the objective.
 A reference that fails its own KKT conditions raises; nothing is
 written.
 
-    python3 sel2rtl/examples_grid/reference.py            # both cases
-    python3 sel2rtl/examples_grid/reference.py pjm5       # one case
+    python3 sel2rtl/examples/grid/reference.py            # both cases
+    python3 sel2rtl/examples/grid/reference.py pjm5       # one case
 
 Writes <case>_reference.json beside this file.
 """

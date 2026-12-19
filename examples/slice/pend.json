@@ -1,0 +1,13 @@
+{
+ "name": "pend",
+ "function": "pend",
+ "streams": ["d"],
+ "format": {"width": 24, "fraction": 13},
+ "solve": {
+  "target": "care",
+  "data": [],
+  "bind": {"l1": "l1", "l2": "l2", "l3": "l3"}
+ },
+ "float_check": {"call": "pend(d, {l1}, {l2}, {l3})", "register": "th", "max_error": 0.3},
+ "formal": {"bounds": {"d": [-20.0, 20.0]}}
+}

@@ -134,6 +134,11 @@ jobs:
         env:
           SEL2RTL_REQUIRE_ICARUS: "1"
 
+      - name: square root of a signal (THESIS.md T1, every Q6.10 word)
+        run: python3 sel2rtl/src/example_sqrt.py
+        env:
+          SEL2RTL_REQUIRE_ICARUS: "1"
+
       - name: the ReLU learner is derived, builds, and re-learns (THESIS.md T2)
         run: python3 sel2rtl/src/example_mlp.py
         env:
@@ -141,6 +146,11 @@ jobs:
 
       - name: attention map (THESIS.md T1, SEL referees every clock)
         run: python3 sel2rtl/src/example_map.py
+        env:
+          SEL2RTL_REQUIRE_ICARUS: "1"
+
+      - name: the router compiles from source (THESIS.md T1)
+        run: python3 sel2rtl/src/example_router.py
         env:
           SEL2RTL_REQUIRE_ICARUS: "1"
 
@@ -169,10 +179,10 @@ jobs:
       # match SLSQP, and the committed JSONs must not drift
       - name: grid reference prices (pjm5 published answer + QP selftest)
         run: |
-          python3 sel2rtl/examples_grid/reference.py
-          python3 sel2rtl/examples_grid/reference.py --selftest
-          python3 sel2rtl/examples_grid/run_dual.py
-          python3 sel2rtl/examples_grid/run_flow.py
-          python3 sel2rtl/examples_grid/run_dispatch.py
-          python3 sel2rtl/examples_grid/run_lmp.py
-          git -C sel2rtl diff --exit-code examples_grid/
+          python3 sel2rtl/examples/grid/reference.py
+          python3 sel2rtl/examples/grid/reference.py --selftest
+          python3 sel2rtl/examples/grid/run_dual.py
+          python3 sel2rtl/examples/grid/run_flow.py
+          python3 sel2rtl/examples/grid/run_dispatch.py
+          python3 sel2rtl/examples/grid/run_lmp.py
+          git -C sel2rtl diff --exit-code examples/grid/

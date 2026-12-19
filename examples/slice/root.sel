@@ -1,0 +1,10 @@
+-- The square root of a SIGNAL, alone: r = sqrt(x) in one clock, exact to
+-- the last bit and rounded to nearest. There is no table, so the build
+-- carries the yosys/z3 next-state proof. A negative sample refuses the
+-- build.
+
+N = 32767
+
+root(x) = r
+  where r[t: 0..N] = 0.0 * r[t-1] + sqrt(x[t-1])
+        r[0] = 0
