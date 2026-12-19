@@ -160,7 +160,9 @@ subset of them.
   against 1.4s, steady over four runs). SEL is not slower per step
   (0.65-0.77x the twin's marginal cost); the tax is a fixed ~2.1s of
   load, trace, compile and witness measurement, which still leaves
-  about 1.6x at 4000 steps. An earlier 1.46x came from a scratch
+  about 1.6x at 4000 steps. Later the same day SEL stopped
+  compiling the objective to learn its shapes: 1.83x (2.7s against
+  1.5s), the fixed gap down to ~1.2s. Still over the bar. An earlier 1.46x came from a scratch
   script and did not reproduce. Closing the box means cutting the
   fixed cost.
 - [x] The comparison script lives in the sel repo and runs in CI.
