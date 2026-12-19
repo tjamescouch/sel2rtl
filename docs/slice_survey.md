@@ -8,11 +8,10 @@ Every function with a recurrence in `sel/examples/files` (81 files), fed to slic
 
 | outcome | functions |
 |---|---|
-| a plain helper definition | 7 |
+| a plain helper definition | 8 |
 | an indexed family | 3 |
+| compiles | 3 |
 | a non-constant base case | 2 |
-| a non-constant bound or index | 2 |
-| compiles | 2 |
 | a same-step helper | 1 |
 | a multi-index family | 1 |
 | no positional answer | 1 |
@@ -30,12 +29,12 @@ Every function with a recurrence in `sel/examples/files` (81 files), fed to slic
 | pll/pll.sel | e | refused: 'err' (in 'e') has no base case: same-step helpers cannot be checked against SEL's own answer (SEL refuses them too) -- inline t... |
 | rosetta.sel | rnn | refused: 's' (in 'rnn') must be indexed by one position (as a recurrence: cannot compile the call to 'tanh' (in the definition of 's'): s... |
 | rosetta.sel | head | refused: the answer of 'head' must be one of its positional definitions (as a recurrence: 'Q' (in 'head') has no base case: same-step hel... |
-| router/router.sel | route | refused: 'tc' (in 'route') has no index and does not fold to a constant (as a recurrence: all recurrences must share one time index; 'kf'... |
-| router/router.sel | pool | refused: 'tc' (in 'pool') has no index and does not fold to a constant (as a recurrence: all recurrences must share one time index; 'xc' ... |
-| router/router.sel | dense | compiles (map): 96 register(s), 33504 multiplier/table site(s) |
+| router/router.sel | route | refused: 'pick' (in 'route') is a helper function; a map's where-block holds positional definitions (as a recurrence: all recurrences mus... |
+| router/router.sel | pool | compiles (map): 96 register(s), 3618 multiplier/table site(s) |
+| router/router.sel | dense | compiles (map): 96 register(s), 17496 multiplier/table site(s) |
 | slowrl/slowrl.sel | mix | refused: 'pick' (in 'mix') is a helper function; a map's where-block holds positional definitions (as a recurrence: all recurrences must ... |
 | stories/stories.sel | attn | refused: 'q' (in 'attn') has 2 indexes; a recurrence carries one time index -- for vector state carry the vector whole: q[t] = ... with q... |
-| transformer/transformer.sel | attn | compiles (map): 48 register(s), 8400 multiplier/table site(s) |
+| transformer/transformer.sel | attn | compiles (map): 48 register(s), 4572 multiplier/table site(s) |
 | zoo/policy_gradient.sel | surRF | refused: only indexed definitions compile; 's' (in 'surRF') is not one |
 | zoo/policy_gradient.sel | surLO | refused: only indexed definitions compile; 's' (in 'surLO') is not one |
 | zoo/policy_gradient.sel | surGR | refused: only indexed definitions compile; 's' (in 'surGR') is not one |
@@ -69,8 +68,11 @@ Every function with a recurrence in `sel/examples/files` (81 files), fed to slic
 | lms4_d | pre-training | Q8.16 | 601 | 4 | 12 | 6.2e-05 | -- | -- | -- |
 | lms4_p | pre-training | Q8.16 | 601 | 9 | 12 | 9.2e-05 | -- | -- | -- |
 | lms4 | pre-training | Q8.16 | 601 | 4 | 12 | 6.2e-05 | -- | -- | -- |
-| mlp3 | pre-training | Q8.16 | 601 | 13 | 88 | 8e-05 | -- | -- | -- |
+| mlp3 | pre-training | Q8.16 | 1201 | 13 | 88 | 0.00033 | -- | -- | -- |
 | pll_loop | post-training | Q8.16 | 401 | 2 | 4 | 0.0053 | -- | -- | -- |
+| pool8 | map | Q6.12 | 200 | 1 | 1144 | 0.0032 | -- | -- | -- |
 | ratio | pre-training | Q6.10 | 601 | 1 | 2 | 0.0025 | -- | -- | -- |
+| rms4 | pre-training | Q6.10 | 601 | 4 | 14 | 0.0023 | -- | -- | -- |
+| root | pre-training | Q6.10 | 32768 | 1 | 2 | 0.00049 | -- | -- | -- |
 | softmax2 | pre-training | Q6.10 | 601 | 1 | 5 | 0.0069 | -- | -- | -- |
 | ss2 | post-training | Q8.16 | 401 | 2 | 6 | 8.7e-05 | -- | -- | -- |

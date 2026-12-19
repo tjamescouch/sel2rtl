@@ -149,6 +149,11 @@ jobs:
         env:
           SEL2RTL_REQUIRE_ICARUS: "1"
 
+      - name: the router compiles from source (THESIS.md T1)
+        run: python3 sel2rtl/src/example_router.py
+        env:
+          SEL2RTL_REQUIRE_ICARUS: "1"
+
       - name: finance three-way (owaveform + Icarus on the 16-bit ewma)
         run: owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/src/verify_finance.mjs
 

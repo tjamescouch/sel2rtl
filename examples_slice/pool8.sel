@@ -1,0 +1,38 @@
+-- router.sel's pool on 8 positions of 4 dims, blocks of 2, so
+-- the last positions choose among three whole blocks. The masks,
+-- rms and the whole where-block are router.sel's own text (asserted by
+-- example_router.py); only the sizes differ, and the learned matrices
+-- arrive as data.
+
+L  = 8
+W  = 4.0
+B  = 2.0
+dk = 4
+
+pos  = linspace(0, L - 1, L)
+bend = linspace(B - 1, L - 1, 4)
+bidx = linspace(0, 3, 4)
+
+M[i, j]    = 1e9 ((pos[j] - pos[i]) > 0)                -- causal
+Mf[i, j]   = 1e9 (((pos[j] - pos[i]) > 0) + ((pos[i] - pos[j]) >= W))
+Mc[i, b]   = 1e9 ((bend[b] - pos[i]) >= 0)              -- whole blocks only
+has_c[i]   = (pos[i] >= B)
+in_b[b, j] = ((pos[j] >= (bidx[b] * B)) * (pos[j] < ((bidx[b] + 1) * B)))
+Mw[b, j]   = 1e9 (1.0 - in_b[b, j])                     -- stay inside block b
+
+rms(x) = x / sqrt(mean(x^2) + 1e-6)
+
+pool8(xs) = y
+  where xn[i] = rms(xs[i]),
+        xc[b] = (+[j] in_b[b, j] xn[j]) / B,
+        xnc[b] = rms(xc[b]),
+        qf[i] = Wq xn[i],
+        kf[j] = Wk xn[j],
+        vf[j] = Wv xn[j],
+        yf[i] = E[j ~ %[j; sqrt(dk)] (Mf[i, j] - (qf[i] . kf[j]))] vf[j],
+        qc[i] = Wqc xn[i],
+        kc[b] = Wkc xnc[b],
+        vc[b] = Wvc xnc[b],
+        tc = sqrt(dk) * exp(log_tc[0]),
+        yc[i] = has_c[i] * (E[b ~ %[b; tc] (Mc[i, b] - (qc[i] . kc[b]))] vc[b]),
+        y[i] = xs[i] + yf[i] + yc[i]

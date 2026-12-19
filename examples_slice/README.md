@@ -94,6 +94,25 @@ blocks, measured through yosys/nextpnr -- past the 25F's 28 and the
 correctness artifact today, and the streaming engines (interleave,
 `block_seq.py`) are the path that fits.
 
+## The router: helpers, a second index set, and real masks
+
+`pool8.sel` is `router.sel`'s pool branch on 8 positions, its masks,
+`rms` and where-block word for word; `example_router.py` asserts that,
+and asserts that the real function lowers. A helper of one expression is
+inlined with lexical scope. The length of a bare index comes from the
+arrays it reads, as in SEL, so blocks `b` and positions `i` mix freely.
+
+The masks are `1e9`, which no word here holds, and they are compiled
+exactly. A softmin does not change when every score shifts together, so
+the smallest mask constant cancels. An index left more than
+`2*lim + 32*tau` above it weighs under `exp(-32)` for any scores that fit
+the word, and is dropped. This also halves the transformer's attention
+(8400 sites to 4572).
+
+`linspace` is folded with sel's own function because its rounding
+matters: `linspace(1, 7, 4)[2]` is 4.999999999999999, which flips a mask
+at the boundary.
+
 ## Retimed for clock rate: one multiply per register
 
 slice emits one combinational step per clock, so a learner that

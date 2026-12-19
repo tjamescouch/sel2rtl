@@ -71,6 +71,7 @@ if _dev_sel.is_dir():  # sibling dev checkout; installed sel wins otherwise
 
 import sel  # noqa: E402
 import sel.nodes as N  # noqa: E402
+from sel.builtins import FUNCTIONS as _SEL_BUILTINS  # noqa: E402
 from sel.parser import parse  # noqa: E402
 
 SINN = 1024
@@ -105,6 +106,9 @@ def _fold(expr, ctx, ienv, modc):
     if isinstance(expr, N.Name):
         if expr.id in ienv:
             return float(ienv[expr.id])
+        k = ctx.get(expr.id)
+        if k is not None and k[0] == "val":    # a helper's argument
+            return None
         if expr.id in modc and not isinstance(modc[expr.id], list):
             return float(modc[expr.id])
         k = ctx.get(expr.id)
@@ -119,6 +123,19 @@ def _fold(expr, ctx, ienv, modc):
         if any(v is None or v != int(v) for v in idx):
             return None
         idx = [int(v) for v in idx]
+        k = ctx.get(nm)
+        if k is not None and k[0] == "val":
+            return None
+        if k is not None and k[0] == "mapdef" and len(k[2]) == len(idx):
+            # a positional definition that is constant at this position
+            # (a mask). The result, None included, is remembered: a
+            # definition holding signals is asked only once.
+            _, d, names, scope = k
+            memo, key = scope["__folds__"], (nm, *idx)
+            if key not in memo:
+                memo[key] = None
+                memo[key] = _fold(d.body, scope, dict(zip(names, idx)), modc)
+            return memo[key]
         vec = modc.get(nm)
         if not isinstance(vec, list):
             k = ctx.get(nm)
@@ -155,6 +172,10 @@ def _fold(expr, ctx, ienv, modc):
             and expr.fn.id == "sqrt" and len(expr.args) == 1:
         v = _fold(expr.args[0], ctx, ienv, modc)
         return None if v is None or v < 0 else math.sqrt(v)
+    if isinstance(expr, N.Call) and isinstance(expr.fn, N.Name) \
+            and expr.fn.id == "exp" and len(expr.args) == 1:
+        v = _fold(expr.args[0], ctx, ienv, modc)
+        return None if v is None or v > 700 else math.exp(v)
     if isinstance(expr, N.BinOp) and expr.op in ("+", "-", "*", "/", "^"):
         a = _fold(expr.left, ctx, ienv, modc)
         b = _fold(expr.right, ctx, ienv, modc)
@@ -272,6 +293,156 @@ def _sumtree(terms):
     return terms[0]
 
 
+def _is_const(op, v):
+    return isinstance(op, Op) and op.kind == "const" and op.a == v
+
+
+def _map_op(kind, x, y):
+    """An op in a map, where masks make many operands a constant 0 or 1.
+    0*y, 1*y and 0+y are exact in fixed point, so they cost nothing."""
+    if kind == "mul":
+        if _is_const(x, 0.0) or _is_const(y, 0.0):
+            return Op("const", 0.0)
+        if _is_const(x, 1.0):
+            return y
+        if _is_const(y, 1.0):
+            return x
+    if kind == "add" and _is_const(x, 0.0):
+        return y
+    if kind in ("add", "sub") and _is_const(y, 0.0):
+        return x
+    return Op(kind, x, y)
+
+
+def _split_const(op):
+    """op as (c, rest) with op = c + rest, rest None when op is constant;
+    looks through sums only."""
+    if op.kind == "const":
+        return op.a, None
+    if op.kind in ("add", "sub"):
+        (ca, ra), (cb, rb) = _split_const(op.a), _split_const(op.b)
+        if op.kind == "sub":
+            cb = -cb
+            rb = None if rb is None else Op("neg", rb)
+        if ra is None or rb is None:
+            return ca + cb, rb if ra is None else ra
+        if (ca, cb) == (0.0, 0.0):
+            return 0.0, op
+        return ca + cb, Op("add", ra, rb)
+    return 0.0, op
+
+
+def _drop_masked(scores, lim, tau):
+    """Softmin scores with a mask constant the word cannot hold (the
+    corpus writes 1e9) -> (kept indexes, their scores).
+
+    Two exact steps and one bounded one. A softmin does not change when
+    every score moves by the same amount, so the smallest constant part
+    is subtracted: a row that is masked everywhere becomes the unmasked
+    softmin SEL computes. Every remaining score must fit the word, so
+    two of them differ by less than 2*lim; an index whose constant is
+    2*lim + 32*tau above the smallest therefore weighs less than
+    exp(-32), about 1e-14, and is dropped."""
+    parts = [_split_const(s_) for s_ in scores]
+    if all(abs(c) < lim for c, _ in parts):
+        return list(range(len(scores))), scores
+    low = min(c for c, _ in parts)
+    keep, out = [], []
+    for i, (c, rest) in enumerate(parts):
+        if c - low > 2 * lim + 32 * tau:
+            continue
+        keep.append(i)
+        if rest is None:
+            out.append(Op("const", c - low))
+        else:
+            out.append(rest if c == low
+                       else Op("add", Op("const", c - low), rest))
+    return keep, out
+
+
+def _extents(var, expr, ctx, modc, seen=None):
+    """Every length the index `var` is given by the arrays it reads in
+    expr -- SEL's own rule for a bare index. {length: the array}."""
+    seen = set() if seen is None else seen
+    found = {}
+
+    def walk(e):
+        if isinstance(e, (list, tuple)):
+            for x in e:
+                walk(x)
+            return
+        if not hasattr(e, "__dataclass_fields__"):
+            return
+        if isinstance(e, N.Binder) and any(
+                getattr(b, "name", None) == var
+                or var in getattr(b, "names", ()) for b in e.binds):
+            return                       # an inner binder of that name
+        if isinstance(e, N.Index) and isinstance(e.base, N.Name):
+            for pos, a in enumerate(e.args):
+                if isinstance(a, N.Name) and a.id == var:
+                    known(e.base.id, pos)
+        for f in e.__dataclass_fields__:
+            walk(getattr(e, f))
+
+    def known(nm, pos):
+        k = ctx.get(nm)
+        if k is None:
+            if isinstance(modc.get(nm), list):
+                found.setdefault(len(modc[nm]), nm)
+        elif k[0] == "seq":
+            found.setdefault(k[1], nm)
+        elif k[0] == "constv":
+            found.setdefault(len(k[1]), nm)
+        elif k[0] == "constm" and pos < 2:
+            found.setdefault(len(k[1]) if pos == 0 else len(k[1][0]), nm)
+        elif k[0] == "mapdef" and pos < len(k[2]):
+            _, d, names, scope = k
+            if (id(d), pos) not in seen:
+                seen.add((id(d), pos))
+                for n, who in _extents(names[pos], d.body, scope, modc,
+                                       seen).items():
+                    found.setdefault(n, who)
+
+    walk(expr)
+    return found
+
+
+def _extent(var, expr, ctx, modc, where_of):
+    found = _extents(var, expr, ctx, modc)
+    if len(found) != 1:
+        what = ("no array gives it a length" if not found else
+                "its arrays disagree: " + ", ".join(
+                    f"{n} from '{who}'" for n, who in sorted(found.items())))
+        raise Refuse(f"the range of the index '{var}' (in the definition "
+                     f"of '{where_of}') is not determined: {what}")
+    return next(iter(found))
+
+
+def _inline(d, args, scope, ctx, where_of, ienv, modc):
+    """A call to a helper defined in the program: its body is lowered
+    with the arguments in place. Scope is lexical -- the body sees its
+    parameters and its own surroundings, never the caller's indexes."""
+    if d.where:
+        raise Refuse(f"the helper '{d.name}' has a where-block; only a "
+                     f"one-expression helper is inlined (in the "
+                     f"definition of '{where_of}')")
+    if len(args) != len(d.params):
+        raise Refuse(f"'{d.name}' takes {len(d.params)} argument(s), got "
+                     f"{len(args)} (in the definition of '{where_of}')")
+    active = ctx.get("__calls__", ())
+    if d.name in active:
+        raise Refuse(f"the helper '{d.name}' calls itself")
+    inner, at = dict(scope), {}
+    inner["__calls__"] = active + (d.name,)
+    for p, a in zip(d.params, args):
+        v = _fold(a, ctx, ienv, modc)
+        if v is not None:
+            at[p] = v
+        else:
+            inner[p] = ("val", lower(a, ctx, where_of, ienv, modc))
+    return lower(d.body, inner, d.name, at, modc)
+
+
 def lower(expr, ctx, where_of: str, ienv, modc):
     """SEL expression -> op tree (or a list of them, for a vector).
     ctx: name -> ('const', v) | ('constv', [v...]) | ('constm', [[v]])
@@ -287,9 +458,11 @@ def lower(expr, ctx, where_of: str, ienv, modc):
     if isinstance(expr, N.Name):
         if expr.id in ienv:
             return Op("const", float(ienv[expr.id]))
+        k = ctx.get(expr.id)
+        if k is not None and k[0] == "val":
+            return k[1]
         if expr.id in modc:
             return Op("const", float(modc[expr.id]))
-        k = ctx.get(expr.id)
         if k is None:
             raise Refuse(f"unknown name '{expr.id}' in the definition of '{where_of}'")
         if k[0] == "const":
@@ -305,7 +478,8 @@ def lower(expr, ctx, where_of: str, ienv, modc):
             a = lower(expr.left, ctx, where_of, ienv, modc)
             b = lower(expr.right, ctx, where_of, ienv, modc)
             kind = {"+": "add", "-": "sub", "*": "mul"}[expr.op]
-            return _zip2(a, b, lambda x, y: Op(kind, x, y), where_of,
+            mk = _map_op if "__L__" in ctx else Op
+            return _zip2(a, b, lambda x, y: mk(kind, x, y), where_of,
                          f"'{expr.op}'")
         if expr.op == ".":
             a = lower(expr.left, ctx, where_of, ienv, modc)
@@ -392,12 +566,23 @@ def lower(expr, ctx, where_of: str, ienv, modc):
                     for i in range(sh[0])]
         if sh is None:
             v = lower(expr.arg, ctx, where_of, ienv, modc)
-            return _emap(lambda x: Op("mul", mv, x), v)
+            mk = _map_op if "__L__" in ctx else Op
+            return _emap(lambda x: mk("mul", mv, x), v)
         raise Refuse(f"cannot compile the application of "
                      f"'{getattr(expr.fn, 'id', '?')}' (in the definition of "
                      f"'{where_of}'): only a matrix or a scalar applies")
     if isinstance(expr, N.Call):
         fn = expr.fn.id if isinstance(expr.fn, N.Name) else None
+        k = ctx.get(fn)
+        if k is not None and k[0] == "helper":
+            return _inline(k[1], expr.args, k[2], ctx, where_of, ienv, modc)
+        if fn == "mean" and len(expr.args) == 1:
+            a = lower(expr.args[0], ctx, where_of, ienv, modc)
+            sh = _vshape(a)
+            if sh is None or len(sh) != 1:
+                raise Refuse(f"mean takes one vector (in the definition "
+                             f"of '{where_of}')")
+            return Op("mul", _sumtree(list(a)), Op("const", 1.0 / sh[0]))
         if fn == "sqrt" and len(expr.args) == 1:
             c = _fold(expr.args[0], ctx, ienv, modc)
             if c is not None:
@@ -434,8 +619,9 @@ def lower(expr, ctx, where_of: str, ienv, modc):
         binds = expr.binds
         if len(binds) == 1 and isinstance(binds[0], N.BindVar) \
                 and ctx.get("__L__") is not None:
-            # a bare +[j] in a map: the positions, 0..L-1
-            lo, hi, bname = 0, ctx["__L__"] - 1, binds[0].name
+            # a bare +[j] in a map runs over the arrays it indexes
+            bname = binds[0].name
+            lo, hi = 0, _extent(bname, expr.body, ctx, modc, where_of) - 1
         elif len(binds) == 1 and isinstance(binds[0], N.BindIn):
             b = binds[0]
             lo, hi = _domain(b, ctx, ienv, modc, where_of)
@@ -448,11 +634,27 @@ def lower(expr, ctx, where_of: str, ienv, modc):
             ienv2 = dict(ienv)
             ienv2[bname] = e
             t_ = lower(expr.body, ctx, where_of, ienv2, modc)
-            if _shape(t_) is not None:
+            if _shape(t_) is not None and "__L__" not in ctx:
                 raise Refuse(f"a sum's body must be scalar (in the "
                              f"definition of '{where_of}')")
             terms.append(t_)
-        return _sumtree(terms)
+        if "__L__" not in ctx:
+            return _sumtree(terms)
+        shapes = {_vshape(t_) for t_ in terms}
+        if len(shapes) != 1:
+            raise Refuse(f"a sum's body must keep one shape (in the "
+                         f"definition of '{where_of}')")
+
+        def total(ops):
+            live = [o for o in ops if not _is_const(o, 0.0)]
+            return _sumtree(live) if live else Op("const", 0.0)
+        sh = next(iter(shapes))
+        if sh is None:
+            return total(terms)
+        if len(sh) != 1:
+            raise Refuse(f"a sum's body must be a scalar or a vector (in "
+                         f"the definition of '{where_of}')")
+        return [total([t_[e] for t_ in terms]) for e in range(sh[0])]
     if isinstance(expr, N.Binder) and getattr(expr, "kind", None) == "E":
         # E[j ~ %[j; tau] score] value: the softmin expectation over
         # positions -- attention's weighted sum (THESIS.md T1). SEL's
@@ -492,7 +694,8 @@ def lower(expr, ctx, where_of: str, ienv, modc):
                          f"positive constant (in the definition of "
                          f"'{where_of}')")
         scores, vals = [], []
-        for e in range(L_):
+        for e in range(_extent(j, (dist.body, expr.body), ctx, modc,
+                               where_of)):
             ienv2 = dict(ienv)
             ienv2[j] = e
             s_ = lower(dist.body, ctx, where_of, ienv2, modc)
@@ -501,6 +704,10 @@ def lower(expr, ctx, where_of: str, ienv, modc):
                              f"position (in the definition of "
                              f"'{where_of}')")
             scores.append(s_)
+        keep, scores = _drop_masked(scores, ctx["__lim__"], tau)
+        for e in keep:
+            ienv2 = dict(ienv)
+            ienv2[j] = e
             vals.append(lower(expr.body, ctx, where_of, ienv2, modc))
         m = scores[0]
         for s_ in scores[1:]:
@@ -655,8 +862,11 @@ def _module_consts(mod):
                 n_ = _fold(b.args[2], {}, {}, out)
                 if None not in (a0, a1, n_) and n_ == int(n_) and n_ >= 1:
                     n_ = int(n_)
-                    out[d.name] = [a0 + (a1 - a0) * k / (n_ - 1)
-                                   for k in range(n_)] if n_ > 1 else [a0]
+                    # sel's own grid, rounding included: its points can
+                    # miss an integer by one ulp, which flips a mask's
+                    # comparison, and SEL's answer is the meaning
+                    out[d.name] = [float(x) for x in
+                                   _SEL_BUILTINS["linspace"](a0, a1, n_)]
     return out
 
 
@@ -1012,7 +1222,7 @@ def _map_read(name: str, pos: tuple, ctx, modc):
     position refuse by name (reads across positions are a DAG and
     unroll -- a positional recurrence y[i] = f(y[i-1]) compiles as a
     combinational chain)."""
-    memo = ctx["__memo__"]
+    memo = ctx[name][3]["__memo__"]
     key = (name,) + pos
     if key in memo:
         if memo[key] is None:
@@ -1020,8 +1230,8 @@ def _map_read(name: str, pos: tuple, ctx, modc):
                          "same position")
         return memo[key]
     memo[key] = None
-    _, d, idxnames = ctx[name]
-    memo[key] = lower(d.body, ctx, name,
+    _, d, idxnames, scope = ctx[name]
+    memo[key] = lower(d.body, scope, name,
                       dict(zip(idxnames, pos)), modc)
     return memo[key]
 
@@ -1072,7 +1282,11 @@ def read_map_function(src: str, fn_name: str, seq: dict, consts: dict,
         raise Refuse(f"the sidecar maps '{want}' but '{fn_name}' takes "
                      f"'{seq_name}'")
 
-    ctx = {"__t__": ("map", None), "__L__": L, "__memo__": {}}
+    # two scopes: the program's, for masks and helpers defined beside
+    # the function, and the function's own, which extends it
+    outer = {"__t__": ("map", None), "__L__": L, "__memo__": {},
+             "__folds__": {}, "__lim__": float(1 << (width - frac - 1))}
+    ctx = {}
     for c, v in consts.items():
         if isinstance(v, (list, tuple)) and v \
                 and isinstance(v[0], (list, tuple)):
@@ -1081,6 +1295,25 @@ def read_map_function(src: str, fn_name: str, seq: dict, consts: dict,
             ctx[c] = ("constv", [float(x) for x in v])
         else:
             ctx[c] = ("const", float(v))
+    own = set(sizes) | set(learned)
+    outer.update({c: k for c, k in ctx.items() if c not in own})
+
+    # program-level positional definitions (a causal mask M[i, j] and
+    # the like) and one-expression helpers are readable from inside the
+    # map; a mask's body folds, or refuses by name
+    for d in mod:
+        nm = getattr(d, "name", None)
+        if nm is None or nm in outer or isinstance(d, N.Module) or d is fn:
+            continue
+        index, params = getattr(d, "index", None), getattr(d, "params", None)
+        if (params is None and index is not None and 1 <= len(index) <= 2
+                and all(isinstance(ix, N.Name) for ix in index)):
+            outer[nm] = ("mapdef", d, tuple(ix.id for ix in index), outer)
+        elif params and index is None and all(
+                isinstance(p, str) for p in params):
+            outer[nm] = ("helper", d, outer)
+    ctx = {**outer, **ctx, "__memo__": {}, "__folds__": {}}
+
     for nm in sizes:
         if _fold(N.Name(nm), ctx, {}, modc) is None:
             raise Refuse(f"the size parameter '{nm}' of '{fn_name}' "
@@ -1091,18 +1324,6 @@ def read_map_function(src: str, fn_name: str, seq: dict, consts: dict,
                          "must be a constant matrix or vector in the "
                          "sidecar (trained weights are data here)")
     ctx[seq_name] = ("seq", L, dm, seq_name)
-
-    # program-level positional definitions (a causal mask M[i, j] and
-    # the like) are readable from inside the map when their indexes
-    # fold -- their bodies fold through pos/linspace or refuse by name
-    for d in mod:
-        if (getattr(d, "params", None) is None
-                and getattr(d, "index", None) is not None
-                and getattr(d, "name", None) is not None
-                and d.name not in ctx
-                and 1 <= len(d.index) <= 2
-                and all(isinstance(ix, N.Name) for ix in d.index)):
-            ctx[d.name] = ("mapdef", d, tuple(ix.id for ix in d.index))
 
     for d in wdefs:
         if d.params is not None:
@@ -1116,7 +1337,7 @@ def read_map_function(src: str, fn_name: str, seq: dict, consts: dict,
                              "and does not fold to a constant")
             ctx[d.name] = ("const", v)
         elif len(d.index) == 1 and isinstance(d.index[0], N.Name):
-            ctx[d.name] = ("mapdef", d, (d.index[0].id,))
+            ctx[d.name] = ("mapdef", d, (d.index[0].id,), ctx)
         else:
             raise Refuse(f"'{d.name}' (in '{fn_name}') must be indexed "
                          "by one position")
@@ -1127,7 +1348,8 @@ def read_map_function(src: str, fn_name: str, seq: dict, consts: dict,
                      "positional definitions")
 
     reg_ops, odim = [], None
-    for i in range(L):
+    _, od, (oi,), _ = ctx[out.id]
+    for i in range(_extent(oi, od.body, ctx, modc, out.id)):
         v = _map_read(out.id, (i,), ctx, modc)
         sh = _shape(v)
         if odim is None:
