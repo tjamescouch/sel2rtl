@@ -152,11 +152,22 @@ subset of them.
 Pick one real execution technique. Cached decoding is the suggested
 one.
 
-- [ ] It is expressed in a schedule or sidecar, with the .sel model
+- [x] It is expressed in a schedule or sidecar, with the .sel model
   unchanged.
-- [ ] The number of compiler changes it needed is written down. Zero
+  Status 2026-12-19: sel examples/files/transformer/decode.py decodes
+  a growing context with a k/v cache replayed from the witness's
+  qualified module parameters; transformer.sel is untouched and
+  REFEREES every step (the causal mask makes a padded window exact at
+  real positions; cached logits match net() to 4e-16). 12 positions
+  evaluated against the model's 84 for the same six tokens. Pinned in
+  tests/test_transformer.py. The technique's boundary is stated and
+  is the model's, not the schedule's: the cache holds while the
+  context GROWS; a sliding window re-positions every token under
+  learned absolute positions, so there it is semantically void.
+- [x] The number of compiler changes it needed is written down. Zero
   is a pass. More than zero is a finding: it means the schedule layer
   needs designing before more techniques are added.
+  Status 2026-12-19: ZERO compiler changes.
 
 Today: the `via ...` line and the sidecar are a partial split. Not
 tested against a real technique.
