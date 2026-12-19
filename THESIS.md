@@ -1,0 +1,187 @@
+# THESIS.md — what "done" means
+
+Status as of 18 Dec 2026, against sel2rtl 6e12ba6. Written from an
+outside read of sel, sellab and sel2rtl. Thresholds marked (proposed)
+are suggestions to argue about, not measurements.
+
+## The thesis
+
+SEL is a closed, analyzable language in which a model and its training
+step are stated from primitives, and one compiler lowers both to
+verified hardware, with no per-architecture code.
+
+The claim is about analyzability, not line count. Attention in
+jax.numpy is also ~20 lines; what it cannot offer is a complete syntax
+tree a tool can read, refuse, prove things about, and lower whole.
+
+## How to read this file
+
+Each criterion has an ID, a check a machine can run, and today's
+status. A criterion is met only when its check runs in CI. "It worked
+on my machine once" is not met.
+
+- Core (T1–T4): the thesis itself. All four must hold to claim it.
+- Practical (T5–T6): the thesis is useful, not only true.
+- Hardware (T7–T9): the thesis survives contact with a board and a
+  cell library.
+
+## Core
+
+### T1. Attention compiles from source
+
+`attn` in sel/examples/files/transformer/transformer.sel goes through
+slice with a sidecar and nothing else.
+
+- [ ] docs/slice_survey.md shows transformer/transformer.sel | attn as
+  compiles. Today: refused (same-step helper).
+- [ ] slice lowers exp, division by a signal, and a map over positions
+  (indexed families). Today: all three refused by name.
+- [ ] The slice-built block agrees with SEL's float answer within its
+  sidecar bound, and with the hand-written block4 within the same
+  bound.
+- [ ] The survey headline moves off 0 of 19 compiling as spelled.
+  Target: at least the attention and router families (proposed).
+
+Not met by: adding a new hand-written emitter. That is the new
+`Transformer()` approach this thesis argues against.
+
+### T2. The training step is derived, not written
+
+Given an objective and a solver line, the compiler produces the update
+recurrence. Nobody types `w[t] = w[t-1] - lr * ...`.
+
+- [x] Derived LMS from `@[w] E (w . x - y)^2` + a gradient-step solver
+  is bit-identical to today's hand-written learnvec.sel build.
+  Status 2026-12-19: sel2rtl.derive takes the objective through SEL's
+  own parser, differentiates the syntax tree, and folds the square's
+  factor into the step exactly (sgd(0.025) -> the hand-written 0.05).
+  src/example_derived.py (in CI) asserts the derived build's Verilog
+  equals the hand-written lms4.v and gd_learner.v text (module name
+  aside) and the integer traces are identical over 601 steps; a wrong
+  step size must NOT match, and a cube or a self-product is refused by
+  name.
+- [ ] A network with one hidden ReLU layer learns on-stream from a
+  derived update, and re-learns a mid-stream target change (the same
+  test the linear learners pass today).
+- [x] The tool emits the derived recurrence as a .sel file, so SEL
+  itself runs it as the float referee. Status 2026-12-19: the derived
+  out/<name>_d.sel is the build input; the float check runs SEL on it.
+
+Today: every learner's update is written by hand in the source.
+
+### T3. The language is closed
+
+Every hardware build is a .sel file plus a sidecar. No example driver
+emits Verilog.
+
+- [ ] A CI check fails if any file other than src/sel2rtl/slice.py
+  writes design Verilog (testbench generators such as
+  boards/icesugar-pro/gen_tb.py are exempt). Today these do:
+  src/example_attention.py, src/example_pairs.py, src/example_block.py,
+  src/example_pendulum.py, src/primitives_layernorm.py, and inside the
+  package src/sel2rtl/mlp.py and src/sel2rtl/block_seq.py.
+  Status 2026-12-19: src/check_closed.py runs in CI -- any NEW emitter
+  fails the build, and the seven above sit on a burn-down list that may
+  only shrink (a stale entry fails too). The box closes when the list
+  is empty.
+- [ ] Each hand-written emitter is either deleted or kept only as an
+  independent cross-check of the slice build.
+- [ ] Every refusal has a name and a test. Today: true for slice; keep
+  it true as the subset grows.
+
+### T4. The checks scale with the subset
+
+Each new construct arrives with all of the existing referees, not a
+subset of them.
+
+- [ ] Integer reference, Icarus, and SEL float check on every build.
+- [ ] yosys + z3 next-state equivalence on every build, or a named
+  gap. Today: the sine-table build is the one named gap. exp and the
+  divider must not become silent second and third gaps.
+- [ ] No-overflow: proved, or refused by register with the reason.
+- [ ] A planted one-LSB bug in each new primitive is caught. No
+  planted bug, no credit for the check.
+
+## Practical
+
+### T5. No tax for being declarative
+
+- [ ] The SEL transformer and a hand-written jax.numpy equivalent,
+  same task, same seed policy: held-out loss matches within noise, and
+  wall-clock training time is within 1.5x (proposed).
+- [ ] The comparison script lives in the sel repo and runs in CI.
+
+Today: not measured.
+
+### T6. "How" is separate from "what"
+
+Pick one real execution technique. Cached decoding is the suggested
+one.
+
+- [ ] It is expressed in a schedule or sidecar, with the .sel model
+  unchanged.
+- [ ] The number of compiler changes it needed is written down. Zero
+  is a pass. More than zero is a finding: it means the schedule layer
+  needs designing before more techniques are added.
+
+Today: the `via ...` line and the sidecar are a partial split. Not
+tested against a real technique.
+
+## Hardware
+
+### T7. A learner runs on the physical board
+
+- [ ] The transformer block returns reference logits over UART from
+  the iCESugar-Pro. Today: placed and routed, never run on hardware.
+- [ ] A learner (retimed or interleaved) runs from a PLL clock at its
+  measured rate, and its on-chip checksum equals the integer
+  reference's.
+
+### T8. The same design passes an open ASIC flow
+
+Fabrication is optional. A clean layout is the evidence.
+
+- [ ] One learner goes through LibreLane on an open PDK to a layout
+  with clean DRC and LVS.
+- [ ] Gate-level simulation of that netlist is bit-exact against the
+  integer reference.
+- [ ] Tables are ROM or logic and memories are macros; nothing relies
+  on FPGA-style inferred arrays.
+
+### T9. An honest baseline
+
+- [ ] The same small model through one existing neural-network
+  hardware flow. Area, clock rate and verification coverage are
+  reported side by side, win or lose.
+
+## What would falsify the thesis
+
+Write these down now so they cannot be explained away later.
+
+- Each new architecture needs slice changes beyond adding a primitive.
+- Derived updates (T2) need per-model hints to come out right.
+- The equivalence or float checks have to be weakened to admit exp,
+  division or maps.
+- T5 shows a large slowdown that only per-model tuning removes.
+
+Any one of these means the claim shrinks to "a verified compiler for
+clocked recurrences, plus generators". That is still a real result; it
+is a different one.
+
+## What is not being claimed
+
+- That SEL is shorter than Python in a way that matters.
+- That an FPGA or small ASIC learner competes with GPUs on large
+  models.
+- That learners get no-overflow proofs. They are refused today, for a
+  sound reason.
+- Any market interface, venue or latency figure.
+
+## Suggested order
+
+1. T3's CI check (cheap; makes the gap visible on every push).
+2. T2's first box (derived LMS, bit-identical to the hand-written one).
+3. T1 primitives: exp, then division, then maps.
+4. T7 first box (logits off the board).
+5. T5, T6.
+6. T2's ReLU learner, then T7's learner, T8, T9.

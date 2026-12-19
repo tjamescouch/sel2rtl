@@ -57,11 +57,13 @@ Every function with a recurrence in `sel/examples/files` (81 files), fed to slic
 | fir8_p | post-training | Q6.10 | 301 | 9 | 9 | 0.0026 | 8 | 105 | 135 |
 | fir8 | post-training | Q6.10 | 301 | 1 | 9 | 0.0026 | 8 | 62 | 80 |
 | gd_learner16 | pre-training | Q6.10 | 601 | 2 | 8 | 0.0076 | 6 | 33 | 42 |
+| gd_learner_d | pre-training | Q8.16 | 601 | 2 | 8 | 8.5e-05 | -- | -- | -- |
 | gd_learner | pre-training | Q8.16 | 601 | 2 | 8 | 8.5e-05 | 20 | 24 | 30 |
 | kelly | post-training | Q6.18 | 65 | 1 | 6 | 0.00011 | 8 | 27 | 35 |
 | lmp14 | pre-training | Q8.16 | 1001 | 8 | 37 | 0.00073 | -- | -- | -- |
 | lmp5 | pre-training | Q8.16 | 2000 | 10 | 58 | 0.00027 | -- | -- | -- |
 | lms416 | pre-training | Q6.10 | 601 | 4 | 24 | 0.004 | 12 | 29 | 36 |
+| lms4_d | pre-training | Q8.16 | 601 | 4 | 24 | 6.2e-05 | -- | -- | -- |
 | lms4_p | pre-training | Q8.16 | 601 | 9 | 12 | 9.2e-05 | 40 | does not fit | 69 |
 | lms4 | pre-training | Q8.16 | 601 | 4 | 24 | 6.2e-05 | 40 | does not fit | 27 |
 | pll_loop | post-training | Q8.16 | 401 | 2 | 4 | 0.0053 | 8 | 27 | 39 |
