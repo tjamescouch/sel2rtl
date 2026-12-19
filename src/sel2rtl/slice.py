@@ -414,6 +414,200 @@ def _stream_decl(s):
     return s["name"], int(s["size"])
 
 
+def _has_reg(op, memo=None):
+    if memo is None:
+        memo = {}
+    if id(op) in memo:
+        return memo[id(op)]
+    if op.kind == "reg":
+        r = True
+    else:
+        r = any(_has_reg(ch, memo) for ch in (op.a, op.b)
+                if hasattr(ch, "kind"))
+    memo[id(op)] = r
+    return r
+
+
+def _has_mul(op):
+    if op.kind == "mul":
+        return True
+    return any(_has_mul(ch) for ch in (op.a, op.b) if hasattr(ch, "kind"))
+
+
+def pipeline_rewrite(d: Design, stages: int):
+    """Insert registers on paths OUTSIDE every feedback loop: each
+    feed-forward multiply (no register anywhere under it) becomes its
+    own register, and every other feed-forward stream read gains one
+    tick of delay, so the whole feed-forward contribution arrives
+    exactly one clock later and the loop arithmetic is untouched. A
+    rewrite of the recurrence, not of the Verilog: the retimed graph
+    is ordinary state, so the reference run, the emitted RTL, the
+    yosys/z3 proof and SEL's own float answer (over the rendered
+    retimed program) all apply unchanged. Returns (new Design,
+    latency dict: register -> stream -> clocks)."""
+    if stages != 2:
+        raise Refuse(f"pipeline stages: {stages} is not supported -- the "
+                     "one supported cut is stages: 2, a register at every "
+                     "feed-forward multiply; a deeper feedback loop wants "
+                     "the recurrence retimed instead (one multiply per "
+                     "register) or streams interleaved")
+    memo = {}
+    new_regs: list = []
+    counter = [0]
+    touched: set = set()           # streams whose path gained the tick
+
+    def ff(op):
+        # op is pure feed-forward (no reg beneath): delay it one tick
+        if op.kind == "const":
+            return op
+        if op.kind == "in":
+            touched.add(op.a)
+            return Op("in", op.a, (op.b or 0) + 1)
+        if op.kind == "mul":
+            for ch in (op.a, op.b):
+                if hasattr(ch, "kind") and _has_mul(ch):
+                    raise Refuse(
+                        "a feed-forward multiply sits under another "
+                        "multiply: the stages: 2 cut registers each "
+                        "multiply once and cannot balance a deeper "
+                        "chain -- retime the recurrence instead")
+            if id(op) in memo:
+                return memo[id(op)]
+            counter[0] += 1
+            rname = f"ff_{counter[0]}"
+            new_regs.append((rname, op, 0.0))
+            for leaf in _ff_streams(op):
+                touched.add(leaf)
+            out = Op("reg", rname, 0)
+            memo[id(op)] = out
+            return out
+        return Op(op.kind,
+                  ff(op.a) if hasattr(op.a, "kind") else op.a,
+                  ff(op.b) if hasattr(op.b, "kind") else op.b)
+
+    def _ff_streams(op):
+        if op.kind == "in":
+            yield op.a
+        for ch in (op.a, op.b):
+            if hasattr(ch, "kind"):
+                yield from _ff_streams(ch)
+
+    def spine(op):
+        # the loop part: keep timing, treat reg-free children as FF
+        if not _has_reg(op):
+            return ff(op)
+        if op.kind == "reg":
+            return op
+        return Op(op.kind,
+                  spine(op.a) if hasattr(op.a, "kind") else op.a,
+                  spine(op.b) if hasattr(op.b, "kind") else op.b)
+
+    regs = []
+    latency = {}
+    for n, op, b in d.regs:
+        before = set(touched)
+        nop = spine(op) if _has_reg(op) else ff(op)
+        regs.append((n, nop, b))
+        gained = {s for s in touched - before}
+        lat = {}
+        for sname in d.sdelay.keys() | set(d.streams):
+            base = sname.split("__")[0]
+            lat[base] = 2 if base in {g.split("__")[0] for g in gained}                 else lat.get(base, 1)
+        latency[n] = lat
+    if not new_regs:
+        closer = d.regs[0][0] if d.regs else "?"
+        raise Refuse(
+            f"the requested pipeline cut falls inside the feedback loop "
+            f"closed by '{closer}': every multiply sits on a path through "
+            f"a register, so there is no feed-forward logic to cut -- "
+            f"retime the recurrence itself (one multiply per register, "
+            f"see examples_slice/bhedge_p.sel) or interleave streams")
+    regs += new_regs
+    # delays changed: recompute the stream and register delay lines
+    sdelay: dict = {}
+    rdelay: dict = {}
+    regnames = {n for n, _, _ in regs}
+
+    def scan(op):
+        if op.kind == "in" and (op.b or 0) > 0:
+            sdelay[op.a] = max(sdelay.get(op.a, 0), op.b)
+        if op.kind == "reg" and (op.b or 0) > 0:
+            rdelay[op.a] = max(rdelay.get(op.a, 0), op.b)
+        for ch in (op.a, op.b):
+            if hasattr(ch, "kind"):
+                scan(ch)
+
+    for _, op, _ in regs:
+        scan(op)
+    nd = Design(name=d.name, width=d.width, frac=d.frac,
+                streams=d.streams, consts=d.consts, regs=regs,
+                sdelay=sdelay, rdelay=rdelay, src=d.src)
+    assert regnames >= set(rdelay), (regnames, rdelay)
+    return nd, latency
+
+
+def render_retimed_sel(d: Design, fn_name: str, params: list,
+                       steps: int, out_reg: str) -> str:
+    """The retimed recurrence as SEL source, so SEL itself referees the
+    pipelined build: the float check runs THIS program, not the
+    original, and the stated latency is in the program's own text."""
+    def r(op):
+        if op.kind == "const":
+            return repr(float(op.a))
+        if op.kind == "in":
+            return f"{op.a.split('__')[0]}"                    f"{'[' + _ix(op.a) + ']' if '__' in op.a else ''}"                    f"[t-{1 + (op.b or 0)}]" if False else                    _stream_ref(op)
+        if op.kind == "reg":
+            return f"{_nm(op.a)}[t-{1 + (op.b or 0)}]"
+        if op.kind == "add":
+            return f"({r(op.a)} + {r(op.b)})"
+        if op.kind == "sub":
+            return f"({r(op.a)} - {r(op.b)})"
+        if op.kind == "mul":
+            return f"({r(op.a)} * {r(op.b)})"
+        if op.kind == "neg":
+            return f"(0.0 - {r(op.a)})"
+        if op.kind == "relu":
+            return f"relu({r(op.a)})"
+        if op.kind == "sin":
+            return f"sin({r(op.a)})"
+        raise Refuse(f"cannot render '{op.kind}' back to SEL")
+
+    def _stream_ref(op):
+        if "__" in op.a:
+            raise Refuse("a vector stream read cannot yet be rendered "
+                         "back to SEL; pipelining covers scalar-stream "
+                         "builds today")
+        return f"{op.a}[t-{1 + (op.b or 0)}]"
+
+    def _nm(n):
+        return n.replace("__", "_")
+
+    lines = [f"-- retimed by slice (pipeline stages: 2): the feed-forward",
+             f"-- multiplies are registers, so their contribution arrives",
+             f"-- one clock later; SEL runs THIS program as the referee.",
+             f"N = {steps - 1}", "",
+             f"{fn_name}({', '.join(params)}) = {_nm(out_reg)}"]
+    def _reads_self(op, n):
+        if op.kind == "reg" and op.a == n:
+            return True
+        return any(_reads_self(ch, n) for ch in (op.a, op.b)
+                   if hasattr(ch, "kind"))
+
+    kw = "where"
+    for n, op, _ in d.regs:
+        # SEL's price of admission: a definition that reads none of its
+        # own past is a map, not a recurrence (see fir.sel) -- the new
+        # feed-forward registers pay it with an explicit 0.0 * self
+        body = r(op)
+        if not _reads_self(op, n):
+            body = f"0.0 * {_nm(n)}[t-1] + {body}"
+        lines.append(f"  {kw} {_nm(n)}[t: 0..N] = {body}")
+        kw = "     "
+    for n, _, b in d.regs:
+        lines.append(f"        {_nm(n)}[0] = {repr(float(b))}")
+    return "\n".join(lines) + "\n"
+
+
 def read_function(src: str, fn_name: str, streams: list, consts: dict,
                   width: int, frac: int, name: str) -> Design:
     mod = parse(src)
@@ -987,6 +1181,23 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
     stream_vals = _flatten_streams(sidecar["streams"], data)
     steps = len(next(iter(stream_vals.values())))
 
+    # pipeline: registers on the feed-forward paths, as a rewrite of
+    # the RECURRENCE -- the retimed program is rendered back to SEL and
+    # SEL referees that program, so every downstream check (reference,
+    # RTL, proofs, float answer) sees the same machine
+    latency = None
+    if "pipeline" in sidecar:
+        d, latency = pipeline_rewrite(
+            d, int(sidecar["pipeline"].get("stages", 2)))
+        import re as _re
+        call_t = sidecar["float_check"]["call"]
+        params = [a.strip().strip("{}") for a in
+                  call_t[call_t.index("(") + 1:call_t.rindex(")")]
+                  .split(",")]
+        src = render_retimed_sel(d, sidecar["function"], params, steps,
+                                 sidecar["float_check"]["register"])
+        (out_dir / f"{name}_retimed.sel").write_text(src)
+
     # nothing baked in or fed in may overflow the word (F60)
     lim = 1 << (w - 1)
     def _flat(v):
@@ -1095,6 +1306,14 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
               "max_error_vs_sel": err, "error_bound": bound,
               "max_error_vs_float": reg_errs,
               "registers": [n for n, _, _ in d.regs]}
+    if latency is not None:
+        report["pipeline"] = {
+            "stages": int(sidecar["pipeline"].get("stages", 2)),
+            "retimed_sel": f"{name}_retimed.sel",
+            "latency_clocks": latency,
+            "note": "latency in clocks from each stream to each "
+                    "original register; the float check ran SEL on "
+                    "the rendered retimed program"}
     if w > 18:
         report["width_warning"] = (
             f"a {w}-bit multiply costs {blocks} 18x18 blocks on ECP5 "

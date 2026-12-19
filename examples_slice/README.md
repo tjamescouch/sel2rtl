@@ -57,6 +57,7 @@ quality side, `src/example_fmax.py` the clock side.
 |---|---|---|
 | `bhedge_p` | [`bhedge_p.sel`](bhedge_p.sel) | the retimed hedge: same sidecar bound (7.7e-5 vs SEL), re-tracks the flip, hedged-book variance within 10% of `bhedge`'s on the same stream (+2% measured); 92 vs 35 MHz on the 85F speed 8 (>= 2x asserted); a step size that makes the delayed loop diverge (lr=20) is refused by the float check |
 | `lms4_p` | [`learnvec_p.sel`](learnvec_p.sel) | the retimed vector LMS: 9 registers, re-learns the mid-stream target flip to the same tolerances; 69 vs 27 MHz on the 85F speed 8 (>= 2x asserted) |
+| `fir8_p` | [`fir.sel`](fir.sel) + [`fir_p.json`](fir_p.json) | the same cut done FOR you on feed-forward logic: `"pipeline": {"stages": 2}` in the sidecar registers every feed-forward multiply as a rewrite of the recurrence -- slice renders the retimed program back to SEL (`out/fir8_p_retimed.sel`) and SEL referees THAT program; latency x->y stated as 2 clocks in the report; 105 vs 62 MHz on the 25F speed 6; a cut inside a feedback loop is refused naming the register that closes it |
 
 The idiom, for writing your own:
 
@@ -73,6 +74,15 @@ The idiom, for writing your own:
   - **the delay is an algorithm change**: delayed LMS has the same
     fixed point but a smaller stable step-size range; pick `lr` with
     the float check, which catches a diverging loop at build time.
+
+For purely feed-forward logic (a filter's taps, a plant's input
+matrix) the sidecar does the cut mechanically: `"pipeline":
+{"stages": 2}` registers each feed-forward multiply. A feedback
+loop cannot be pipelined this way -- the update needs its own result
+one tick later -- so a cut that falls inside one is refused naming
+the register that closes it, and the answer is the retimed
+recurrence above (or interleaving independent streams, which is
+item 6's trade).
 
 ## The proved/refused boundary
 

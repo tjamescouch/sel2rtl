@@ -40,7 +40,7 @@ OUT = HERE.parent / "out"
 # attention examples are out of scope -- neither is clock-rate bound
 BUILDS = ["fir8", "ss2", "lms4", "lms416", "gd_learner", "gd_learner16",
           "kelly", "ewma", "ewma16", "bhedge", "bhedge18", "bhedge_p",
-          "lms4_p", "pll_loop"]
+          "lms4_p", "fir8_p", "pll_loop"]
 
 # a retimed build must at least DOUBLE its original's clock; asserted
 # on the 85F-8, the part every build fits (example_retimed.py builds
@@ -61,7 +61,7 @@ SEEDS = [1, 2, 3]
 FLOORS = {
     "fir8": 52, "ss2": 55, "lms4": 22, "lms416": 24,
     "gd_learner": 20, "gd_learner16": 27, "kelly": 23, "bhedge18": 28,
-    "bhedge_p": 50, "lms4_p": 45,
+    "bhedge_p": 50, "lms4_p": 45, "fir8_p": 85,
     "ewma": 50, "ewma16": 56, "bhedge": 22, "pll_loop": 23,
 }
 

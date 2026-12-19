@@ -45,6 +45,7 @@ BUILDS = [
     ("bhedge.json", "bhedge.sel", "bhedge18", (18, 14)),
     ("bhedge_p.json", "bhedge_p.sel", "bhedge_p", None),
     ("learnvec_p.json", "learnvec_p.sel", "lms4_p", None),
+    ("fir_p.json", "fir.sel", "fir8_p", None),
     ("pll.json", "pll.sel", "pll_loop", None),   # expected gap: sin LUT
 ]
 
@@ -59,8 +60,11 @@ def design_for(sc_name, sel_name, build, fmt):
         raise SystemExit(f"{build}: run the build drivers first")
     w, f = fmt or (int(sidecar["format"]["width"]),
                    int(sidecar["format"]["fraction"]))
-    return sl.read_function((EX / sel_name).read_text(), sidecar["function"],
-                            sidecar["streams"], consts, w, f, build)
+    d = sl.read_function((EX / sel_name).read_text(), sidecar["function"],
+                         sidecar["streams"], consts, w, f, build)
+    if "pipeline" in sidecar:
+        d, _ = sl.pipeline_rewrite(d, int(sidecar["pipeline"]["stages"]))
+    return d
 
 
 def main():

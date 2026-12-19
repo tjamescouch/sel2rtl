@@ -130,8 +130,45 @@ def main():
           f"{[round(e, 2) for e in end]} (true {wa} -> {wb})")
     fin.icarus("lms4_p", "RTL OK")
 
+    # ------------------------- pipelining as a sidecar option (fir8_p)
+    # "pipeline": {"stages": 2} does the same cut mechanically: every
+    # feed-forward multiply becomes a register, as a rewrite of the
+    # RECURRENCE -- slice renders the retimed program back to SEL and
+    # SEL referees THAT program, so the stated latency is in its text
+    fdata = es.fir_data()
+    fsc = json.loads((EX / "fir_p.json").read_text())
+    frep = sl.build(EX / "fir.sel", fsc, OUT, fdata)
+    assert frep["pipeline"]["latency_clocks"]["y"]["x"] == 2, frep["pipeline"]
+    assert (OUT / "fir8_p_retimed.sel").exists()
+    print(f"fir8_p: pipelined by sidecar, latency x->y "
+          f"{frep['pipeline']['latency_clocks']['y']['x']} clocks, "
+          f"max error vs SEL(retimed) {frep['max_error_vs_sel']:.2g} "
+          f"(bound {frep['error_bound']}); the retimed program is "
+          f"out/fir8_p_retimed.sel")
+    fin.icarus("fir8_p", "RTL OK")
+
+    # a cut inside a feedback loop is refused, naming the register
+    sc_loop = json.loads((EX / "bhedge.json").read_text())
+    sc_loop["name"] = "bhedge_loopcut"
+    sc_loop["pipeline"] = {"stages": 2}
+    try:
+        sl.build(EX / "bhedge.sel", sc_loop, OUT, fin.bhedge_data())
+        raise SystemExit("a pipeline cut inside bhedge's loop was "
+                         "not refused")
+    except sl.Refuse as e:
+        assert "feedback loop" in str(e) and "'b'" in str(e), str(e)
+        print(f"refused, as it must be: {str(e)[:100]}...")
+    try:
+        sl.build(EX / "fir.sel", {**fsc, "name": "fir8_p3",
+                                  "pipeline": {"stages": 3}}, OUT, fdata)
+        raise SystemExit("stages: 3 was not refused")
+    except sl.Refuse as e:
+        assert "stages: 3" in str(e), str(e)
+        print("stages: 3 refused by name (the one supported cut is 2)")
+
     print("\nboth retimed learners hold the original's bound and "
-          "re-track the flip; the clock-rate claim is example_fmax.py's")
+          "re-track the flip; fir8_p pipelines by sidecar with its "
+          "latency stated; the clock-rate claim is example_fmax.py's")
 
 
 if __name__ == "__main__":

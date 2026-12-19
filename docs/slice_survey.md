@@ -52,6 +52,7 @@ Every function with a recurrence in `sel/examples/files` (81 files), fed to slic
 | dispatch14 | pre-training | Q8.16 | 256 | 6 | 16 | 5.1e-05 | -- | -- | -- |
 | ewma16 | post-training | Q6.10 | 601 | 1 | 1 | 0.0015 | 1 | 77 | 99 |
 | ewma | post-training | Q8.16 | 601 | 1 | 1 | 2.8e-05 | 2 | 62 | 81 |
+| fir8_p | post-training | Q6.10 | 301 | 9 | 9 | 0.0026 | 8 | 105 | 135 |
 | fir8 | post-training | Q6.10 | 301 | 1 | 9 | 0.0026 | 8 | 62 | 80 |
 | gd_learner16 | pre-training | Q6.10 | 601 | 2 | 8 | 0.0076 | 6 | 33 | 42 |
 | gd_learner | pre-training | Q8.16 | 601 | 2 | 8 | 8.5e-05 | 20 | 24 | 30 |
