@@ -35,6 +35,7 @@ import tempfile
 
 
 from sel2rtl import slice as sl  # noqa: E402
+from sel2rtl.tools import need  # noqa: E402
 
 
 def _bv(v: int, w: int) -> str:
@@ -232,7 +233,7 @@ def prove_emitter(name: str, verilog: str, d) -> dict:
                 "verdict": "clock edge: every always block must be "
                            "@(posedge clk); yosys's transition relation "
                            "abstracts the edge, so it is checked on the text"}
-    if shutil.which("yosys") is None:
+    if need("yosys", f"{name}: emitted Verilog == op graph") is None:
         return {"name": name, "status": "skipped", "why": "yosys not installed"}
     with tempfile.TemporaryDirectory() as td:
         tdp = pathlib.Path(td)

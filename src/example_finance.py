@@ -23,8 +23,6 @@ Checks, in the order that matters:
 import json
 import pathlib
 import re
-import shutil
-import subprocess
 import sys
 
 import numpy as np
@@ -36,24 +34,11 @@ OUT = ROOT / "out"
 
 sys.path.insert(0, str(HERE))
 from sel2rtl import slice as sl  # noqa: E402
+from sel2rtl import tools  # noqa: E402
 
 
 def icarus(name: str, expect: str):
-    iv = shutil.which("iverilog")
-    if not iv:
-        if __import__("os").environ.get("SEL2RTL_REQUIRE_ICARUS"):
-            raise SystemExit("iverilog is required (SEL2RTL_REQUIRE_ICARUS)")
-        print(f"[skip] iverilog not found; {name} unchecked in Icarus")
-        return ""
-    subprocess.run([iv, "-o", str(OUT / f"{name}.vvp"),
-                    str(OUT / f"{name}.v"), str(OUT / f"{name}_tb.v")],
-                   check=True)
-    r = subprocess.run(["vvp", str(OUT / f"{name}.vvp")],
-                       capture_output=True, text=True, check=True)
-    line = [l for l in r.stdout.splitlines() if "RTL" in l or "MISMATCH" in l]
-    print(f"[icarus] {line[0] if line else r.stdout.strip()[:80]}")
-    assert expect in r.stdout, r.stdout
-    return r.stdout
+    return tools.icarus(name, OUT, expect)
 
 
 def kelly_data():

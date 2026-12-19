@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from '../../owaveform/packages/grammar/src/index.ts';
 import { elaborate, simulate } from '../../owaveform/packages/kernel/src/index.ts';
-import { crossCheckIcarus } from './icarus.mjs';
+import { agreement, crossCheckIcarus } from './icarus.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -18,6 +18,7 @@ const builds = [
   { name: 'lms416', steps: 601, what: 'vector LMS learner' },
 ];
 
+const checked = [];
 for (const b of builds) {
   const rtl = fs.readFileSync(path.join(here, '..', 'out', `${b.name}.v`), 'utf8');
   const tb = fs.readFileSync(path.join(here, '..', 'out', `${b.name}_tb.v`), 'utf8');
@@ -28,6 +29,6 @@ for (const b of builds) {
     throw new Error(`owaveform run of ${b.name} did not reach RTL OK:\n` + sim.output.join('\n'));
   }
   console.log(`SUCCESS (owaveform, ${b.what}): ${ok.trim()}`);
-  crossCheckIcarus(`slice ${b.name}`, [rtl, tb], sim.output);
+  checked.push(crossCheckIcarus(`slice ${b.name}`, [rtl, tb], sim.output));
 }
-console.log('three-way agreement on every build: integer reference == Icarus == owaveform');
+agreement(checked);

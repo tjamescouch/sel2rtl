@@ -23,8 +23,6 @@ from __future__ import annotations
 import dataclasses
 import json
 import pathlib
-import shutil
-import subprocess
 import sys
 
 import numpy as np
@@ -35,6 +33,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[1] / "src"))
 
 from sel2rtl import slice as sl  # noqa: E402
+from sel2rtl import tools  # noqa: E402
 
 import gen_dual  # noqa: E402
 import reference  # noqa: E402
@@ -51,19 +50,7 @@ CFG = {
 
 
 def icarus(name: str) -> None:
-    iv = shutil.which("iverilog")
-    if not iv:
-        if __import__("os").environ.get("SEL2RTL_REQUIRE_ICARUS"):
-            raise SystemExit("iverilog is required (SEL2RTL_REQUIRE_ICARUS)")
-        print(f"[skip] iverilog not found; {name} unchecked in Icarus")
-        return
-    subprocess.run([iv, "-o", str(OUT / f"{name}.vvp"),
-                    str(OUT / f"{name}.v"), str(OUT / f"{name}_tb.v")],
-                   check=True)
-    r = subprocess.run(["vvp", str(OUT / f"{name}.vvp")],
-                       capture_output=True, text=True, check=True)
-    assert "RTL OK" in r.stdout, r.stdout
-    print(f"[icarus] {[ln for ln in r.stdout.splitlines() if 'RTL' in ln][0]}")
+    tools.icarus(name, OUT)
 
 
 def run(case_name: str) -> None:

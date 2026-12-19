@@ -23,16 +23,50 @@ function normalize(line) {
   });
 }
 
+const unchecked = [];
+
+// In CI (GitHub sets CI=true) a check that cannot run is a failure, not a
+// footnote. The same rule as src/sel2rtl/tools.py.
+function strict() {
+  return ['CI', 'SEL2RTL_REQUIRE_TOOLS', 'SEL2RTL_REQUIRE_ICARUS'].some(
+    (k) => !['', '0', 'false'].includes((process.env[k] ?? '').toLowerCase()),
+  );
+}
+
+// The closing line of a three-way run, from what crossCheckIcarus returned
+// for each build: it claims Icarus only if Icarus was asked every time.
+export function agreement(checked) {
+  const all = checked.length > 0 && checked.every((c) => c === true);
+  console.log(
+    all
+      ? `three-way agreement on ${checked.length} build(s): ` +
+          'integer reference == Icarus == owaveform'
+      : 'integer reference == owaveform; Icarus was NOT asked about every build',
+  );
+}
+
+// true when the two simulators were compared and agree; false when there was
+// no Icarus to ask. A disagreement throws.
 export function crossCheckIcarus(label, sources, owaveformLines) {
   const probe = spawnSync('iverilog', ['-V'], { encoding: 'utf8' });
-  if (probe.error) {
-    if (process.env.SEL2RTL_REQUIRE_ICARUS) {
+  if (probe.error || probe.status !== 0) {
+    if (strict()) {
       throw new Error(
-        `[icarus] ${label}: iverilog not found but SEL2RTL_REQUIRE_ICARUS is set`,
+        `[icarus] ${label}: iverilog is not installed or does not run, ` +
+          'so this cannot be cross-checked',
       );
     }
-    console.log(`[icarus] ${label}: iverilog not found; skipping cross-check`);
-    return;
+    console.warn(
+      `WARNING: iverilog is not installed; NOT CHECKED: ${label} in Icarus Verilog`,
+    );
+    if (unchecked.length === 0) {
+      process.on('exit', () => {
+        console.warn(`\nWARNING: ${unchecked.length} cross-check(s) did NOT run:`);
+        for (const l of unchecked) console.warn(`  - ${l} (needs iverilog)`);
+      });
+    }
+    unchecked.push(label);
+    return false;
   }
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sel2rtl-icarus-'));
@@ -66,6 +100,11 @@ export function crossCheckIcarus(label, sources, owaveformLines) {
       .filter((l) => RESULT_LINE.test(l))
       .map(normalize);
 
+    if (icarus.length === 0 && owaveform.length === 0) {
+      throw new Error(
+        `[icarus] ${label}: no result lines from either simulator, so nothing was compared`,
+      );
+    }
     if (icarus.length !== owaveform.length) {
       throw new Error(
         `[icarus] ${label}: ${icarus.length} result lines from Icarus vs ` +
@@ -84,6 +123,7 @@ export function crossCheckIcarus(label, sources, owaveformLines) {
       `[icarus] ${label}: ${icarus.length} result lines match owaveform ` +
         `bit-for-bit (Icarus Verilog cross-check)`,
     );
+    return true;
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

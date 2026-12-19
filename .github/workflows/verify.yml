@@ -70,6 +70,12 @@ jobs:
       - name: Install owaveform (generates the parser)
         run: cd owaveform && pnpm install --frozen-lockfile
 
+      - name: the tools are here, and a missing one could not pass unnoticed
+        run: |
+          iverilog -V | head -1
+          yosys -V
+          python3 sel2rtl/src/check_tools.py
+
       - name: MLP codec pipeline
         run: |
           python3 sel2rtl/src/example_xor.py
