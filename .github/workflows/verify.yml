@@ -116,6 +116,11 @@ jobs:
         env:
           SEL2RTL_REQUIRE_ICARUS: "1"
 
+      - name: retimed learners (delayed LMS: same bound, double the clock)
+        run: python3 sel2rtl/src/example_retimed.py
+        env:
+          SEL2RTL_REQUIRE_ICARUS: "1"
+
       - name: finance three-way (owaveform + Icarus on the 16-bit ewma)
         run: owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/src/verify_finance.mjs
 

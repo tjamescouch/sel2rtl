@@ -39,7 +39,13 @@ OUT = HERE.parent / "out"
 # the slice-survey corpus (example_slice.py's builds); the grid and
 # attention examples are out of scope -- neither is clock-rate bound
 BUILDS = ["fir8", "ss2", "lms4", "lms416", "gd_learner", "gd_learner16",
-          "kelly", "ewma", "ewma16", "bhedge", "bhedge18", "pll_loop"]
+          "kelly", "ewma", "ewma16", "bhedge", "bhedge18", "bhedge_p",
+          "lms4_p", "pll_loop"]
+
+# a retimed build must at least DOUBLE its original's clock; asserted
+# on the 85F-8, the part every build fits (example_retimed.py builds
+# the pair on the same stream and holds the quality side)
+RETIMED = {"bhedge_p": "bhedge", "lms4_p": "lms4"}
 
 # (nextpnr args, label) per part; the 25F is the held target
 PARTS = [
@@ -55,6 +61,7 @@ SEEDS = [1, 2, 3]
 FLOORS = {
     "fir8": 52, "ss2": 55, "lms4": 22, "lms416": 24,
     "gd_learner": 20, "gd_learner16": 27, "kelly": 23, "bhedge18": 28,
+    "bhedge_p": 50, "lms4_p": 45,
     "ewma": 50, "ewma16": 56, "bhedge": 22, "pll_loop": 23,
 }
 
@@ -206,6 +213,17 @@ def main() -> None:
                     f"{build}: median {held['median_mhz']} MHz on "
                     f"{held['part']} is under the committed floor "
                     f"{held['floor_mhz']} MHz")
+    if not quick:
+        reports = {b: json.loads((OUT / f"{b}_report.json").read_text())
+                   for b in BUILDS}
+        for ret, orig in RETIMED.items():
+            r = reports[ret]["fpga"]["parts"]["85F-8"]["median_mhz"]
+            o = reports[orig]["fpga"]["parts"]["85F-8"]["median_mhz"]
+            if r < 2 * o:
+                failures.append(f"{ret}: {r} MHz is under twice "
+                                f"{orig}'s {o} MHz (85F-8)")
+            else:
+                print(f"{ret}: {r} MHz >= 2x {orig}'s {o} MHz (85F-8)")
     if failures:
         raise SystemExit("clock-rate floors violated:\n  "
                          + "\n  ".join(failures))

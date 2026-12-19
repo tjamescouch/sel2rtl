@@ -1,0 +1,16 @@
+-- The vector LMS learner RETIMED: predict, gradient and step each get
+-- their own register, so one multiply sits between any two registers
+-- instead of three in series. The weights then step on a gradient two
+-- ticks old (delayed LMS). Same fixed point, measurably higher clock;
+-- the driver holds the re-learning quality against the original on
+-- the same stream.
+
+N = 600
+
+learn(x, yt, lr) = w
+  where p[t: 0..N] = w[t-1] . x[t-1]
+        g[t: 0..N] = (p[t-1] - yt[t-2]) * x[t-2]
+        w[t: 0..N] = w[t-1] - lr * g[t-1]
+        p[0] = 0
+        g[0] = [0.0, 0.0, 0.0, 0.0]
+        w[0] = [0.0, 0.0, 0.0, 0.0]

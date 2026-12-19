@@ -43,6 +43,8 @@ BUILDS = [
     ("ewma.json", "ewma.sel", "ewma16", (16, 10)),
     ("bhedge.json", "bhedge.sel", "bhedge", None),
     ("bhedge.json", "bhedge.sel", "bhedge18", (18, 14)),
+    ("bhedge_p.json", "bhedge_p.sel", "bhedge_p", None),
+    ("learnvec_p.json", "learnvec_p.sel", "lms4_p", None),
     ("pll.json", "pll.sel", "pll_loop", None),   # expected gap: sin LUT
 ]
 

@@ -42,6 +42,38 @@ interface, no venue, no latency claim.
 | `ewma` / `ewma16` | [`ewma.sel`](ewma.sel) | post-training | the smoothing constant is solved, beats every grid neighbour, and sits by the steady-state Kalman gain (0.165 vs 0.181); the contraction is why its no-overflow contract **proves** where the learners' cannot |
 | `bhedge` | [`bhedge.sel`](bhedge.sel) | pre-training | the hedge ratio is a register: it re-tracks a mid-stream correlation flip (+0.70 -> -0.38 against a true -0.4) and cuts the hedged book's variance 4.5x against the first regime's static OLS beta |
 
+## Retimed for clock rate: one multiply per register
+
+slice emits one combinational step per clock, so a learner that
+predicts, forms its gradient and scales by the step size in one
+update pays for three multiplies in series every clock (~27-35 MHz at
+24 bits on an ECP5). The retimed forms split the update into three
+registers with ONE multiply each -- no compiler change, plain `.sel`
+-- so the weights step on a gradient two ticks old: the delayed-LMS
+algorithm, same fixed point. `src/example_retimed.py` holds the
+quality side, `src/example_fmax.py` the clock side.
+
+| build | program | the claim its checks pin |
+|---|---|---|
+| `bhedge_p` | [`bhedge_p.sel`](bhedge_p.sel) | the retimed hedge: same sidecar bound (7.7e-5 vs SEL), re-tracks the flip, hedged-book variance within 10% of `bhedge`'s on the same stream (+2% measured); 92 vs 35 MHz on the 85F speed 8 (>= 2x asserted); a step size that makes the delayed loop diverge (lr=20) is refused by the float check |
+| `lms4_p` | [`learnvec_p.sel`](learnvec_p.sel) | the retimed vector LMS: 9 registers, re-learns the mid-stream target flip to the same tolerances; 69 vs 27 MHz on the 85F speed 8 (>= 2x asserted) |
+
+The idiom, for writing your own:
+
+  - **one multiply per register**: each `where` line holding a
+    multiply gets its own `name[t: 0..N] = ...` with a base case, so
+    the critical path between registers holds a single multiply;
+  - **streams read through matching lags**: a value formed at `t-1`
+    from `x[t-1]` must meet `x[t-2]` (not `x[t-1]`) one line later,
+    so the gradient compares a prediction with the tick it predicted;
+  - **the silent tail**: a stream read `k` steps back needs its last
+    `k-1` samples zero -- SEL indexes streams cyclically while the
+    hardware's pre-history is zeros, and slice refuses the build
+    otherwise, naming the samples;
+  - **the delay is an algorithm change**: delayed LMS has the same
+    fixed point but a smaller stable step-size range; pick `lr` with
+    the float check, which catches a diverging loop at build time.
+
 ## The proved/refused boundary
 
 `fir8` and `ewma` carry machine-checked no-overflow certificates --

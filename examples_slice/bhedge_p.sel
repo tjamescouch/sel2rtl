@@ -1,0 +1,20 @@
+-- The hedge tracker RETIMED for clock rate: the one update with three
+-- multiplies in series (predict, form the gradient, scale by the step
+-- size) becomes three registers with ONE multiply each, so the
+-- critical path holds a single multiply. The ratio is then updated
+-- from a gradient two ticks old -- the delayed-LMS algorithm, a
+-- different (well-studied) algorithm with the same fixed point; the
+-- driver measures what the delay costs on this data and shows a step
+-- size large enough to make the delayed loop diverge is caught by the
+-- float check. Streams are read through matching lags so the gradient
+-- compares a prediction with the tick it predicted.
+
+N = 600
+
+track(dx, dy, lr) = b
+  where p[t: 0..N] = b[t-1] * dx[t-1]
+        g[t: 0..N] = (dy[t-2] - p[t-1]) * dx[t-2]
+        b[t: 0..N] = b[t-1] + lr * g[t-1]
+        p[0] = 0
+        g[0] = 0
+        b[0] = 0

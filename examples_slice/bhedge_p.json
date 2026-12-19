@@ -1,0 +1,32 @@
+{
+ "name": "bhedge_p",
+ "function": "track",
+ "streams": [
+  "dx",
+  "dy"
+ ],
+ "constants": {
+  "lr": 0.3
+ },
+ "format": {
+  "width": 24,
+  "fraction": 16
+ },
+ "float_check": {
+  "call": "track(dx, dy, {lr})",
+  "register": "b",
+  "max_error": 0.005
+ },
+ "formal": {
+  "bounds": {
+   "dx": [
+    -0.5,
+    0.5
+   ],
+   "dy": [
+    -0.5,
+    0.5
+   ]
+  }
+ }
+}

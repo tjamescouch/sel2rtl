@@ -46,6 +46,7 @@ Every function with a recurrence in `sel/examples/files` (81 files), fed to slic
 | build | mode | format | steps | registers | mul/table sites | max error vs SEL | MULT18X18D | MHz 25F-6 | MHz 85F-8 |
 |---|---|---|---|---|---|---|---|---|---|
 | bhedge18 | pre-training | Q4.14 | 601 | 1 | 3 | 0.00049 | 3 | 35 | 44 |
+| bhedge_p | pre-training | Q8.16 | 601 | 3 | 3 | 7.7e-05 | 10 | 70 | 92 |
 | bhedge | pre-training | Q8.16 | 601 | 1 | 3 | 8.9e-05 | 10 | 28 | 35 |
 | dcflow5 | pre-training | Q8.16 | 65 | 6 | 36 | 5.6e-05 | -- | -- | -- |
 | dispatch14 | pre-training | Q8.16 | 256 | 6 | 16 | 5.1e-05 | -- | -- | -- |
@@ -58,6 +59,7 @@ Every function with a recurrence in `sel/examples/files` (81 files), fed to slic
 | lmp14 | pre-training | Q8.16 | 1001 | 8 | 37 | 0.00073 | -- | -- | -- |
 | lmp5 | pre-training | Q8.16 | 2000 | 10 | 58 | 0.00027 | -- | -- | -- |
 | lms416 | pre-training | Q6.10 | 601 | 4 | 24 | 0.004 | 12 | 29 | 36 |
+| lms4_p | pre-training | Q8.16 | 601 | 9 | 12 | 9.2e-05 | 40 | does not fit | 69 |
 | lms4 | pre-training | Q8.16 | 601 | 4 | 24 | 6.2e-05 | 40 | does not fit | 27 |
 | pll_loop | post-training | Q8.16 | 401 | 2 | 4 | 0.0053 | 8 | 27 | 39 |
 | ss2 | post-training | Q8.16 | 401 | 2 | 6 | 8.7e-05 | 8 | 65 | 83 |
