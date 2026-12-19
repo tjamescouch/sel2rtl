@@ -41,18 +41,22 @@ Every function with a recurrence in `sel/examples/files` (81 files), fed to slic
 
 ## The shipped corpus, as built
 
-`src/example_slice.py` builds these from .sel + sidecar alone (reports read from `out/`; every build is held to the integer reference bit-for-bit in Icarus and to SEL's own float answer):
+`src/example_slice.py` builds these from .sel + sidecar alone (reports read from `out/`; every build is held to the integer reference bit-for-bit in Icarus and to SEL's own float answer). Clock rates are register-to-register medians of three place-and-route seeds from `src/example_fmax.py` (yosys synth_ecp5 + nextpnr-ecp5, LFE5U-25F speed 6 / LFE5U-85F speed 8), which CI holds to committed floors; a build that does not fit a part says so by name:
 
-| build | mode | format | steps | registers | mul/table sites | max error vs SEL |
-|---|---|---|---|---|---|---|
-| bhedge | pre-training | Q8.16 | 601 | 1 | 3 | 8.9e-05 |
-| ewma16 | post-training | Q6.10 | 601 | 1 | 1 | 0.0015 |
-| ewma | post-training | Q8.16 | 601 | 1 | 1 | 2.8e-05 |
-| fir8 | post-training | Q6.10 | 301 | 1 | 9 | 0.0026 |
-| gd_learner16 | pre-training | Q6.10 | 601 | 2 | 8 | 0.0076 |
-| gd_learner | pre-training | Q8.16 | 601 | 2 | 8 | 8.5e-05 |
-| kelly | post-training | Q6.18 | 65 | 1 | 6 | 0.00011 |
-| lms416 | pre-training | Q6.10 | 601 | 4 | 24 | 0.004 |
-| lms4 | pre-training | Q8.16 | 601 | 4 | 24 | 6.2e-05 |
-| pll_loop | post-training | Q8.16 | 401 | 2 | 4 | 0.0053 |
-| ss2 | post-training | Q8.16 | 401 | 2 | 6 | 8.7e-05 |
+| build | mode | format | steps | registers | mul/table sites | max error vs SEL | MULT18X18D | MHz 25F-6 | MHz 85F-8 |
+|---|---|---|---|---|---|---|---|---|---|
+| bhedge | pre-training | Q8.16 | 601 | 1 | 3 | 8.9e-05 | 10 | 28 | 35 |
+| dcflow5 | pre-training | Q8.16 | 65 | 6 | 36 | 5.6e-05 | -- | -- | -- |
+| dispatch14 | pre-training | Q8.16 | 256 | 6 | 16 | 5.1e-05 | -- | -- | -- |
+| ewma16 | post-training | Q6.10 | 601 | 1 | 1 | 0.0015 | 1 | 77 | 99 |
+| ewma | post-training | Q8.16 | 601 | 1 | 1 | 2.8e-05 | 2 | 62 | 81 |
+| fir8 | post-training | Q6.10 | 301 | 1 | 9 | 0.0026 | 8 | 62 | 80 |
+| gd_learner16 | pre-training | Q6.10 | 601 | 2 | 8 | 0.0076 | 6 | 33 | 42 |
+| gd_learner | pre-training | Q8.16 | 601 | 2 | 8 | 8.5e-05 | 20 | 24 | 30 |
+| kelly | post-training | Q6.18 | 65 | 1 | 6 | 0.00011 | 8 | 27 | 35 |
+| lmp14 | pre-training | Q8.16 | 1001 | 8 | 37 | 0.00073 | -- | -- | -- |
+| lmp5 | pre-training | Q8.16 | 2000 | 10 | 58 | 0.00027 | -- | -- | -- |
+| lms416 | pre-training | Q6.10 | 601 | 4 | 24 | 0.004 | 12 | 29 | 35 |
+| lms4 | pre-training | Q8.16 | 601 | 4 | 24 | 6.2e-05 | 40 | does not fit | 26 |
+| pll_loop | post-training | Q8.16 | 401 | 2 | 4 | 0.0053 | 8 | 27 | 39 |
+| ss2 | post-training | Q8.16 | 401 | 2 | 6 | 8.7e-05 | 8 | 65 | 83 |

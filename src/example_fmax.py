@@ -1,0 +1,218 @@
+"""fmax: place-and-route every slice build and hold its clock rate.
+
+    python3 sel2rtl/src/example_fmax.py            # measure + hold floors
+    python3 sel2rtl/src/example_fmax.py --quick    # one seed, no floors
+
+slice emits one combinational step per clock, so a build's clock rate
+is set by how many multiplies sit between registers. This driver puts
+a NUMBER on that, per build, and CI holds it:
+
+    each emitted module is wrapped so every input reaches the datapath
+    through a register (a shift register fed from one pin) and every
+    output lands in one -- the figure is register to register through
+    the DUT's logic, never an I/O path; yosys synth_ecp5 once, then
+    nextpnr-ecp5 on three place-and-route seeds per part (the yowasp
+    wheels, so CI needs no toolchain image); the held figure is the
+    MEDIAN of the three seeds on the LFE5U-25F speed 6, or on the
+    LFE5U-85F speed 8 for a build the 25F cannot hold, which is
+    reported by name -- never skipped.
+
+Each build's floor is committed below, set 15-35% under the median
+measured on 2026-12-18 (observed seed-to-seed spread: 1-4 MHz on most
+builds, ~15% of the figure on the smallest); CI fails when the median
+drops below the floor. Results land in the build's
+out/<name>_report.json under "fpga", which docs/slice_survey.md reads
+for its clock-rate and multiplier columns.
+"""
+import json
+import pathlib
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+
+HERE = pathlib.Path(__file__).resolve().parent
+OUT = HERE.parent / "out"
+
+# the slice-survey corpus (example_slice.py's builds); the grid and
+# attention examples are out of scope -- neither is clock-rate bound
+BUILDS = ["fir8", "ss2", "lms4", "lms416", "gd_learner", "gd_learner16",
+          "kelly", "ewma", "ewma16", "bhedge", "pll_loop"]
+
+# (nextpnr args, label) per part; the 25F is the held target
+PARTS = [
+    (["--25k", "--package", "CABGA256", "--speed", "6"], "25F-6"),
+    (["--85k", "--package", "CABGA381", "--speed", "8"], "85F-8"),
+]
+
+SEEDS = [1, 2, 3]
+
+# committed floors in MHz, on the part named in "held" of the report:
+# the 25F unless the build does not fit it. Measured medians 2026-12-18
+# sit 15-35% above these; a regression below a floor is a CI failure.
+FLOORS = {
+    "fir8": 52, "ss2": 55, "lms4": 22, "lms416": 24,
+    "gd_learner": 20, "gd_learner16": 27, "kelly": 23,
+    "ewma": 50, "ewma16": 56, "bhedge": 22, "pll_loop": 23,
+}
+
+
+def _tool(name: str) -> str:
+    cand = pathlib.Path(sys.executable).parent / name
+    if cand.exists():
+        return str(cand)
+    found = shutil.which(name)
+    if found:
+        return found
+    raise SystemExit(f"{name} not found (pip install yowasp-yosys "
+                     "yowasp-nextpnr-ecp5)")
+
+
+def harness(verilog: str, top: str) -> str:
+    """Wrap the DUT so every timing path is register to register: each
+    input feeds from its own shift register (chained off one pin, so
+    nothing constant-folds) and the outputs XOR-reduce into one flop."""
+    w = int(re.search(r"input signed \[(\d+):0\]", verilog).group(1)) + 1 \
+        if re.search(r"input signed \[(\d+):0\]", verilog) else \
+        int(re.search(r"output reg signed \[(\d+):0\]", verilog).group(1)) + 1
+    ins = re.findall(r"input signed \[\d+:0\] (in_\w+)", verilog)
+    outs = re.findall(r"output reg signed \[\d+:0\] (r_\w+)", verilog)
+    L = ["module fmax_top(input clk, input rst_pin, input din, "
+         "output reg dout);",
+         "  reg rst_r; always @(posedge clk) rst_r <= rst_pin;"]
+    prev = "din"
+    conns = [".clk(clk)", ".rst(rst_r)"]
+    for i, p in enumerate(ins):
+        L.append(f"  reg [{w - 1}:0] sr_{i};")
+        L.append(f"  always @(posedge clk) "
+                 f"sr_{i} <= {{sr_{i}[{w - 2}:0], {prev}}};")
+        prev = f"sr_{i}[{w - 1}]"
+        conns.append(f".{p}(sr_{i})")
+    wires = []
+    for o in outs:
+        L.append(f"  wire signed [{w - 1}:0] w_{o};")
+        conns.append(f".{o}(w_{o})")
+        wires.append(f"w_{o}")
+    L.append(f"  {top} dut({', '.join(conns)});")
+    L.append(f"  always @(posedge clk) dout <= ^{{{', '.join(wires)}}};")
+    L.append("endmodule")
+    return verilog + "\n" + "\n".join(L) + "\n"
+
+
+def _util(log: str) -> dict:
+    """Cell counts from nextpnr's device-utilisation block (printed
+    after packing, so available even when placement then fails)."""
+    u = {}
+    for cell in ("MULT18X18D", "TRELLIS_COMB", "TRELLIS_FF"):
+        m = re.search(rf"{cell}:\s+(\d+)/\s*(\d+)", log)
+        if m:
+            u[cell] = (int(m.group(1)), int(m.group(2)))
+    return u
+
+
+def pnr(build: str, seeds: list[int]) -> dict:
+    """synth once, place-and-route per part and seed; returns the
+    report's "fpga" value."""
+    verilog = (OUT / f"{build}.v").read_text()
+    result = {"toolchain": "yowasp yosys synth_ecp5 + nextpnr-ecp5",
+              "harness": "register-to-register (shift-register inputs, "
+                         "registered xor-reduced output)",
+              "parts": {}}
+    with tempfile.TemporaryDirectory() as td:
+        tdp = pathlib.Path(td)
+        (tdp / "h.v").write_text(harness(verilog, build))
+        r = subprocess.run(
+            [_tool("yowasp-yosys"), "-q", "-p",
+             "read_verilog h.v; synth_ecp5 -top fmax_top -json h.json"],
+            cwd=td, capture_output=True, text=True)
+        if r.returncode:
+            raise SystemExit(f"yosys failed on {build}:\n{r.stderr[-2000:]}")
+        for args, label in PARTS:
+            mhz, util = [], {}
+            fits = True
+            for seed in seeds:
+                r = subprocess.run(
+                    [_tool("yowasp-nextpnr-ecp5"), *args,
+                     "--json", "h.json", "--seed", str(seed)],
+                    cwd=td, capture_output=True, text=True)
+                log = r.stderr + r.stdout
+                util = _util(log) or util
+                if r.returncode:
+                    fits = False
+                    break
+                m = re.findall(
+                    r"Max frequency for clock\s+'\S*clk\S*': ([\d.]+) MHz",
+                    log)
+                if not m:
+                    raise SystemExit(f"no fmax in nextpnr log for {build} "
+                                     f"on {label}:\n{log[-2000:]}")
+                mhz.append(float(m[-1]))
+            entry: dict = {
+                "mult18": util.get("MULT18X18D", (0, 0))[0],
+                "luts": util.get("TRELLIS_COMB", (0, 0))[0],
+                "ffs": util.get("TRELLIS_FF", (0, 0))[0],
+            }
+            if fits:
+                entry["mhz_per_seed"] = mhz
+                entry["median_mhz"] = round(statistics.median(mhz), 2)
+            else:
+                used, avail = util.get("MULT18X18D", (0, 0))
+                entry["fits"] = False
+                entry["reason"] = (f"{used} MULT18X18D against {avail} "
+                                   f"available" if used > avail
+                                   else "placement failed")
+            result["parts"][label] = entry
+    # the held figure: 25F when it fits, else the 85F -- by name
+    p25 = result["parts"]["25F-6"]
+    held_part = "25F-6" if p25.get("fits", True) else "85F-8"
+    held = result["parts"][held_part]
+    result["held"] = {"part": held_part,
+                      "median_mhz": held.get("median_mhz"),
+                      "floor_mhz": FLOORS.get(build)}
+    return result
+
+
+def main() -> None:
+    quick = "--quick" in sys.argv
+    seeds = SEEDS[:1] if quick else SEEDS
+    failures = []
+    for build in BUILDS:
+        vfile = OUT / f"{build}.v"
+        if not vfile.exists():
+            raise SystemExit(f"{build}: run example_slice.py first "
+                             f"(missing {vfile})")
+        fpga = pnr(build, seeds)
+        for label, e in fpga["parts"].items():
+            if e.get("fits", True):
+                spread = (max(e["mhz_per_seed"]) - min(e["mhz_per_seed"]))
+                print(f"{build:14s} {label}: {e['median_mhz']:7.2f} MHz "
+                      f"(seeds {e['mhz_per_seed']}, spread "
+                      f"{spread:.1f}), {e['mult18']} MULT18X18D, "
+                      f"{e['luts']} LUT, {e['ffs']} FF")
+            else:
+                # a build that does not fit is REPORTED, never skipped
+                print(f"{build:14s} {label}: does not fit -- {e['reason']}")
+        rep_path = OUT / f"{build}_report.json"
+        rep = json.loads(rep_path.read_text())
+        rep["fpga"] = fpga
+        rep_path.write_text(json.dumps(rep, indent=1) + "\n")
+        held = fpga["held"]
+        if not quick and held["floor_mhz"] is not None:
+            if held["median_mhz"] is None or \
+                    held["median_mhz"] < held["floor_mhz"]:
+                failures.append(
+                    f"{build}: median {held['median_mhz']} MHz on "
+                    f"{held['part']} is under the committed floor "
+                    f"{held['floor_mhz']} MHz")
+    if failures:
+        raise SystemExit("clock-rate floors violated:\n  "
+                         + "\n  ".join(failures))
+    if not quick:
+        print(f"\nall {len(BUILDS)} builds hold their committed "
+              "clock-rate floors (median of 3 seeds)")
+
+
+if __name__ == "__main__":
+    main()

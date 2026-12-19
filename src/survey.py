@@ -177,18 +177,37 @@ def main():
         "",
         "`src/example_slice.py` builds these from .sel + sidecar alone "
         "(reports read from `out/`; every build is held to the integer "
-        "reference bit-for-bit in Icarus and to SEL's own float answer):",
+        "reference bit-for-bit in Icarus and to SEL's own float answer). "
+        "Clock rates are register-to-register medians of three "
+        "place-and-route seeds from `src/example_fmax.py` (yosys "
+        "synth_ecp5 + nextpnr-ecp5, LFE5U-25F speed 6 / LFE5U-85F "
+        "speed 8), which CI holds to committed floors; a build that "
+        "does not fit a part says so by name:",
         "",
         "| build | mode | format | steps | registers | mul/table sites "
-        "| max error vs SEL |",
-        "|---|---|---|---|---|---|---|",
+        "| max error vs SEL | MULT18X18D | MHz 25F-6 | MHz 85F-8 |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
+
+    def _mhz(j, label):
+        # clock rate from example_fmax.py's "fpga" key: the median of
+        # three place-and-route seeds, or the named does-not-fit
+        e = j.get("fpga", {}).get("parts", {}).get(label)
+        if e is None:
+            return "--"
+        if not e.get("fits", True):
+            return "does not fit"
+        return f"{e['median_mhz']:.0f}"
+
     for r in reports:
         j = json.loads(r.read_text())
+        mult = j.get("fpga", {}).get("parts", {}).get("85F-8", {})
         lines.append(
             f"| {j['name']} | {j['mode']} | Q{j['width'] - j['fraction']}."
             f"{j['fraction']} | {j['steps']} | {len(j['registers'])} | "
-            f"{j['multipliers_or_tables']} | {j['max_error_vs_sel']:.2g} |")
+            f"{j['multipliers_or_tables']} | {j['max_error_vs_sel']:.2g} | "
+            f"{mult.get('mult18', '--')} | {_mhz(j, '25F-6')} | "
+            f"{_mhz(j, '85F-8')} |")
     if not reports:
         lines.append("| (run example_slice.py first) | | | | | | |")
 
