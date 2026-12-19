@@ -1,8 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parse } from '../../owaveform/packages/grammar/src/index.ts';
-import { elaborate, simulate } from '../../owaveform/packages/kernel/src/index.ts';
+import { elaborate, parse, simulate } from './owaveform.mjs';
 import { crossCheckIcarus } from './icarus.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));

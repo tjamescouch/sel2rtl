@@ -1,0 +1,13 @@
+{
+  "name": "sel2rtl-verify",
+  "private": true,
+  "type": "module",
+  "description": "The owaveform half of sel2rtl's checks",
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@owaveform/grammar": "0.1.0",
+    "@owaveform/kernel": "0.1.0"
+  }
+}

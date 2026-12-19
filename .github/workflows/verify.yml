@@ -10,6 +10,12 @@ on:
     # means this repo broke -- the two can now be told apart.
     - cron: "17 6 * * *"
 
+# bash with pipefail: GitHub's default shell passes a step whose failing
+# command is on the left of a pipe
+defaults:
+  run:
+    shell: bash
+
 jobs:
   bit-exact:
     runs-on: ubuntu-latest
@@ -72,7 +78,7 @@ jobs:
 
       - name: the tools are here, and a missing one could not pass unnoticed
         run: |
-          iverilog -V | head -1
+          command -v iverilog yosys
           yosys -V
           python3 sel2rtl/src/check_tools.py
 
@@ -162,6 +168,19 @@ jobs:
 
       - name: finance three-way (owaveform + Icarus on the 16-bit ewma)
         run: owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/src/verify_finance.mjs
+
+      # everything above ran on the pinned checkout; a reader's copy runs on
+      # the published packages, in plain node
+      - name: the same checks on owaveform from npm
+        working-directory: sel2rtl
+        env:
+          OWAVEFORM: npm
+        run: |
+          npm ci --no-audit --no-fund
+          for f in src/verify*.mjs boards/icesugar-pro/verify_board.mjs; do
+            echo "== $f"
+            node "$f" | cut -c1-200
+          done
 
       - name: clock rate per build (yowasp synth_ecp5 + nextpnr-ecp5, 3 seeds, floors held)
         run: python3 sel2rtl/src/example_fmax.py

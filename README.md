@@ -32,13 +32,20 @@ The library is on PyPI (`pip install sel2rtl` — brings selection-calculus
 and z3): `from sel2rtl import slice` compiles a `.sel` + sidecar to
 verified fixed-point Verilog. The examples below run from a checkout.
 
-Assuming `sel`, `owaveform`, and `sel2rtl` sit side-by-side in the same parent folder (e.g. `~/dev/`):
+From this repository, with Node 18 or newer and (for the second opinion) Icarus Verilog:
 
 ```sh
-python3 sel2rtl/src/example_xor.py
-owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/src/verify.mjs
-python3 sel2rtl/src/render.py       # optional: regenerate docs/hero.png
+pip install -e .
+npm install                      # owaveform, from npm
+python3 src/example_xor.py
+node src/verify.mjs
+python3 src/render.py            # optional: regenerate docs/hero.png
 ```
+
+To work on owaveform at the same time, clone it beside this repository: the
+checks then use that checkout, run with its
+`tools/bench/node_modules/.bin/tsx`. `OWAVEFORM=npm` or `OWAVEFORM=checkout`
+picks one outright, and each check prints which it used.
 
 You can also paste `sel2rtl/out/xor_net.v` + `sel2rtl/out/xor_net_tb.v` directly into the [hosted owaveform UI](https://tjamescouch.github.io/owaveform/) to inspect the waveforms — or skip the paste with the pre-loaded link at the top of this page.
 
