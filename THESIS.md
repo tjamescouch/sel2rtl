@@ -89,8 +89,9 @@ recurrence. Nobody types `w[t] = w[t-1] - lr * ...`.
   comparator; a matrix unknown's adjoint is the outer product,
   spelled reshape(g, n, 1) * reshape(x, 1, m); slice carries the
   matrix whole and flattens it to registers. The derived four-update
-  program builds (SEL referees it to 8e-5 at Q8.16), Icarus holds it
-  bit-exact, and the exact integer trace learns 0.35 -> 0.097,
+  program builds (SEL referees it to 3.3e-4 at Q8.16 over 1201 steps,
+  flip included), Icarus holds it bit-exact over the same steps, the
+  emitter is proved equal to the op graph, and the exact integer trace learns 0.35 -> 0.097,
   breaks to 0.76 at the teacher flip, re-learns to 0.097
   (src/example_mlp.py, in CI). What the deriver cannot invert it
   refuses by name: a transposed adjoint, a quadratic self-product,
@@ -146,28 +147,30 @@ subset of them.
   Status 2026-12-19: measured (sel examples/files/transformer/tax.py,
   cold processes, two step counts). Held-out loss agrees dead-on: SEL
   0.4369 inside the twin's [0.4307, 0.4374] seed spread. Wall-clock
-  splits: SEL's MARGINAL cost is 0.69x the twin's (the declarative
-  side is faster per step); the tax is a CONSTANT ~2s of
-  load+trace+compile+witness measurement, so end-to-end is 1.5x-2.5x
-  at the example's own 500 steps (compile variance dominates the
-  constant) and ~1.1x at 4000 steps. The box stays open on the
-  letter of the 1.5x-at-500-steps reading; what would close it is
-  cutting the fixed tracing cost (sel's compiled-evaluator path is
-  the standing lead), not the training loop, which is already ahead.
+  FAILS the bar at the example's own 500 steps: 2.5x end to end (3.5s
+  against 1.4s, steady over four runs). SEL is not slower per step
+  (0.65-0.77x the twin's marginal cost); the tax is a fixed ~2.1s of
+  load, trace, compile and witness measurement, which still leaves
+  about 1.6x at 4000 steps. An earlier 1.46x came from a scratch
+  script and did not reproduce. Closing the box means cutting the
+  fixed cost.
 - [x] The comparison script lives in the sel repo and runs in CI.
   Status 2026-12-19: tests/test_transformer.py::
   test_no_tax_for_being_declarative pins loss-in-band and marginal
-  ratio < 1.5 (the end-to-end ratio is printed, not pinned: it
-  swings with compile variance).
+  ratio < 1.5. The end-to-end ratio misses the bar, so it is
+  printed, not pinned.
 
 ### T6. "How" is separate from "what"
 
 Pick one real execution technique. Cached decoding is the suggested
 one.
 
-- [x] It is expressed in a schedule or sidecar, with the .sel model
+- [ ] It is expressed in a schedule or sidecar, with the .sel model
   unchanged.
-  Status 2026-12-19: sel examples/files/transformer/decode.py decodes
+  Status 2026-12-19: OPEN; this box was ticked too early. decode.py
+  re-implements the block by hand in numpy: it shows the cache is
+  correct for this model, not that a schedule can express it.
+  sel examples/files/transformer/decode.py decodes
   a growing context with a k/v cache replayed from the witness's
   qualified module parameters; transformer.sel is untouched and
   REFEREES every step (the causal mask makes a padded window exact at
@@ -177,10 +180,12 @@ one.
   is the model's, not the schedule's: the cache holds while the
   context GROWS; a sliding window re-positions every token under
   learned absolute positions, so there it is semantically void.
-- [x] The number of compiler changes it needed is written down. Zero
+- [ ] The number of compiler changes it needed is written down. Zero
   is a pass. More than zero is a finding: it means the schedule layer
   needs designing before more techniques are added.
-  Status 2026-12-19: ZERO compiler changes.
+  Status 2026-12-19: not yet known. The numpy replay never goes
+  through a compiler, so its zero is vacuous. Having no schedule
+  form that can say "cache k and v" is itself the finding.
 
 Today: the `via ...` line and the sidecar are a partial split. Not
 tested against a real technique.

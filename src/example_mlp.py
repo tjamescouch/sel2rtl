@@ -20,7 +20,8 @@ the streams.
 
 What is checked: the derived program builds (slice carries the matrix
 whole, as six registers; SEL referees the whole run in float); Icarus
-holds the RTL bit-exact against the integer reference; the exact
+holds the RTL bit-exact against the integer reference, flip included;
+the emitter is proved equal to the op graph; the exact
 integer trace itself shows LEARNING -- the prediction error falls,
 the mid-stream teacher change breaks it, and it falls again; a wrong
 step size derives a different program (teeth); and the two new
@@ -31,6 +32,7 @@ but zero.
 import importlib.util
 import json
 import pathlib
+import re
 import sys
 
 import numpy as np
@@ -40,7 +42,7 @@ OUT = HERE.parent / "out"
 sys.path.insert(0, str(HERE))
 
 from sel2rtl import slice as sl          # noqa: E402
-from sel2rtl import derive               # noqa: E402
+from sel2rtl import derive, equiv        # noqa: E402
 
 SELECTION = ("loss = @[W1: [3, 2], b1: [3], w2: [3], b2: R] "
              "E ((w2 . relu(W1 x + b1) + b2 - yt)^2)\n"
@@ -89,33 +91,39 @@ def main():
     OUT.mkdir(exist_ok=True)
 
     data = mlp_data()
-    # The build is refereed on the unbroken teacher-A stream; the
-    # derived program returns its first unknown, so the float check
-    # watches W1__0.
-    srcA = derive.derive_sgd(SELECTION, ["x", "yt"], FLIP + 1, "mlp",
-                             init=INIT)
-    (OUT / "mlp_d.sel").write_text(srcA)
-    sidecar = {"name": "mlp3", "function": "mlp",
-               "streams": [{"name": "x", "size": 2}, "yt"],
+    # One build over the whole stream, flip included. The derived program
+    # returns its first unknown, W1, so the float check watches W1__0.
+    src = derive.derive_sgd(SELECTION, ["x", "yt"], T + 1, "mlp",
+                            init=INIT)
+    (OUT / "mlp_d.sel").write_text(src)
+    streams = [{"name": "x", "size": 2}, "yt"]
+    sidecar = {"name": "mlp3", "function": "mlp", "streams": streams,
                "constants": {},
                "format": {"width": 24, "fraction": 16},
                "float_check": {"call": "mlp(x, yt)", "register": "W1__0",
                                "max_error": 0.02}}
-    dataA = {"x": data["x"][:FLIP + 1], "yt": data["yt"][:FLIP + 1]}
-    rep = sl.build(OUT / "mlp_d.sel", sidecar, OUT, dataA)
+    rep = sl.build(OUT / "mlp_d.sel", sidecar, OUT, data)
     print(f"[build] mlp3 (derived): {len(rep['registers'])} "
-          f"registers, err vs SEL {rep['max_error_vs_sel']:.2e}")
+          f"registers, {rep['steps']} steps through the flip, err vs SEL "
+          f"{rep['max_error_vs_sel']:.2e}")
     fin.icarus("mlp3", "RTL OK")
 
+    d = sl.read_function(src, "mlp", streams, {}, 24, 16, "mlp3")
+    verilog = (OUT / "mlp3.v").read_text()
+    r = equiv.prove_emitter("mlp3", verilog, d)
+    print(f"[equiv] mlp3: {r['status']}")
+    assert r["status"] == "proved", r
+    gate = re.search(r"wire signed \[23:0\] g_\d+ = \(\S+ (>) ", verilog)
+    bugged = verilog[:gate.start(1)] + ">=" + verilog[gate.end(1):]
+    r = equiv.prove_emitter("mlp3", bugged, d)
+    assert r["status"] == "FAILED", r
+    print("[equiv] a planted gate bug (> became >=) is caught")
+
     # ---- learning and re-learning, read off the exact integer trace
-    src = derive.derive_sgd(SELECTION, ["x", "yt"], T + 1, "mlp",
-                            init=INIT)
-    d = sl.read_function(src, "mlp", [{"name": "x", "size": 2}, "yt"],
-                     {}, 24, 16, "mlp3")
     xs = np.array(data["x"])
     sv = {"x__0": xs[:, 0].tolist(), "x__1": xs[:, 1].tolist(),
           "yt": data["yt"]}
-    trace = sl.reference_run(d, sv)   # it quantizes internally
+    trace = sl.reference_run(d, sv)
     e_start = _pred_err(trace, data, 16, 1, 0)
     e_learned = _pred_err(trace, data, 16, FLIP - 1, 0)
     e_broken = _pred_err(trace, data, 16, FLIP - 1, 1)
@@ -126,20 +134,6 @@ def main():
     assert e_learned < e_start / 3, "the derived update did not learn"
     assert e_broken > 3 * e_learned, "the teacher change left no mark"
     assert e_again < e_broken / 3, "the net did not re-learn after the flip"
-
-    # ---- SEL itself re-learns over the flip (same behavior, its own
-    # trajectory): the float referee for the part the build cannot pin
-    import sel
-    ps = sel.Program(src, data={"x": data["x"], "yt": data["yt"]})
-    w2s = np.asarray(ps.eval("mlp(x, yt)"), dtype=float)
-    assert w2s.shape[0] == T + 1
-    # recompute SEL's own prediction error from its register series:
-    # cheap proxy -- w2 must MOVE at the flip and settle after
-    move_flip = float(np.abs(w2s[FLIP + 60] - w2s[FLIP]).max())
-    move_end = float(np.abs(w2s[T] - w2s[T - 60]).max())
-    assert move_flip > 5 * move_end, (move_flip, move_end)
-    print(f"[sel] float referee re-learns too: w2 moves {move_flip:.3f} "
-          f"after the flip, {move_end:.4f} once settled")
 
     # ---- teeth: a wrong step size derives a DIFFERENT program
     wrong = derive.derive_sgd(SELECTION.replace("0.025", "0.03"),
@@ -155,10 +149,6 @@ def main():
     except sl.Refuse as e:
         assert "transposed" in str(e), e
         print(f"[refuse] {e}")
-    try:
-        sl.build_source = None  # (no such attr; keep namespace clean)
-    except Exception:
-        pass
     bad = ("g(x) = y\n  where y[t: 0..9] = y[t-1] + (x[t-1] > 1)\n"
            "        y[0] = 0\n")
     (OUT / "badgate.sel").write_text(bad)
