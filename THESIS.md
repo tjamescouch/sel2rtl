@@ -130,9 +130,22 @@ subset of them.
 - [ ] The SEL transformer and a hand-written jax.numpy equivalent,
   same task, same seed policy: held-out loss matches within noise, and
   wall-clock training time is within 1.5x (proposed).
-- [ ] The comparison script lives in the sel repo and runs in CI.
-
-Today: not measured.
+  Status 2026-12-19: measured (sel examples/files/transformer/tax.py,
+  cold processes, two step counts). Held-out loss agrees dead-on: SEL
+  0.4369 inside the twin's [0.4307, 0.4374] seed spread. Wall-clock
+  splits: SEL's MARGINAL cost is 0.69x the twin's (the declarative
+  side is faster per step); the tax is a CONSTANT ~2s of
+  load+trace+compile+witness measurement, so end-to-end is 1.5x-2.5x
+  at the example's own 500 steps (compile variance dominates the
+  constant) and ~1.1x at 4000 steps. The box stays open on the
+  letter of the 1.5x-at-500-steps reading; what would close it is
+  cutting the fixed tracing cost (sel's compiled-evaluator path is
+  the standing lead), not the training loop, which is already ahead.
+- [x] The comparison script lives in the sel repo and runs in CI.
+  Status 2026-12-19: tests/test_transformer.py::
+  test_no_tax_for_being_declarative pins loss-in-band and marginal
+  ratio < 1.5 (the end-to-end ratio is printed, not pinned: it
+  swings with compile variance).
 
 ### T6. "How" is separate from "what"
 
