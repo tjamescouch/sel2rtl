@@ -102,11 +102,11 @@ feeding its arithmetic to slice (2026-12-19), easiest first:
 |---|---|---|---|
 | `example_pendulum.py` | 192 | **done** | now `pend.sel`; two of its checks became stricter and none was dropped |
 | `primitives_layernorm.py` | 195 | compiles, centering and root together | a wide word. The hand unit renormalizes, so it holds 2e-3 down to a spread of 0.005; slice needs about 40 bits there (4.5e-6), and 32 bits give 9.8e-3. `example_block.py` and `example_sqrt.py` import its integer model, which can stay as a cross-check |
-| `sel2rtl/mlp.py` | 378 | `W2 relu(W1 x + b1) + b2` compiles | a decision: it is the published package API and the README's first example. Its sequential form, one multiplier shared by all weights, has no slice equivalent |
+| `sel2rtl/mlp.py` | 402 | `W2 relu(W1 x + b1) + b2` compiles | a decision: it is the published package API and the README's first example. Its sequential form, one multiplier shared by all weights, has no slice equivalent |
 | `example_pairs.py` | 312 | the attention core compiles (`attn4`) | a readout after the map, and scores to -16 where slice's exp table stops at -8 |
 | `example_attention.py` | 248 | the same core | one query over many positions: a map whose answer is a single row; the same exp range |
 | `example_block.py` | 547 | its parts, separately | composing attention, layernorm and MLP in one map; it also inherits the two rows above |
-| `sel2rtl/block_seq.py` | 529 | no | a schedule. One multiplier run by a micro-program is THESIS.md T6, not a datapath slice can describe. The board build depends on it |
+| `sel2rtl/block_seq.py` | 531 | no | a schedule. One multiplier run by a micro-program is THESIS.md T6, not a datapath slice can describe. The board build depends on it |
 
 The middle rows are read off the code and slice's own refusals; only the first
 three were built or lowered here. Line counts are from before the change.
