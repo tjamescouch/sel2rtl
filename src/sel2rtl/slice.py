@@ -1084,13 +1084,23 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
     got = np.array(trace[reg0], dtype=float) / (1 << f)
     m = min(len(fv) - 1, len(got))
     err = float(np.max(np.abs(got[:m] - fv[1:m + 1])))
+    # the price of the word width, named: an 18x18 block multiplies up
+    # to 18 bits; past that the tool composes blocks, quadratically
+    blocks = (-(-w // 18)) ** 2
     report = {"name": name, "mode": "post-training" if "solve" in sidecar
               else "pre-training", "width": w, "fraction": f,
               "steps": steps, "multipliers_or_tables": mul_count(d),
+              "mult18_per_multiply_site": blocks,
               "solved_constants": solved,
               "max_error_vs_sel": err, "error_bound": bound,
               "max_error_vs_float": reg_errs,
               "registers": [n for n, _, _ in d.regs]}
+    if w > 18:
+        report["width_warning"] = (
+            f"a {w}-bit multiply costs {blocks} 18x18 blocks on ECP5 "
+            f"(plus adders); 18 bits or fewer costs one -- a narrower "
+            f"word helps wherever the float check still passes its bound")
+        print(f"note: {name}: {report['width_warning']}")
     if not (err <= bound):          # NaN is a refusal, not a pass (F60)
         raise Refuse(f"the RTL's '{reg0}' drifts {err:.3g} from SEL's own "
                      f"answer (bound {bound}); refusing the build")

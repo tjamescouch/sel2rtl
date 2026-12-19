@@ -39,7 +39,7 @@ OUT = HERE.parent / "out"
 # the slice-survey corpus (example_slice.py's builds); the grid and
 # attention examples are out of scope -- neither is clock-rate bound
 BUILDS = ["fir8", "ss2", "lms4", "lms416", "gd_learner", "gd_learner16",
-          "kelly", "ewma", "ewma16", "bhedge", "pll_loop"]
+          "kelly", "ewma", "ewma16", "bhedge", "bhedge18", "pll_loop"]
 
 # (nextpnr args, label) per part; the 25F is the held target
 PARTS = [
@@ -54,7 +54,7 @@ SEEDS = [1, 2, 3]
 # sit 15-35% above these; a regression below a floor is a CI failure.
 FLOORS = {
     "fir8": 52, "ss2": 55, "lms4": 22, "lms416": 24,
-    "gd_learner": 20, "gd_learner16": 27, "kelly": 23,
+    "gd_learner": 20, "gd_learner16": 27, "kelly": 23, "bhedge18": 28,
     "ewma": 50, "ewma16": 56, "bhedge": 22, "pll_loop": 23,
 }
 

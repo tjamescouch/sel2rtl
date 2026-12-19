@@ -164,6 +164,30 @@ def main():
           f"{rep['max_error_vs_sel']:.2g}")
     icarus("bhedge", "RTL OK")
 
+    # ------------------- bhedge at Q4.14: the narrow word, same bound.
+    # 18 bits is the ECP5 block's native width: one MULT18X18D per
+    # multiply instead of four, at drift the sidecar bound still holds
+    sc18 = {**sidecar, "name": "bhedge18",
+            "format": {"width": 18, "fraction": 14}}
+    rep18 = sl.build(EX / "bhedge.sel", sc18, OUT, data)
+    assert rep18["max_error_vs_sel"] <= rep18["error_bound"], rep18
+    assert rep18["mult18_per_multiply_site"] == 1, rep18
+    d18 = sl.read_function((EX / "bhedge.sel").read_text(), "track",
+                           sidecar["streams"], {"lr": 0.3}, 18, 14,
+                           "bhedge18")
+    tr18 = sl.reference_run(d18, sl._flatten_streams(sidecar["streams"],
+                                                     data))
+    S18 = 1 << 14
+    b18_mid, b18_end = tr18["b"][298] / S18, tr18["b"][-1] / S18
+    assert abs(b18_mid - ba) < 0.1 and abs(b18_end - bb) < 0.1, \
+        (b18_mid, b18_end)
+    print(f"bhedge18 (Q4.14): ratio {b18_mid:+.3f} -> {b18_end:+.3f} "
+          f"across the flip (true {ba:+.1f} -> {bb:+.1f}); max error vs "
+          f"SEL {rep18['max_error_vs_sel']:.2g} "
+          f"(bound {rep18['error_bound']}); one 18x18 block per multiply "
+          f"instead of four")
+    icarus("bhedge18", "RTL OK")
+
     print("\nthe finance rungs build from .sel + sidecar only; "
           "all checks pass")
 
