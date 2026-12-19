@@ -1,0 +1,9 @@
+{
+ "name": "ln4",
+ "function": "ln4",
+ "streams": [{"name": "x", "size": 4}],
+ "constants": {},
+ "format": {"width": 40, "fraction": 26},
+ "float_check": {"call": "ln4(x)", "register": "y__0", "max_error": 0.002},
+ "formal": {"bounds": {"x": [-2.0, 2.0]}}
+}

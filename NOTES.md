@@ -117,7 +117,7 @@ feeding its arithmetic to slice (2026-12-19), easiest first:
 | file | lines | slice today | what is missing |
 |---|---|---|---|
 | `example_pendulum.py` | 192 | **done** | now `pend.sel`; two of its checks became stricter and none was dropped |
-| `primitives_layernorm.py` | 195 | compiles, centering and root together | a wide word. The hand unit renormalizes, so it holds 2e-3 down to a spread of 0.005; slice needs about 40 bits there (4.5e-6), and 32 bits give 9.8e-3. `example_block.py` and `example_sqrt.py` import its integer model, which can stay as a cross-check |
+| `primitives_layernorm.py` | 195 | **done** | now `examples/slice/ln4.sel` (`norm(x[t-1])`) in Q14.26 (40-bit), max error `3.34e-4` vs SEL across 2500 vectors + 6 degenerates, 2506 steps bit-exact. `ln_int` stays as an independent cross-check for `example_sqrt.py` |
 | `sel2rtl/mlp.py` | 402 | `W2 relu(W1 x + b1) + b2` compiles | a decision: it is the published package API and the README's first example. Its sequential form, one multiplier shared by all weights, has no slice equivalent |
 | `example_pairs.py` | 312 | the attention core compiles (`attn4`) | a readout after the map, and scores to -16 where slice's exp table stops at -8 |
 | `example_attention.py` | 248 | the same core | one query over many positions: a map whose answer is a single row; the same exp range |

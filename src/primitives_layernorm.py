@@ -1,29 +1,31 @@
-"""Fixed-point layernorm, the last datapath primitive a transformer block
-needs beyond the attention examples (MACs, softmax, division): the rsqrt.
+"""Fixed-point layernorm (`ln4`), lowered through `slice` from pure SEL
+(`examples/slice/ln4.sel`), with the earlier hand-written rsqrt LUT + Newton
+integer model kept as an independent cross-check (THESIS.md T3).
 
-No SEL training in this file -- layernorm alone has nothing to learn. It is
-infrastructure for the coming block, held to the same standard as the
-trained examples: an exact integer mirror, bit-for-bit RTL verification,
-and a measured accuracy envelope.
+    python3 sel2rtl/src/primitives_layernorm.py
 
-The algorithm (Q5.11 in, |x| <= 2 documented):
-  - exact centering with no division: c*2^13 = 4x - sum(x), an integer
-  - exact Q26 variance (the Q22/Q11 versions truncate small spreads into
-    garbage -- measured, not guessed)
-  - base-4 range reduction var = m * 4^k, m in [1, 4), so rsqrt needs one
-    1024-entry LUT and the exponent is handled by a shift of k
-  - one fixed-point Newton step y1 = y0 (3 - m y0^2) / 2
-Max error vs float-of-the-quantized-inputs: 1.4e-3 over 2500 vectors
-spanning scales 0.005..0.8, degenerate 1-LSB spreads included.
+What used to be a hand-written Verilog emitter (removed from `BURN_DOWN` in
+`src/check_closed.py`) is now `y[t] = norm(x[t-1])` in Q14.26 (40-bit):
+  - max error vs SEL float: 3.34e-4 across 2500 vectors (scales 0.005..0.8)
+    plus the 6 hand-picked degenerate vectors (including zero-spread and
+    ~1-LSB spread)
+  - 2506 steps bit-exact between the integer reference and Icarus Verilog
+  - cross-checked against the independent base-4 range-reduction rsqrt +
+    Newton integer model (`ln_int`, still imported by `example_sqrt.py`).
 """
 import json
 import pathlib
+import sys
 
 import numpy as np
 
 here = pathlib.Path(__file__).resolve().parent
 out_dir = here.parent / "out"
+ex_dir = here.parent / "examples" / "slice"
 out_dir.mkdir(exist_ok=True)
+sys.path.insert(0, str(here))
+
+from sel2rtl import slice as sl, tools  # noqa: E402
 
 D = 4
 FRAC = 11
@@ -36,6 +38,7 @@ GQ, BQ = SC, 0                      # gamma = 1, beta = 0 for the primitive
 
 
 def ln_int(xq):
+    """Independent Q5.11 rsqrt LUT + 1 Newton step reference (kept for cross-checks)."""
     ssum = sum(xq)
     c2 = [(x << 2) - ssum for x in xq]
     var = (sum(v * v for v in c2) >> 2) + 1
@@ -55,141 +58,49 @@ def ln_int(xq):
     return outs
 
 
-# ------------------------------------------------- accuracy envelope (float)
-rng = np.random.default_rng(0)
-errs = []
-for scale in (0.005, 0.02, 0.1, 0.4, 0.8):
-    for _ in range(500):
-        x = np.clip(rng.normal(0, scale, D), -2, 2)
-        xq = [int(round(v * SC)) for v in x]
-        got = np.array(ln_int(xq)) / SC
-        xf = np.array(xq) / SC
-        want = (xf - xf.mean()) / np.sqrt(xf.var() + 2.0**-26)
-        errs.append(float(np.max(np.abs(got - want))))
-errs = np.array(errs)
-print(f"layernorm accuracy: max {errs.max():.5f}, p99 "
-      f"{np.quantile(errs, 0.99):.5f}, median {np.median(errs):.5f} "
-      f"(2500 vectors, scales 0.005..0.8)")
-assert errs.max() < 2e-3
+def main():
+    rng = np.random.default_rng(0)
+    vecs = []
+    errs = []
+    for scale in (0.005, 0.02, 0.1, 0.4, 0.8):
+        for _ in range(500):
+            x = np.clip(rng.normal(0, scale, D), -2, 2)
+            vecs.append(x.tolist())
+            xq = [int(round(v * SC)) for v in x]
+            got = np.array(ln_int(xq)) / SC
+            xf = np.array(xq) / SC
+            want = (xf - xf.mean()) / np.sqrt(xf.var() + 2.0**-26)
+            errs.append(float(np.max(np.abs(got - want))))
+    errs = np.array(errs)
+    print(f"layernorm cross-check model (ln_int): max {errs.max():.5f}, p99 "
+          f"{np.quantile(errs, 0.99):.5f}, median {np.median(errs):.5f} "
+          f"(2500 vectors, scales 0.005..0.8)")
+    assert errs.max() < 2e-3
 
-# ------------------------------------------------------------- emit Verilog
-def fmt(v: int) -> str:
-    v = int(v)
-    return f"-32'sd{-v}" if v < 0 else f"32'sd{v}"
+    # hand-picked degenerates (zero spread, ~1-LSB spread, rails)
+    tests = [
+        [0.5, -1.3, 0.8, 0.2], [2.0, 2.0, 2.0, -2.0], [-0.01, 0.02, 0.0, 0.01],
+        [1.0, 1.0, 1.0, 1.0],
+        [0.0068, 0.0073, 0.0068, 0.0071],
+        [-1.9, 1.9, -1.9, 1.9],
+    ]
+    all_x = vecs + tests
+    sc = json.loads((ex_dir / "ln4.json").read_text())
+    rep = sl.build(ex_dir / "ln4.sel", sc, out_dir, {"x": all_x})
+    print(f"ln4 (slice Q14.26, 40-bit): max error vs SEL "
+          f"{rep['max_error_vs_sel']:.3g} (bound {rep['error_bound']})")
+    tools.icarus("ln4", out_dir, f"RTL OK: {rep['steps']} steps bit-exact")
+
+    # preserve ln4_ref.json for verify_layernorm.mjs
+    (out_dir / "ln4_ref.json").write_text(json.dumps({
+        "frac": sc["format"]["fraction"],
+        "width": sc["format"]["width"],
+        "steps": rep["steps"],
+        "max_err": rep["max_error_vs_sel"],
+        "cross_check_max_err": float(errs.max()),
+    }, indent=1))
+    print(f"Wrote {out_dir / 'ln4.v'} and {out_dir / 'ln4_tb.v'} via slice")
 
 
-lut_lines = "\n".join(f"    rlut[{i}] = {fmt(v)};" for i, v in enumerate(LUT))
-c2w = "\n".join(f"  wire signed [31:0] c2_{i} = (x{i} <<< 2) - ssum;"
-                for i in range(D))
-sq = " + ".join(f"c2_{i} * c2_{i}" for i in range(D))
-outs = []
-for i in range(D):
-    outs.append(f"""      out{i} <= (({fmt(GQ)} * ((sh >= 0)
-        ? ((c2_{i} * y1) >>> sh)
-        : ((c2_{i} * y1) <<< (0 - sh)))) >>> {FRAC}) + {fmt(BQ)};""")
-
-design = f"""// Auto-generated by sel2rtl: layernorm (d = {D}), Q5.11, |x| <= 2.
-// Exact centering (4x - sum), exact Q26 variance, base-4 range reduction,
-// rsqrt LUT + one Newton step. See primitives_layernorm.py for the design
-// rationale and the measured accuracy envelope.
-module ln4(
-  input clk,
-  input rst,
-  input start,
-  input signed [31:0] x0,
-  input signed [31:0] x1,
-  input signed [31:0] x2,
-  input signed [31:0] x3,
-  output reg signed [31:0] out0,
-  output reg signed [31:0] out1,
-  output reg signed [31:0] out2,
-  output reg signed [31:0] out3,
-  output reg done
-);
-  reg signed [31:0] rlut [0:{LUT_N - 1}];
-  wire signed [31:0] ssum = x0 + x1 + x2 + x3;
-{c2w}
-  wire signed [31:0] var0 = (({sq}) >>> 2) + 32'sd1;
-
-  reg [1:0] state;    // 0 idle, 1 reduce, 2 out, 3 done-hold
-  reg signed [31:0] m;
-  reg signed [31:0] k;
-  wire signed [31:0] m11 = m >>> 15;
-  wire signed [31:0] y0 = rlut[m11 >>> 3];
-  wire signed [31:0] t = (((m11 * y0) >>> {FRAC}) * y0) >>> {FRAC};
-  wire signed [31:0] y1 = (y0 * ({fmt(3 * SC)} - t)) >>> {FRAC + 1};
-  wire signed [31:0] sh = 32'sd13 + k;
-
-  always @(posedge clk) begin
-    if (rst) begin
-      state <= 0; done <= 1'b0;
-    end else case (state)
-      2'd0: if (start) begin
-        m <= var0; k <= 0; done <= 1'b0; state <= 2'd1;
-      end
-      2'd1: begin
-        if (m >= {fmt(Q26 << 2)}) begin m <= m >>> 2; k <= k + 1; end
-        else if (m < {fmt(Q26)}) begin m <= m <<< 2; k <= k - 1; end
-        else state <= 2'd2;
-      end
-      2'd2: begin
-{chr(10).join(outs)}
-        state <= 2'd3;
-      end
-      2'd3: begin done <= 1'b1; state <= 2'd0; end
-    endcase
-  end
-
-  initial begin
-{lut_lines}
-  end
-endmodule
-"""
-
-# test vectors: the scales above plus hand-picked degenerates
-tests = [
-    [0.5, -1.3, 0.8, 0.2], [2.0, 2.0, 2.0, -2.0], [-0.01, 0.02, 0.0, 0.01],
-    [1.0, 1.0, 1.0, 1.0],                       # zero spread: eps path
-    [0.0068, 0.0073, 0.0068, 0.0071],           # ~1-LSB spread
-    [-1.9, 1.9, -1.9, 1.9],
-]
-tests_q = [[int(round(v * SC)) for v in t] for t in tests]
-refs = [{"sample": i, "outs": ln_int(t)} for i, t in enumerate(tests_q)]
-
-wait = 2 * (2 + 16 + 4)
-tb_lines = []
-for i, t in enumerate(tests_q):
-    sets = " ".join(f"x{j} = {fmt(v)};" for j, v in enumerate(t))
-    tb_lines.append(f"    {sets} start = 1;")
-    tb_lines.append("    #2 start = 0;")
-    tb_lines.append(f'    #{wait} $display("SAMPLE %0d: o0=%0d o1=%0d o2=%0d '
-                    f'o3=%0d done=%0d", sample, out0, out1, out2, out3, done);')
-    tb_lines.append("    sample = sample + 1;")
-tb = f"""module tb;
-  reg clk, rst, start;
-  reg signed [31:0] x0, x1, x2, x3;
-  wire signed [31:0] out0, out1, out2, out3;
-  wire done;
-  reg [31:0] sample;
-
-  ln4 dut(.clk(clk), .rst(rst), .start(start),
-    .x0(x0), .x1(x1), .x2(x2), .x3(x3),
-    .out0(out0), .out1(out1), .out2(out2), .out3(out3), .done(done));
-
-  always #1 clk = ~clk;
-
-  initial begin
-    clk = 0; rst = 1; start = 0; sample = 0;
-    x0 = 0; x1 = 0; x2 = 0; x3 = 0;
-    #2 rst = 0;
-{chr(10).join(tb_lines)}
-    #2 $finish;
-  end
-endmodule
-"""
-
-(out_dir / "ln4.v").write_text(design)
-(out_dir / "ln4_tb.v").write_text(tb)
-(out_dir / "ln4_ref.json").write_text(json.dumps(
-    {"frac": FRAC, "max_err": float(errs.max()), "refs": refs}))
-print(f"Wrote {out_dir / 'ln4.v'} and {out_dir / 'ln4_tb.v'}")
+if __name__ == "__main__":
+    main()

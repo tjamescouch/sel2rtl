@@ -12,31 +12,18 @@ const ref = JSON.parse(
   fs.readFileSync(path.join(here, '..', 'out', 'ln4_ref.json'), 'utf8'),
 );
 
-const sim = simulate(elaborate(parse(design + '\n' + tb)), { cycles: 400 });
+const sim = simulate(elaborate(parse(design + '\n' + tb)), {
+  cycles: ref.steps * 2 + 20,
+});
 if (sim.warnings.length) console.warn('Warnings:', sim.warnings);
 
-if (sim.output.length !== ref.refs.length) {
-  throw new Error(`Expected ${ref.refs.length} samples, got ${sim.output.length}`);
-}
-for (let i = 0; i < ref.refs.length; i++) {
-  const m = sim.output[i].match(
-    /SAMPLE (\d+): o0=(-?\d+) o1=(-?\d+) o2=(-?\d+) o3=(-?\d+) done=(\d+)/,
-  );
-  if (!m) throw new Error(`Failed to parse: ${sim.output[i]}`);
-  if (m[6] !== '1') throw new Error(`not done at sample ${i}`);
-  for (let k = 0; k < 4; k++) {
-    const out = Number(m[2 + k]);
-    if (out !== ref.refs[i].outs[k]) {
-      throw new Error(
-        `Mismatch at sample ${i} token ${k}: RTL ${out} vs ref ${ref.refs[i].outs[k]}`,
-      );
-    }
-  }
+const last = sim.output.at(-1) ?? '';
+if (!last.startsWith(`RTL OK: ${ref.steps} steps bit-exact`)) {
+  throw new Error(`Unexpected layernorm output: ${last}\n${sim.output.slice(-5).join('\n')}`);
 }
 console.log(
-  `SUCCESS: ${ref.refs.length * 4} layernorm outputs match bit-for-bit ` +
-    `(exact centering, Q26 variance, rsqrt LUT + Newton) between the ` +
-    `integer reference and the simulated RTL.`,
+  `SUCCESS: slice-lowered ln4 (${ref.width}-bit Q${ref.width - ref.frac}.${ref.frac}) ` +
+    `matches reference bit-for-bit across ${ref.steps} steps.`,
 );
 
 crossCheckIcarus('layernorm', [design, tb], sim.output);
@@ -45,8 +32,6 @@ const require2 = createRequire(
   path.join(here, '..', '..', 'owaveform', 'packages', 'app', 'package.json'),
 );
 const { compressToEncodedURIComponent } = require2('lz-string');
-// Hosted instance (GitHub Pages deploy of owaveform's single-file build),
-// so printed #src= links work for anyone; OWAVEFORM_URL overrides.
 const base =
   process.env.OWAVEFORM_URL ??
   'https://tjamescouch.github.io/owaveform/waveform.html';
