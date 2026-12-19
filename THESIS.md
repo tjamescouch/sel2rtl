@@ -64,11 +64,12 @@ slice with a sidecar and nothing else.
   bound.
 - [ ] The survey headline moves off 0 of 19 compiling as spelled.
   Target: at least the attention and router families (proposed).
-  Status 2026-12-19: 3 of 19 compile -- transformer attn, router
-  dense and (branch opus/O2) router pool, whose row example_router.py
-  asserts. route still refuses on its two-index helper pick; stories'
+  Status 2026-12-19: 4 of 19 compile -- transformer attn and the
+  router's dense, pool and route (branches opus/O2 and opus/O3, with
+  the rows asserted by example_router.py and no router-specific code in
+  slice). The target is met once those branches merge; stories'
   multi-head attn refuses on its 2-index q[h, i] family. The box
-  stays open until the router family is in.
+  stays open until the checks run in CI on main.
 
 Not met by: adding a new hand-written emitter. That is the new
 `Transformer()` approach this thesis argues against.

@@ -1327,10 +1327,8 @@ def read_map_function(src: str, fn_name: str, seq: dict, consts: dict,
 
     for d in wdefs:
         if d.params is not None:
-            raise Refuse(f"'{d.name}' (in '{fn_name}') is a helper "
-                         "function; a map's where-block holds positional "
-                         "definitions")
-        if d.index is None:
+            ctx[d.name] = ("helper", d, ctx)
+        elif d.index is None:
             v = _fold(d.body, ctx, {}, modc)
             if v is None:
                 raise Refuse(f"'{d.name}' (in '{fn_name}') has no index "

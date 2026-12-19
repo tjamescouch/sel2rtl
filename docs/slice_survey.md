@@ -8,13 +8,14 @@ Every function with a recurrence in `sel/examples/files` (81 files), fed to slic
 
 | outcome | functions |
 |---|---|
-| a plain helper definition | 8 |
+| a plain helper definition | 6 |
+| compiles | 4 |
 | an indexed family | 3 |
-| compiles | 3 |
 | a non-constant base case | 2 |
 | a same-step helper | 1 |
 | a multi-index family | 1 |
 | no positional answer | 1 |
+| other | 1 |
 
 ## Every function
 
@@ -29,10 +30,10 @@ Every function with a recurrence in `sel/examples/files` (81 files), fed to slic
 | pll/pll.sel | e | refused: 'err' (in 'e') has no base case: same-step helpers cannot be checked against SEL's own answer (SEL refuses them too) -- inline t... |
 | rosetta.sel | rnn | refused: 's' (in 'rnn') must be indexed by one position (as a recurrence: cannot compile the call to 'tanh' (in the definition of 's'): s... |
 | rosetta.sel | head | refused: the answer of 'head' must be one of its positional definitions (as a recurrence: 'Q' (in 'head') has no base case: same-step hel... |
-| router/router.sel | route | refused: 'pick' (in 'route') is a helper function; a map's where-block holds positional definitions (as a recurrence: all recurrences mus... |
+| router/router.sel | route | compiles (map): 96 register(s), 6178 multiplier/table site(s) |
 | router/router.sel | pool | compiles (map): 96 register(s), 3618 multiplier/table site(s) |
 | router/router.sel | dense | compiles (map): 96 register(s), 17496 multiplier/table site(s) |
-| slowrl/slowrl.sel | mix | refused: 'pick' (in 'mix') is a helper function; a map's where-block holds positional definitions (as a recurrence: all recurrences must ... |
+| slowrl/slowrl.sel | mix | refused: the range of the index 'b' (in the definition of 'yc') is not determined: no array gives it a length (as a recurrence: all recur... |
 | stories/stories.sel | attn | refused: 'q' (in 'attn') has 2 indexes; a recurrence carries one time index -- for vector state carry the vector whole: q[t] = ... with q... |
 | transformer/transformer.sel | attn | compiles (map): 48 register(s), 4572 multiplier/table site(s) |
 | zoo/policy_gradient.sel | surRF | refused: only indexed definitions compile; 's' (in 'surRF') is not one |
@@ -74,5 +75,6 @@ Every function with a recurrence in `sel/examples/files` (81 files), fed to slic
 | ratio | pre-training | Q6.10 | 601 | 1 | 2 | 0.0025 | -- | -- | -- |
 | rms4 | pre-training | Q6.10 | 601 | 4 | 14 | 0.0023 | -- | -- | -- |
 | root | pre-training | Q6.10 | 32768 | 1 | 2 | 0.00049 | -- | -- | -- |
+| route8 | map | Q6.12 | 200 | 1 | 1408 | 0.0045 | -- | -- | -- |
 | softmax2 | pre-training | Q6.10 | 601 | 1 | 5 | 0.0069 | -- | -- | -- |
 | ss2 | post-training | Q8.16 | 401 | 2 | 6 | 8.7e-05 | -- | -- | -- |

@@ -96,9 +96,9 @@ correctness artifact today, and the streaming engines (interleave,
 
 ## The router: helpers, a second index set, and real masks
 
-`pool8.sel` is `router.sel`'s pool branch on 8 positions, its masks,
-`rms` and where-block word for word; `example_router.py` asserts that,
-and asserts that the real function lowers. A helper of one expression is
+`pool8.sel` and `route8.sel` are `router.sel`'s pool and route on 8
+positions, masks, `rms` and where-blocks word for word; `example_router.py` asserts that,
+and asserts that the real functions lower. A helper of one expression is
 inlined with lexical scope. The length of a bare index comes from the
 arrays it reads, as in SEL, so blocks `b` and positions `i` mix freely.
 

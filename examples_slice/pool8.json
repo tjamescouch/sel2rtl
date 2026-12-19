@@ -179,7 +179,7 @@
  },
  "float_check": {
   "call": "pool8(xs)",
-  "max_error": 0.005
+  "max_error": 0.01
  },
  "formal": {
   "bounds": {

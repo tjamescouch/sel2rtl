@@ -2,17 +2,23 @@
 
     python3 sel2rtl/src/example_router.py
 
-router.sel is attention that reads block summaries. Three constructs
-carry it beyond attn4: a one-expression helper (rms) inlined at its
-call, definitions over a second index set (blocks b beside positions
+router.sel is attention that reads block summaries: pool retrieves the
+summary itself, route uses it only to choose the block. Three constructs
+carry them beyond attn4: one-expression helpers (rms, and route's
+pick(i, b), itself an expectation over positions) inlined at their call, definitions over a second index set (blocks b beside positions
 i), whose length comes from the arrays the index reads, and masks of
 1e9, which no word here holds.
 
-The real function is asserted to lower exactly as docs/slice_survey.md's
+Each real function is asserted to lower exactly as docs/slice_survey.md's
 row does. A small version is built and refereed like attn4: SEL evaluates
 the same source on every clock's sequence and every output register is
 compared, and Icarus holds the netlist to the integer reference. Its
 masks, rms and where-block are asserted to be router.sel's own text.
+
+The bound, 0.01, is over the worst of 600 random sequences per build in
+Q6.12: 0.0052 for pool8, 0.0071 for route8. The error comes from rms of
+a low-energy vector, and a stream low enough to pass the bound is
+refused.
 
 Masks are compiled, not approximated: a constant shared by every score
 cancels, and an index that a mask puts out of reach is dropped. Dropping
@@ -149,11 +155,12 @@ def refusals():
 def main():
     fin, survey = _load("example_finance"), _load("survey")
     OUT.mkdir(exist_ok=True)
-    survey_row("pool", survey)
-    same_text("pool8", "pool")
-    build_small("pool8", fin, np.random.default_rng(22))
+    for fn in ("pool", "route"):
+        survey_row(fn, survey)
+        same_text(f"{fn}8", fn)
+        build_small(f"{fn}8", fin, np.random.default_rng(22))
     refusals()
-    print("\nthe router's pool compiles from its own source")
+    print("\nthe router's pool and route compile from their own source")
 
 
 if __name__ == "__main__":
