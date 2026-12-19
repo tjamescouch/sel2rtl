@@ -6,8 +6,8 @@ import { elaborate, simulate } from '../../owaveform/packages/kernel/src/index.t
 import { crossCheckIcarus } from './icarus.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const design = fs.readFileSync(path.join(here, '..', 'out', 'mlp_infer.v'), 'utf8');
-const tb = fs.readFileSync(path.join(here, '..', 'out', 'mlp_tb.v'), 'utf8');
+const design = fs.readFileSync(path.join(here, '..', 'out', 'xor_net.v'), 'utf8');
+const tb = fs.readFileSync(path.join(here, '..', 'out', 'xor_net_tb.v'), 'utf8');
 const refs = JSON.parse(fs.readFileSync(path.join(here, '..', 'out', 'ref.json'), 'utf8'));
 
 const sim = simulate(elaborate(parse(design + '\n' + tb)), { cycles: 100 });

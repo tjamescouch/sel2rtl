@@ -71,9 +71,9 @@ for i, xq in enumerate(test_q):
     refs.append({"sample": i, "pred": pred, "logits": logits.tolist()})
     print(f"Ref sample {i}: x_q={xq.tolist()} -> pred={pred}, logits={logits.tolist()}")
 
-design_v, tb_v = emit_verilog(layers, test_q, frac=FRAC)
-(out_dir / "mlp_infer.v").write_text(design_v)
-(out_dir / "mlp_tb.v").write_text(tb_v)
+design_v, tb_v = emit_verilog(layers, test_q, frac=FRAC, name="xor_net")
+(out_dir / "xor_net.v").write_text(design_v)
+(out_dir / "xor_net_tb.v").write_text(tb_v)
 # the sequential engine: same arithmetic, weights in memories, 1 MAC/cycle
 seq_v, seq_tb_v = emit_verilog_seq(layers, test_q, frac=FRAC)
 (out_dir / "mlp_seq.v").write_text(seq_v)
@@ -89,4 +89,4 @@ seq_v, seq_tb_v = emit_verilog_seq(layers, test_q, frac=FRAC)
     "X": X.tolist(), "Y": Y.tolist(),
     "tests": test_pts.tolist(),
 }))
-print(f"Wrote {out_dir / 'mlp_infer.v'} and {out_dir / 'mlp_tb.v'}")
+print(f"Wrote {out_dir / 'xor_net.v'} and {out_dir / 'xor_net_tb.v'}")
