@@ -26,7 +26,7 @@ Every function with a recurrence in `sel/examples/files` (81 files), fed to slic
 | modern/modern.sel | modern | refused: 'qa' (in 'modern') has 3 indexes; a recurrence carries one time index -- for vector state carry the vector whole: qa[t] = ... wi... |
 | pll/detector.sel | cost | refused: the base case of 'ph' must be a constant |
 | pll/pll.sel | e | refused: 'err' (in 'e') has no base case: same-step helpers cannot be checked against SEL's own answer (SEL refuses them too) -- inline t... |
-| rosetta.sel | rnn | refused: cannot compile the call to 'tanh' (in the definition of 's'): sin and relu are the supported functions |
+| rosetta.sel | rnn | refused: cannot compile the call to 'tanh' (in the definition of 's'): sin, relu and exp are the supported functions |
 | rosetta.sel | head | refused: 'Q' (in 'head') has no base case: same-step helpers cannot be checked against SEL's own answer (SEL refuses them too) -- inline ... |
 | router/router.sel | route | refused: all recurrences must share one time index; 'kf' uses 'j', others use 'i' |
 | router/router.sel | pool | refused: all recurrences must share one time index; 'xc' uses 'b', others use 'i' |
@@ -45,26 +45,28 @@ Every function with a recurrence in `sel/examples/files` (81 files), fed to slic
 
 | build | mode | format | steps | registers | mul/table sites | max error vs SEL | MULT18X18D | MHz 25F-6 | MHz 85F-8 |
 |---|---|---|---|---|---|---|---|---|---|
-| bhedge18 | pre-training | Q4.14 | 601 | 1 | 3 | 0.00049 | 3 | 35 | 44 |
-| bhedge_i2 | pre-training | Q8.16 | 1202 | 2 | 3 | 8.9e-05 | 10 | 41 | 50 |
-| bhedge_i4 | pre-training | Q8.16 | 2404 | 4 | 3 | 0.0001 | 10 | 70 | 87 |
-| bhedge_p | pre-training | Q8.16 | 601 | 3 | 3 | 7.7e-05 | 10 | 70 | 92 |
+| bhedge18 | pre-training | Q4.14 | 601 | 1 | 3 | 0.00049 | 3 | 34 | 42 |
+| bhedge_i2 | pre-training | Q8.16 | 1202 | 2 | 3 | 8.9e-05 | -- | -- | -- |
+| bhedge_i4 | pre-training | Q8.16 | 2404 | 4 | 3 | 0.0001 | -- | -- | -- |
+| bhedge_p | pre-training | Q8.16 | 601 | 3 | 3 | 7.7e-05 | -- | -- | -- |
 | bhedge | pre-training | Q8.16 | 601 | 1 | 3 | 8.9e-05 | 10 | 28 | 35 |
 | dcflow5 | pre-training | Q8.16 | 65 | 6 | 36 | 5.6e-05 | -- | -- | -- |
 | dispatch14 | pre-training | Q8.16 | 256 | 6 | 16 | 5.1e-05 | -- | -- | -- |
-| ewma16 | post-training | Q6.10 | 601 | 1 | 1 | 0.0015 | 1 | 77 | 99 |
-| ewma | post-training | Q8.16 | 601 | 1 | 1 | 2.8e-05 | 2 | 62 | 81 |
-| fir8_p | post-training | Q6.10 | 301 | 9 | 9 | 0.0026 | 8 | 105 | 135 |
-| fir8 | post-training | Q6.10 | 301 | 1 | 9 | 0.0026 | 8 | 62 | 80 |
-| gd_learner16 | pre-training | Q6.10 | 601 | 2 | 8 | 0.0076 | 6 | 33 | 42 |
+| ewma16 | post-training | Q6.10 | 601 | 1 | 1 | 0.0015 | 1 | 77 | 88 |
+| ewma | post-training | Q8.16 | 601 | 1 | 1 | 2.8e-05 | 2 | 64 | 81 |
+| fir8_p | post-training | Q6.10 | 301 | 9 | 9 | 0.0026 | -- | -- | -- |
+| fir8 | post-training | Q6.10 | 301 | 1 | 9 | 0.0026 | -- | -- | -- |
+| gd_learner16 | pre-training | Q6.10 | 601 | 2 | 8 | 0.0076 | -- | -- | -- |
 | gd_learner_d | pre-training | Q8.16 | 601 | 2 | 8 | 8.5e-05 | -- | -- | -- |
-| gd_learner | pre-training | Q8.16 | 601 | 2 | 8 | 8.5e-05 | 20 | 24 | 30 |
-| kelly | post-training | Q6.18 | 65 | 1 | 6 | 0.00011 | 8 | 27 | 35 |
+| gd_learner | pre-training | Q8.16 | 601 | 2 | 8 | 8.5e-05 | -- | -- | -- |
+| kelly | post-training | Q6.18 | 65 | 1 | 6 | 0.00011 | 8 | 27 | 34 |
 | lmp14 | pre-training | Q8.16 | 1001 | 8 | 37 | 0.00073 | -- | -- | -- |
 | lmp5 | pre-training | Q8.16 | 2000 | 10 | 58 | 0.00027 | -- | -- | -- |
-| lms416 | pre-training | Q6.10 | 601 | 4 | 24 | 0.004 | 12 | 29 | 36 |
+| lms416 | pre-training | Q6.10 | 601 | 4 | 24 | 0.004 | -- | -- | -- |
 | lms4_d | pre-training | Q8.16 | 601 | 4 | 24 | 6.2e-05 | -- | -- | -- |
-| lms4_p | pre-training | Q8.16 | 601 | 9 | 12 | 9.2e-05 | 40 | does not fit | 69 |
-| lms4 | pre-training | Q8.16 | 601 | 4 | 24 | 6.2e-05 | 40 | does not fit | 27 |
-| pll_loop | post-training | Q8.16 | 401 | 2 | 4 | 0.0053 | 8 | 27 | 39 |
-| ss2 | post-training | Q8.16 | 401 | 2 | 6 | 8.7e-05 | 8 | 65 | 83 |
+| lms4_p | pre-training | Q8.16 | 601 | 9 | 12 | 9.2e-05 | -- | -- | -- |
+| lms4 | pre-training | Q8.16 | 601 | 4 | 24 | 6.2e-05 | -- | -- | -- |
+| pll_loop | post-training | Q8.16 | 401 | 2 | 4 | 0.0053 | -- | -- | -- |
+| ratio | pre-training | Q6.10 | 601 | 1 | 2 | 0.0025 | 0 | 8 | 11 |
+| softmax2 | pre-training | Q6.10 | 601 | 1 | 5 | 0.0069 | 0 | 17 | 22 |
+| ss2 | post-training | Q8.16 | 401 | 2 | 6 | 8.7e-05 | -- | -- | -- |

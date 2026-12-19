@@ -36,6 +36,19 @@ slice with a sidecar and nothing else.
   compiles. Today: refused (same-step helper).
 - [ ] slice lowers exp, division by a signal, and a map over positions
   (indexed families). Today: all three refused by name.
+  Status 2026-12-19: exp and division by a signal lower (two of
+  three). exp is a 2049-entry table over [-8, 0], nearest entry,
+  clamped at both ends; '/' is (a << F) / b truncated toward zero in
+  one clock, 0 on a zero divisor. Both carry the T4 battery in
+  example_softmax.py: Icarus bit-exact, SEL float check, planted
+  one-LSB bugs caught; out-of-domain scores and zero-crossing
+  divisors refuse on the data. The divider is PROVED by the
+  yosys/z3 equivalence (bvsdiv truncates the same way, 17 builds);
+  the exp table is a NAMED gap beside the sine's. No-overflow
+  refuses division by name; exp propagates its table's range.
+  ratio runs at 8.2 MHz and softmax2 (the two-way gate
+  exp(a)/(exp(a)+exp(b))) at 17.2 MHz on the 25F -- the honest
+  price of a one-clock divider, floored in CI. Maps remain.
 - [ ] The slice-built block agrees with SEL's float answer within its
   sidecar bound, and with the hand-written block4 within the same
   bound.

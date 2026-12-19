@@ -1,0 +1,30 @@
+{
+ "name": "softmax2",
+ "function": "gate",
+ "streams": [
+  "a",
+  "b"
+ ],
+ "constants": {},
+ "format": {
+  "width": 16,
+  "fraction": 10
+ },
+ "float_check": {
+  "call": "gate(a, b)",
+  "register": "p",
+  "max_error": 0.02
+ },
+ "formal": {
+  "bounds": {
+   "a": [
+    -4.0,
+    0.0
+   ],
+   "b": [
+    -4.0,
+    0.0
+   ]
+  }
+ }
+}

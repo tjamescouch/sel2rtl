@@ -48,6 +48,8 @@ BUILDS = [
     ("fir_p.json", "fir.sel", "fir8_p", None),
     ("bhedge_i2.json", "bhedge.sel", "bhedge_i2", None),
     ("bhedge_i4.json", "bhedge.sel", "bhedge_i4", None),
+    ("ratio.json", "ratio.sel", "ratio", None),
+    ("softmax.json", "softmax.sel", "softmax2", None),  # gap: exp LUT
     ("pll.json", "pll.sel", "pll_loop", None),   # expected gap: sin LUT
 ]
 
@@ -81,7 +83,7 @@ def main():
             proved.append(build)
             print(f"PROVED  {build}: {r['registers']} registers, {r['claim']}")
         elif r["status"] == "gap":
-            assert build == "pll_loop", r
+            assert build in ("pll_loop", "softmax2"), r
             print(f"gap     {build}: {r['why'][:100]}")
         else:
             raise SystemExit(f"{build}: {r}")
@@ -111,9 +113,10 @@ def main():
     assert r["status"] == "FAILED" and "clock edge" in r["verdict"], r
     print(f"planted edge bug (negedge clk in {build}): caught, as it must be")
 
-    assert len(proved) == len(BUILDS) - 1, proved
+    assert len(proved) == len(BUILDS) - 2, proved
     print(f"\nthe emitter is proved on {len(proved)} builds, "
-          "for all register states and inputs; pll_loop is the named gap")
+          "for all register states and inputs; pll_loop and softmax2 "
+          "are the named gaps (sine and exp LUTs)")
 
 
 if __name__ == "__main__":

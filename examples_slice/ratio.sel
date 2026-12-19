@@ -1,0 +1,13 @@
+-- Division by a SIGNAL, alone: r = x/y in one clock. The quotient is
+-- (x << F) / y truncated toward zero, exactly as the integer
+-- reference truncates, and 0 if y is 0 -- the sidecar bounds keep y
+-- away from zero, and a stream that crosses zero anyway drifts past
+-- the float bound and refuses the build. Unlike the exp table, the
+-- divider IS covered by the yosys/z3 next-state proof (bvsdiv
+-- truncates the same way), so this build carries the full battery.
+
+N = 600
+
+ratio(x, y) = r
+  where r[t: 0..N] = 0.0 * r[t-1] + x[t-1] / y[t-1]
+        r[0] = 0

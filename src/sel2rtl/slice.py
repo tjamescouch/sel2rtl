@@ -74,6 +74,8 @@ import sel.nodes as N  # noqa: E402
 from sel.parser import parse  # noqa: E402
 
 SINN = 1024
+EXPN = 2048                      # exp table: EXPN+1 entries over [-8, 0]
+EXPLO = -8.0
 
 
 class Refuse(Exception):
@@ -241,16 +243,26 @@ def lower(expr, ctx, where_of: str, ienv, modc):
             return _sumtree([Op("mul", x, y) for x, y in zip(a, b)])
         if expr.op == "/":
             c = _fold(expr.right, ctx, ienv, modc)
-            if c is None:
-                raise Refuse(f"cannot compile division by a stream or state "
-                             f"(in the definition of '{where_of}'): only "
-                             "division by a constant compiles, as a multiply "
-                             "by its reciprocal")
-            if c == 0.0:
-                raise Refuse(f"division by zero in the definition of '{where_of}'")
+            if c is not None:
+                if c == 0.0:
+                    raise Refuse(f"division by zero in the definition of '{where_of}'")
+                a = lower(expr.left, ctx, where_of, ienv, modc)
+                r = Op("const", 1.0 / c)
+                return _zip2(a, r, lambda x, y: Op("mul", x, y), where_of, "'/'")
+            # division by a SIGNAL (THESIS.md T1): the quotient
+            # (a << F) / b, truncated toward zero exactly as Verilog's
+            # signed '/' truncates, and 0 when the divisor is 0 (stated,
+            # not hidden: a mux guards the divider). SEL's float answer
+            # stays the referee, so a stream that brings the divisor
+            # near zero drifts past the sidecar bound and refuses the
+            # build on the data.
             a = lower(expr.left, ctx, where_of, ienv, modc)
-            r = Op("const", 1.0 / c)
-            return _zip2(a, r, lambda x, y: Op("mul", x, y), where_of, "'/'")
+            b = lower(expr.right, ctx, where_of, ienv, modc)
+            if _shape(b) is not None:
+                raise Refuse(f"cannot compile division by a vector (in "
+                             f"the definition of '{where_of}')")
+            return ([Op("div", x, b) for x in a] if _shape(a) is not None
+                    else Op("div", a, b))
         if expr.op == "^":
             n = _fold_int(expr.right, ctx, ienv, modc)
             if n is None or n < 1 or n > 8:
@@ -298,12 +310,13 @@ def lower(expr, ctx, where_of: str, ienv, modc):
                              f"definition of '{where_of}'): only sqrt of a "
                              "non-negative constant folds at compile time")
             return Op("const", math.sqrt(c))
-        if fn in ("sin", "relu") and len(expr.args) == 1:
+        if fn in ("sin", "relu", "exp") and len(expr.args) == 1:
             a = lower(expr.args[0], ctx, where_of, ienv, modc)
             return ([Op(fn, x) for x in a] if _shape(a) is not None
                     else Op(fn, a))
         raise Refuse(f"cannot compile the call to '{fn}' (in the definition of "
-                     f"'{where_of}'): sin and relu are the supported functions")
+                     f"'{where_of}'): sin, relu and exp are the supported "
+                     "functions")
     if isinstance(expr, N.Binder) and getattr(expr, "kind", None) == "sum":
         binds = expr.binds
         if len(binds) != 1 or not isinstance(binds[0], N.BindIn):
@@ -594,6 +607,16 @@ def interleave_rewrite(d: Design, C: int):
         if op.kind == "sin":
             x = pre(op.a)
             return lut[((x * K) >> (2 * f)) & (SINN - 1)]
+        if op.kind == "exp":
+            t_ = pre(op.a) - _q(EXPLO, f)
+            return _exp_lut(f)[0 if t_ < 0 else _exp_idx(t_, f)]
+        if op.kind == "div":
+            av, bv = pre(op.a), pre(op.b)
+            if bv == 0:
+                return 0
+            num = av << f
+            q = abs(num) // abs(bv)
+            return _mask(q if (num >= 0) == (bv >= 0) else -q, w)
         raise AssertionError(op.kind)
 
     def lift(op, k):
@@ -693,6 +716,10 @@ def render_retimed_sel(d: Design, fn_name: str, params: list,
             return f"relu({r(op.a)})"
         if op.kind == "sin":
             return f"sin({r(op.a)})"
+        if op.kind == "exp":
+            return f"exp({r(op.a)})"
+        if op.kind == "div":
+            return f"({r(op.a)} / {r(op.b)})"
         raise Refuse(f"cannot render '{op.kind}' back to SEL")
 
     def _stream_ref(op):
@@ -945,11 +972,28 @@ def _sin_lut(f):
     return [_q(math.sin(2 * math.pi * i / SINN), f) for i in range(SINN)]
 
 
+def _exp_lut(f):
+    # EXPN+1 entries so x = 0 lands exactly on exp(0) = 1.0; the index
+    # rounds to nearest, so the step error is at most exp'(0)/(2*256)
+    return [_q(math.exp(EXPLO + (-EXPLO) * i / EXPN), f)
+            for i in range(EXPN + 1)]
+
+
+def _exp_idx(t, f):
+    # t = x - EXPLO in fixed point, already >= 0 after the clamp;
+    # nearest entry of a table with EXPN/(-EXPLO) entries per unit
+    ke = _q(EXPN / -EXPLO, f)
+    i = (t * ke + (1 << (2 * f - 1))) >> (2 * f)
+    return EXPN if i > EXPN else int(i)
+
+
 def reference_run(d: Design, stream_vals: dict) -> dict:
     """Run the lowered graph in exact integers, masked to the hardware
     width after every op -- the program the RTL must match bit for bit."""
     w, f = d.width, d.frac
     lut = _sin_lut(f)
+    elut = _exp_lut(f)
+    xlo = _q(EXPLO, f)
     K = _q(SINN / (2 * math.pi), f)
     steps = len(next(iter(stream_vals.values())))
     state = {n: _mask(_q(b, f), w) for n, _, b in d.regs}
@@ -981,6 +1025,17 @@ def reference_run(d: Design, stream_vals: dict) -> dict:
         if op.kind == "sin":
             x = ev(op.a, ins)
             return lut[((x * K) >> (2 * f)) & (SINN - 1)]
+        if op.kind == "exp":
+            x = ev(op.a, ins)
+            t_ = x - xlo
+            return elut[0 if t_ < 0 else _exp_idx(t_, f)]
+        if op.kind == "div":
+            av, bv = ev(op.a, ins), ev(op.b, ins)
+            if bv == 0:
+                return 0
+            num = av << f
+            q = abs(num) // abs(bv)        # Verilog '/' truncates to zero
+            return _mask(q if (num >= 0) == (bv >= 0) else -q, w)
         raise AssertionError(op.kind)
 
     for t in range(steps):
@@ -1027,6 +1082,11 @@ def float_run(d: Design, stream_vals: dict) -> dict:
             return v if v > 0.0 else 0.0
         if op.kind == "sin":
             return math.sin(ev(op.a, ins))
+        if op.kind == "exp":
+            return math.exp(ev(op.a, ins))
+        if op.kind == "div":
+            bv = ev(op.b, ins)
+            return ev(op.a, ins) / bv if bv != 0.0 else 0.0
         raise AssertionError(op.kind)
 
     for ti in range(steps):
@@ -1046,7 +1106,9 @@ def float_run(d: Design, stream_vals: dict) -> dict:
 def emit_verilog(d: Design) -> str:
     w, f = d.width, d.frac
     lut = _sin_lut(f)
+    elut = _exp_lut(f)
     K = _q(SINN / (2 * math.pi), f)
+    KE = _q(EXPN / -EXPLO, f)
     tmp, lines = [0], []
 
     def lit(v):
@@ -1100,13 +1162,49 @@ def emit_verilog(d: Design) -> str:
             lines.append(f"  wire [9:0] {n}i = {n}a >>> {2 * f};")
             lines.append(f"  wire signed [{w - 1}:0] {n} = slut[{n}i];")
             return n
+        if op.kind == "exp":
+            # nearest table entry over [EXPLO, 0], clamped at both ends:
+            # below the table the output saturates at exp(EXPLO) (an
+            # absolute deviation of at most that value, stated in the
+            # header); above it at exp(0) -- SEL's float answer judges
+            # the whole, so an argument that truly leaves the domain on
+            # the test stream drifts past the sidecar bound and refuses
+            x = ev(op.a)
+            tmp[0] += 1
+            n = f"e_{tmp[0]}"
+            lines.append(f"  wire signed [{2 * w + 31}:0] {n}a = "
+                         f"({x} - EXPXLO) * EXPK + EXPH;")
+            lines.append(f"  wire signed [{2 * w + 31}:0] {n}s = "
+                         f"{n}a >>> {2 * f};")
+            lines.append(f"  wire [11:0] {n}i = ({n}s < 0) ? 12'd0 : "
+                         f"(({n}s > {EXPN}) ? 12'd{EXPN} : {n}s[11:0]);")
+            lines.append(f"  wire signed [{w - 1}:0] {n} = elut[{n}i];")
+            return n
+        if op.kind == "div":
+            # (a << F) / b, Verilog's signed '/' truncating toward zero
+            # exactly as the integer reference does; a zero divisor
+            # gives 0 through the mux, so the divider's undefined case
+            # never reaches the register
+            a, b = ev(op.a), ev(op.b)
+            tmp[0] += 1
+            n = f"v_{tmp[0]}"
+            lines.append(f"  wire signed [{w + f - 1}:0] {n}n = "
+                         f"{a} <<< {f};")
+            lines.append(f"  wire signed [{w + f - 1}:0] {n}q = "
+                         f"({b} == {w}'sd0) ? {w + f}'sd0 : {n}n / {b};")
+            lines.append(f"  wire signed [{w - 1}:0] {n} = {n}q[{w - 1}:0];")
+            return n
         raise AssertionError(op.kind)
 
     ports = ["  input clk", "  input rst"]
     ports += [f"  input signed [{w - 1}:0] in_{s}" for s in d.streams]
     ports += [f"  output reg signed [{w - 1}:0] r_{n}" for n, _, _ in d.regs]
     head = (f"// generated by sel2rtl slice from SEL source -- do not edit\n"
-            f"// Q{w - f}.{f}; sin: {SINN}-entry table, index (x*K)>>2F mod {SINN}\n"
+            f"// Q{w - f}.{f}; sin: {SINN}-entry table, index (x*K)>>2F mod {SINN};\n"
+            f"// exp: {EXPN + 1}-entry table over [{EXPLO:g}, 0], nearest,\n"
+            f"// clamped (below {EXPLO:g} the output saturates at "
+            f"exp({EXPLO:g}) ~ {math.exp(EXPLO):.1e});\n"
+            f"// '/' is (a<<F)/b truncated toward zero, 0 when b = 0\n"
             f"module {d.name}(\n" + ",\n".join(ports) + "\n);\n")
     body = []
     if any(_has_sin(op) for _, op, _ in d.regs):
@@ -1117,6 +1215,18 @@ def emit_verilog(d: Design) -> str:
         for i in range(0, SINN, 8):
             vals = " ".join(f"slut[{i + j}]={lut[i + j]};" for j in range(8))
             body.append(f"    {vals}")
+        body.append("  end")
+    if any(_has_exp(op) for _, op, _ in d.regs):
+        body.append(f"  localparam signed [31:0] EXPK = {KE};")
+        body.append(f"  localparam signed [31:0] EXPXLO = {_q(EXPLO, f)};")
+        body.append(f"  localparam signed [{2 * w + 31}:0] EXPH = "
+                    f"{1 << (2 * f - 1)};")
+        body.append(f"  reg signed [{w - 1}:0] elut [0:{EXPN}];")
+        body.append("  initial begin")
+        for i in range(0, EXPN + 1, 8):
+            row = [f"elut[{i + j}]={elut[i + j]};"
+                   for j in range(8) if i + j <= EXPN]
+            body.append("    " + " ".join(row))
         body.append("  end")
 
     # delay lines: a stream's history starts silent, a register's at
@@ -1166,13 +1276,19 @@ def _has_sin(op) -> bool:
     return op.kind == "sin" or _has_sin(op.a) or _has_sin(op.b)
 
 
+def _has_exp(op) -> bool:
+    if not isinstance(op, Op):
+        return False
+    return op.kind == "exp" or _has_exp(op.a) or _has_exp(op.b)
+
+
 def mul_count(d: Design) -> int:
     n = [0]
 
     def walk(op):
         if not isinstance(op, Op):
             return
-        if op.kind in ("mul", "sin"):
+        if op.kind in ("mul", "sin", "exp", "div"):
             n[0] += 1
         walk(op.a)
         walk(op.b)

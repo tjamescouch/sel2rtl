@@ -55,6 +55,8 @@ def _ival_prop(d, bounds_q, max_iters=256):
     lim = 1 << (w - 1)
     lut = sl._sin_lut(f)
     smin, smax = min(lut), max(lut)
+    elut = sl._exp_lut(f)
+    emin, emax = min(elut), max(elut)
     iv = {n: (sl._mask(sl._q(b, f), w),) * 2 for n, _, b in d.regs}
 
     def ev(op):
@@ -89,6 +91,15 @@ def _ival_prop(d, bounds_q, max_iters=256):
         if op.kind == "sin":
             ev(op.a)                       # the argument must still be walked
             return (smin, smax)
+        if op.kind == "exp":
+            ev(op.a)
+            return (emin, emax)            # the table's own range
+        if op.kind == "div":
+            raise sl.Refuse(
+                "no-overflow for a division by a signal is not proved: "
+                "the quotient's range needs the divisor proved away from "
+                "zero, which intervals cannot carry -- the float shadow "
+                "stays the guarantee")
         raise AssertionError(op.kind)
 
     for _ in range(max_iters):
@@ -167,6 +178,8 @@ def _z3_system(d, bounds_q, iv):
     w, f = d.width, d.frac
     lut = sl._sin_lut(f)
     smin, smax = min(lut), max(lut)
+    elut = sl._exp_lut(f)
+    emin, emax = min(elut), max(elut)
     s = z3.Solver()
     regs = {n: z3.BitVec(f"r_{n}", WIDE) for n, _, _ in d.regs}
     for n, (lo, hi) in iv.items():
@@ -199,7 +212,10 @@ def _z3_system(d, bounds_q, iv):
             return ins[op.a] if not op.b else ins[(op.a, op.b)]
         if op.kind == "reg":
             return regs[op.a] if not op.b else rhist[(op.a, op.b)]
-        if op.kind in ("add", "sub", "mul", "neg", "relu", "sin"):
+        if op.kind == "div":
+            raise sl.Refuse(
+                "no-overflow for a division by a signal is not proved")
+        if op.kind in ("add", "sub", "mul", "neg", "relu", "sin", "exp"):
             if op.kind == "add":
                 v = ev(op.a) + ev(op.b)
             elif op.kind == "sub":
@@ -212,11 +228,16 @@ def _z3_system(d, bounds_q, iv):
             elif op.kind == "relu":
                 a = ev(op.a)
                 v = z3.If(a > 0, a, z3.BitVecVal(0, WIDE))
-            else:                           # sin: LUT output, bounded
+            elif op.kind == "sin":          # LUT output, bounded
                 ev(op.a)                    # argument indexes mod table size
                 fresh[0] += 1
                 v = z3.BitVec(f"sin_{fresh[0]}", WIDE)
                 s.add(v >= smin, v <= smax)
+            else:                           # exp: LUT output, bounded
+                ev(op.a)
+                fresh[0] += 1
+                v = z3.BitVec(f"exp_{fresh[0]}", WIDE)
+                s.add(v >= emin, v <= emax)
             obligations.append((op.kind, v))
             return v
         raise AssertionError(op.kind)
@@ -303,7 +324,10 @@ def prove(sel_path, sidecar, consts, data_example=None):
                 "why": bad + " -- the proof would cover the wrapped "
                        "values, not the program (F106)"}
 
-    iv, diverged = _ival_prop(d, bounds_q)
+    try:
+        iv, diverged = _ival_prop(d, bounds_q)
+    except sl.Refuse as e:
+        return {"name": name, "status": "unprovable", "why": str(e)}
     if iv is None:
         # interval arithmetic loses dependencies (m + a*(p - m) reads m
         # twice and the width grows by 1+a per pass even though the true

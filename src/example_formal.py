@@ -31,6 +31,7 @@ BUILDS = [
     ("kelly.json", "kelly.sel", "kelly"),
     ("ewma.json", "ewma.sel", "ewma"),
     ("bhedge.json", "bhedge.sel", "bhedge"),
+    ("softmax.json", "softmax.sel", "softmax2"),
 ]
 
 # the honest split, asserted: feedforward datapaths and contractions
@@ -39,7 +40,7 @@ BUILDS = [
 # refuses by name
 EXPECT_PROVED = {"fir8", "ewma"}
 EXPECT_UNPROVABLE = {"ss2", "lms4", "gd_learner", "pll_loop",
-                     "kelly", "bhedge"}
+                     "kelly", "bhedge", "softmax2"}
 
 
 def main():

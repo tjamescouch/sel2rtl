@@ -42,6 +42,23 @@ interface, no venue, no latency claim.
 | `ewma` / `ewma16` | [`ewma.sel`](ewma.sel) | post-training | the smoothing constant is solved, beats every grid neighbour, and sits by the steady-state Kalman gain (0.165 vs 0.181); the contraction is why its no-overflow contract **proves** where the learners' cannot |
 | `bhedge` | [`bhedge.sel`](bhedge.sel) | pre-training | the hedge ratio is a register: it re-tracks a mid-stream correlation flip (+0.70 -> -0.38 against a true -0.4) and cuts the hedged book's variance 4.5x against the first regime's static OLS beta |
 
+## Attention's inner arithmetic: exp and division by a signal
+
+`softmax.sel` is a two-way softmax gate, `exp(a)/(exp(a)+exp(b))` in
+one clock; `ratio.sel` is division alone, `x/y`. exp lowers to a
+2049-entry table over [-8, 0] (nearest entry, clamped -- a score
+below -8 saturates at exp(-8) ~ 3.4e-4, one above 0 at 1.0, and a
+test stream that truly leaves the domain drifts past the sidecar
+bound and refuses the build). Division is `(x << F) / y` truncated
+toward zero exactly as Verilog's signed `/`, 0 on a zero divisor;
+the yosys/z3 next-state proof covers it (bvsdiv truncates the same
+way), while the exp table is a named gap beside the sine's.
+`example_softmax.py` carries the battery: Icarus bit-exact on both,
+planted one-LSB bugs in each primitive caught, out-of-domain data
+refused, no-overflow refusing division by name. The one-clock
+divider is slow and the number is published, not hidden: ratio 8.2
+MHz, softmax2 17.2 MHz on the 25F, both floored in CI.
+
 ## Retimed for clock rate: one multiply per register
 
 slice emits one combinational step per clock, so a learner that

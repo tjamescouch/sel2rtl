@@ -120,9 +120,20 @@ class _Render:
             b = f"((_ sign_extend {w}) {self.ev(op.b)})"
             e = (f"((_ extract {w - 1} 0) (bvashr (bvadd (bvmul {a} {b}) "
                  f"{_bv(1 << (f - 1), 2 * w)}) {_bv(f, 2 * w)}))")
+        elif k == "div":
+            # (a << F) / b as the emitter writes it: bvsdiv truncates
+            # toward zero exactly as Verilog's signed '/', and the
+            # zero-divisor mux makes the divider's own b = 0 value
+            # irrelevant on both sides
+            wf = w + f
+            a = f"((_ sign_extend {f}) {self.ev(op.a)})"
+            num = f"(bvshl {a} {_bv(f, wf)})"
+            b = f"((_ sign_extend {f}) {self.ev(op.b)})"
+            e = (f"((_ extract {w - 1} 0) (ite (= {self.ev(op.b)} "
+                 f"{_bv(0, w)}) {_bv(0, wf)} (bvsdiv {num} {b})))")
         else:
             raise sl.Refuse(f"equiv cannot yet render '{k}' (the sine "
-                            "LUT needs an exact Array encoding)")
+                            "and exp LUTs need an exact Array encoding)")
         self.n += 1
         name = f"|g_{self.n}|"
         self.defs.append(f"(define-fun {name} ((s |{self.top}_s|)) "

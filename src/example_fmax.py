@@ -40,7 +40,8 @@ OUT = HERE.parent / "out"
 # attention examples are out of scope -- neither is clock-rate bound
 BUILDS = ["fir8", "ss2", "lms4", "lms416", "gd_learner", "gd_learner16",
           "kelly", "ewma", "ewma16", "bhedge", "bhedge18", "bhedge_p",
-          "lms4_p", "fir8_p", "bhedge_i2", "bhedge_i4", "pll_loop"]
+          "lms4_p", "fir8_p", "bhedge_i2", "bhedge_i4", "ratio",
+          "softmax2", "pll_loop"]
 
 # a retimed build must at least DOUBLE its original's clock; asserted
 # on the 85F-8, the part every build fits (example_retimed.py builds
@@ -63,6 +64,7 @@ FLOORS = {
     "gd_learner": 20, "gd_learner16": 27, "kelly": 23, "bhedge18": 28,
     "bhedge_p": 50, "lms4_p": 45, "fir8_p": 85, "bhedge_i2": 30, "bhedge_i4": 50,
     "ewma": 50, "ewma16": 56, "bhedge": 22, "pll_loop": 23,
+    "ratio": 6, "softmax2": 13,
 }
 
 
@@ -140,8 +142,12 @@ def pnr(build: str, seeds: list[int]) -> dict:
             mhz, util = [], {}
             fits = True
             for seed in seeds:
+                # --timing-allow-fail: a build slower than nextpnr's
+                # default 12 MHz target (the one-clock divider) is a
+                # measured number, not a does-not-fit
                 r = subprocess.run(
                     [_tool("yowasp-nextpnr-ecp5"), *args,
+                     "--timing-allow-fail",
                      "--json", "h.json", "--seed", str(seed)],
                     cwd=td, capture_output=True, text=True)
                 log = r.stderr + r.stdout

@@ -14,7 +14,9 @@ Checks, in the order that matters:
   2. the RTL against the integer reference, bit-exact in Icarus;
   3. the pre-training build re-learns a changed target on-chip;
   4. a planted fault in the RTL is caught at the first step;
-  5. refusals: exp, division and a lag of two are refused by name.
+  5. refusals: log, an indexed family and a lag of two are refused
+     by name (exp and division by a signal compile -- THESIS.md T1,
+     their battery lives in example_softmax.py).
 """
 import json
 import pathlib
@@ -248,14 +250,13 @@ def main():
     icarus("ss2", "RTL OK")
 
     # ---------------------------------------------------- refusals, by name
+    # exp and division by a signal COMPILE now (THESIS.md T1, see
+    # example_softmax.py); log and division by a vector still refuse
     refusals = [
-        ("exp", "f(y) = a\n  where a[t: 0..9] = exp(a[t-1]) + y[t-1]\n        a[0] = 0",
-         "the call to 'exp'"),
+        ("log", "f(y) = a\n  where a[t: 0..9] = log(a[t-1]) + y[t-1]\n        a[0] = 1",
+         "the call to 'log'"),
         ("unfoldable lag", "f(y) = a\n  where a[t: 0..9] = a[t-h] + y[t-1]\n        a[0] = 0",
          "cannot compile the lag"),
-        ("division by state",
-         "f(y) = a\n  where a[t: 0..9] = y[t-1] / a[t-1] + 1\n        a[0] = 1",
-         "division by a stream or state"),
         ("an indexed family",
          "f(y) = a\n  where a[i: 0..2, t: 0..9] = a[i, t-1] + y[t-1]\n        a[i, 0] = 0",
          "carry the vector whole"),

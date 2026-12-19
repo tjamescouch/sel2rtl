@@ -1,0 +1,30 @@
+{
+ "name": "ratio",
+ "function": "ratio",
+ "streams": [
+  "x",
+  "y"
+ ],
+ "constants": {},
+ "format": {
+  "width": 16,
+  "fraction": 10
+ },
+ "float_check": {
+  "call": "ratio(x, y)",
+  "register": "r",
+  "max_error": 0.01
+ },
+ "formal": {
+  "bounds": {
+   "x": [
+    -2.0,
+    2.0
+   ],
+   "y": [
+    0.5,
+    2.0
+   ]
+  }
+ }
+}
