@@ -124,6 +124,24 @@ def main():
         assert needle in r["why"], (label, r["why"])
         print(f"refused     {label}: {r['why'][:80]}")
 
+    # F198: z3 may answer with a sin value that cannot occur. That is no proof
+    # and no counterexample, so the status says neither.
+    path = EX / "_abstract.sel"
+    path.write_text("f(x) = y\n  where y[0] = 0\n"
+                    "        y[t] = 0.0*y[t-1] + sin(x[t-1])\n")
+    try:
+        for top, want in ((1.0, "proved"), (0.6, "unknown"), (0.3, "unprovable")):
+            r = formal.prove(path, {
+                "name": "abstract", "function": "f", "streams": ["x"],
+                "format": {"width": 16, "fraction": 10},
+                "formal": {"bounds": {"x": [-0.5, 0.5]},
+                           "invariant": {"y": [-top, top]}}}, {})
+            assert r["status"] == want, (top, r)
+    finally:
+        path.unlink()
+    print("unknown     an invariant on sin that z3 breaks only with a "
+          "value sin does not take")
+
     print("\nthe boundary is pinned: what proves, proves; what cannot, "
           "says why -- and an ill-posed contract refuses")
 

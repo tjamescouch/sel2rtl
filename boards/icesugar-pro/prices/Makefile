@@ -42,7 +42,8 @@ sim-%: FORCE
 
 %.config: %.netlist.json ../icesugar-pro.lpf
 	$(NEXTPNR) --25k --package CABGA256 --speed 6 --seed 1 -q \
-	  --json $< --lpf ../icesugar-pro.lpf --textcfg $@ --report $*.report.json
+	  --json $< --lpf ../icesugar-pro.lpf --textcfg $@ --report $*.report.json \
+	  || { rm -f $@; exit 1; }
 	python3 check.py timing $* $*.report.json || { rm -f $@; exit 1; }
 
 %.bit: %.config

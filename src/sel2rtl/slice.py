@@ -2408,6 +2408,19 @@ def _module_consts(mod, overrides=None):
     return out
 
 
+def _replaced(src, constants) -> dict:
+    """{name: the file's value} for every constant in a sidecar that stands in
+    for a different one the file defines; an array is named, not copied."""
+    own = _module_consts(parse(src))
+    out = {}
+    for n, v in constants.items():
+        if n in own and not (isinstance(v, (int, float)) and own[n] == v
+                             or np.shape(v) == np.shape(own[n])
+                             and np.array_equal(v, own[n])):
+            out[n] = own[n] if isinstance(own[n], float) else "an array"
+    return out
+
+
 def _stream_decl(s):
     """A sidecar stream entry: 'x' (scalar) or {'name': 'x', 'size': 4}."""
     if isinstance(s, str):
@@ -4975,6 +4988,8 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
               "solved_constants": solved,
               **shared,
               "constants_below_lsb": sorted(below_lsb),
+              "replaced_definitions": _replaced(sel_path.read_text(),
+                                                sidecar.get("constants", {})),
               "max_error_vs_sel": err, "error_bound": bound,
               "max_error_vs_float": reg_errs,
               "registers": [n for n, _, _ in d.regs]}
