@@ -16,82 +16,21 @@ defaults:
   run:
     shell: bash
 
+env:
+  # Every verify script cross-checks owaveform against Icarus Verilog;
+  # in CI a missing iverilog must fail, not silently skip.
+  SEL2RTL_REQUIRE_ICARUS: "1"
+
 jobs:
-  bit-exact:
+  # Checks that need no build from another job.
+  rules:
     runs-on: ubuntu-latest
-    env:
-      # Every verify script cross-checks owaveform against Icarus Verilog;
-      # in CI a missing iverilog must fail, not silently skip.
-      SEL2RTL_REQUIRE_ICARUS: "1"
     steps:
       - uses: actions/checkout@v4
         with:
           path: sel2rtl
 
-      - uses: actions/checkout@v4
-        with:
-          repository: tjamescouch/sel
-          path: sel
-
-      - uses: actions/checkout@v4
-        with:
-          repository: tjamescouch/owaveform
-          path: owaveform
-
-      # push/PR runs are reproducible: pin upstream to the recorded
-      # SHAs. The scheduled run skips this and stays at HEAD.
-      - name: Pin upstream (push/PR only)
-        if: github.event_name != 'schedule'
-        run: |
-          source sel2rtl/.github/upstream.lock
-          # the checkouts are shallow: fetch each pinned SHA explicitly
-          git -C sel fetch --quiet --depth 1 origin "$SEL_SHA"
-          git -C sel checkout --quiet FETCH_HEAD
-          git -C owaveform fetch --quiet --depth 1 origin "$OWAVEFORM_SHA"
-          git -C owaveform checkout --quiet FETCH_HEAD
-
-      - name: Record the upstream SHAs this run proves against
-        run: |
-          echo "sel       $(git -C sel rev-parse HEAD) ($(git -C sel log -1 --format=%cs))"
-          echo "owaveform $(git -C owaveform rev-parse HEAD) ($(git -C owaveform log -1 --format=%cs))"
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 9
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-
-      # the version owaveform's own CI holds itself to, built the same way:
-      # apt's is older and sign-extends some shifts differently
-      - name: Cache Icarus Verilog 13.0
-        id: iverilog-cache
-        uses: actions/cache@v4
-        with:
-          path: /opt/iverilog-13.0
-          key: iverilog-v13_0-${{ runner.os }}
-
-      - name: Install Icarus Verilog 13.0 (second simulator) and yosys (equivalence)
-        run: |
-          sudo apt-get update && sudo apt-get install -y yosys
-          if [ "${{ steps.iverilog-cache.outputs.cache-hit }}" != "true" ]; then
-            sudo apt-get install -y autoconf gperf bison flex build-essential
-            git clone --depth 1 --branch v13_0 https://github.com/steveicarus/iverilog.git /tmp/iverilog
-            cd /tmp/iverilog && sh autoconf.sh && ./configure --prefix=/opt/iverilog-13.0
-            make -j"$(nproc)" && sudo make install
-          fi
-          echo "/opt/iverilog-13.0/bin" >> "$GITHUB_PATH"
-
-      - name: Install sel, editable so the checks find its examples in the checkout
-        run: pip install -e ./sel pillow z3-solver yowasp-yosys yowasp-nextpnr-ecp5
-
-      - name: Install owaveform (generates the parser)
-        run: cd owaveform && pnpm install --frozen-lockfile
+      - uses: ./sel2rtl/.github/actions/setup
 
       - name: the tools are here, and a missing one could not pass unnoticed
         run: |
@@ -102,6 +41,20 @@ jobs:
 
       - name: the compiler's rules, on programs no example ships
         run: python3 sel2rtl/src/check_compiler.py
+
+      - name: closed-language check (THESIS.md T3, burn-down list may only shrink)
+        run: python3 sel2rtl/src/check_closed.py
+
+  # Every driver, each with its own checks. The jobs below that need a build
+  # take these files, so all of them judge the same one.
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: sel2rtl
+
+      - uses: ./sel2rtl/.github/actions/setup
 
       - name: MLP codec pipeline
         run: |
@@ -132,6 +85,7 @@ jobs:
         run: |
           python3 sel2rtl/src/example_block.py
           cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/src/verify_block.mjs
+
       - name: transformer block, sequential engine (owaveform kernel + Icarus)
         run: |
           cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/src/verify_block_seq.mjs
@@ -147,9 +101,6 @@ jobs:
         run: python3 sel2rtl/src/example_finance.py
         env:
           SEL2RTL_REQUIRE_ICARUS: "1"
-
-      - name: closed-language check (THESIS.md T3, burn-down list may only shrink)
-        run: python3 sel2rtl/src/check_closed.py
 
       - name: "retimed learners (delayed LMS: same bound, double the clock)"
         run: python3 sel2rtl/src/example_retimed.py
@@ -196,9 +147,7 @@ jobs:
         env:
           SEL2RTL_REQUIRE_ICARUS: "1"
 
-      # grid builds + formal range checks run before verify_slice, fmax,
-      # formal, equiv, and survey so all four grid artifacts sit in out/
-      - name: grid reference prices, builds, docs, and formal range checks
+      - name: grid reference prices, builds and docs
         run: |
           python3 sel2rtl/examples/grid/reference.py
           python3 sel2rtl/examples/grid/reference.py --selftest
@@ -207,26 +156,66 @@ jobs:
           python3 sel2rtl/examples/grid/run_dispatch.py
           python3 sel2rtl/examples/grid/run_lmp.py
           python3 sel2rtl/examples/grid/check_docs.py
-          python3 sel2rtl/examples/grid/check_formal.py
-          python3 sel2rtl/examples/grid/check_derived.py
           git -C sel2rtl diff --exit-code examples/grid/
 
-      - name: "grid prices on the board: the serial design, both simulators"
-        run: make -C sel2rtl/boards/icesugar-pro/prices -j3 sim
+      - uses: actions/upload-artifact@v4
+        with:
+          name: built
+          if-no-files-found: error
+          path: |
+            sel2rtl/out
+            sel2rtl/boards/icesugar-pro/top_tb.v
 
-      - name: "grid prices on the board: three bitstreams, 15% clock margin"
-        run: make -C sel2rtl/boards/icesugar-pro/prices -j3 bit YOSYS=yowasp-yosys
+  # sel's own examples: built here, and checked here.
+  corpus:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: sel2rtl
+
+      - uses: ./sel2rtl/.github/actions/setup
 
       - name: one checked build per file in sel/examples/files
         run: python3 sel2rtl/src/check_sel_examples.py --out-dir sel2rtl/out/sel_examples
         env:
           SEL2RTL_REQUIRE_ICARUS: "1"
 
+      - name: every one of them at full width, three ways
+        run: owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/src/verify_slice.mjs examples
+
+      - name: the same on owaveform as an npm package
+        working-directory: sel2rtl
+        env:
+          OWAVEFORM: npm
+        run: |
+          (cd ../owaveform && pnpm --filter @owaveform/kernel... build)
+          for p in grammar kernel; do
+            (cd ../owaveform/packages/$p && pnpm pack --pack-destination "$RUNNER_TEMP")
+          done
+          npm install --no-save --no-audit --no-fund "$RUNNER_TEMP"/owaveform-*.tgz
+          node src/verify_slice.mjs examples | cut -c1-200
+
+  # The built designs on two simulators, and the proofs about them.
+  agree:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: sel2rtl
+
+      - uses: ./sel2rtl/.github/actions/setup
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: built
+          path: sel2rtl
+
       - name: every slice build at full width, three ways (reference, Icarus, owaveform)
         run: |
           owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/src/verify_slice.mjs
           owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/src/verify_slice.mjs grid
-          owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/src/verify_slice.mjs examples
 
       # everything above ran on the pinned checkout's TypeScript; a reader's
       # copy runs on built packages, in plain node. These are packed from the
@@ -246,16 +235,100 @@ jobs:
             node "$f" | cut -c1-200
           done
           node src/verify_slice.mjs grid | cut -c1-200
-          node src/verify_slice.mjs examples | cut -c1-200
-
-      - name: clock rate per build (yowasp synth_ecp5 + nextpnr-ecp5, 3 seeds, floors held)
-        run: python3 sel2rtl/src/example_fmax.py
 
       - name: formal no-overflow contracts (z3 induction, per build)
         run: python3 sel2rtl/src/example_formal.py
 
       - name: emitter equivalence (yosys + z3, all values, per build)
         run: python3 sel2rtl/src/example_equiv.py
+
+      - name: grid formal range checks and derived learners
+        run: |
+          python3 sel2rtl/examples/grid/check_formal.py
+          python3 sel2rtl/examples/grid/check_derived.py
+
+  # The grid prices on the iCESugar-Pro.
+  board:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: sel2rtl
+
+      - uses: ./sel2rtl/.github/actions/setup
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: built
+          path: sel2rtl
+
+      - name: "grid prices on the board: the serial design, both simulators"
+        run: make -C sel2rtl/boards/icesugar-pro/prices -j3 sim
+
+      - name: "grid prices on the board: three bitstreams, 15% clock margin"
+        run: make -C sel2rtl/boards/icesugar-pro/prices -j3 bit YOSYS=yowasp-yosys
+
+  # Place and route: most of the machine time here.
+  clocks:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # GROUPS in src/example_fmax.py, about equal in work
+        group: [lmp5-logic, lmp14-logic, builds1, builds2]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: sel2rtl
+
+      - uses: ./sel2rtl/.github/actions/setup
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: built
+          path: sel2rtl
+
+      - name: clock rate per build (yowasp synth_ecp5 + nextpnr-ecp5, 3 seeds, floors held)
+        run: python3 sel2rtl/src/example_fmax.py --group ${{ matrix.group }}
+
+      # only the reports this group measured: the others are still blank here
+      - name: keep the measured reports
+        if: matrix.group == 'builds1' || matrix.group == 'builds2'
+        run: |
+          mkdir measured
+          cp $(grep -l '"fpga"' sel2rtl/out/*_report.json) measured/
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.group == 'builds1' || matrix.group == 'builds2'
+        with:
+          name: clock-rates-${{ matrix.group }}
+          if-no-files-found: error
+          path: measured
+
+  # Green only when every job above is. The survey's table needs the clock
+  # rate of every build and stops if one is missing.
+  bit-exact:
+    needs: [rules, build, corpus, agree, board, clocks]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: sel2rtl
+
+      - uses: ./sel2rtl/.github/actions/setup
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: built
+          path: sel2rtl
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: clock-rates-*
+          merge-multiple: true
+          path: sel2rtl/out
 
       # the survey tracks sel's corpus, which moves on its own: CI runs
       # it (a crash or an internal error is a failure) but does not pin

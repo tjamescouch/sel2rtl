@@ -1,0 +1,76 @@
+# What every job in verify.yml starts from: sel and owaveform beside this
+# repository at the pinned commits, both simulators, yosys and the wheels.
+name: setup
+description: sel, owaveform, Icarus 13.0, yosys, and what Python and Node need
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v4
+      with:
+        repository: tjamescouch/sel
+        path: sel
+
+    - uses: actions/checkout@v4
+      with:
+        repository: tjamescouch/owaveform
+        path: owaveform
+
+    # push/PR runs are reproducible: pin upstream to the recorded
+    # SHAs. The scheduled run skips this and stays at HEAD.
+    - name: Pin upstream (push/PR only)
+      if: github.event_name != 'schedule'
+      run: |
+        source sel2rtl/.github/upstream.lock
+        # the checkouts are shallow: fetch each pinned SHA explicitly
+        git -C sel fetch --quiet --depth 1 origin "$SEL_SHA"
+        git -C sel checkout --quiet FETCH_HEAD
+        git -C owaveform fetch --quiet --depth 1 origin "$OWAVEFORM_SHA"
+        git -C owaveform checkout --quiet FETCH_HEAD
+      shell: bash
+
+    - name: Record the upstream SHAs this run proves against
+      run: |
+        echo "sel       $(git -C sel rev-parse HEAD) ($(git -C sel log -1 --format=%cs))"
+        echo "owaveform $(git -C owaveform rev-parse HEAD) ($(git -C owaveform log -1 --format=%cs))"
+      shell: bash
+
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.11"
+
+    - uses: pnpm/action-setup@v4
+      with:
+        version: 9
+
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 20
+
+    # the version owaveform's own CI holds itself to, built the same way:
+    # apt's is older and sign-extends some shifts differently
+    - name: Cache Icarus Verilog 13.0
+      id: iverilog-cache
+      uses: actions/cache@v4
+      with:
+        path: /opt/iverilog-13.0
+        key: iverilog-v13_0-${{ runner.os }}
+
+    - name: Install Icarus Verilog 13.0 (second simulator) and yosys (equivalence)
+      run: |
+        sudo apt-get update && sudo apt-get install -y yosys
+        if [ "${{ steps.iverilog-cache.outputs.cache-hit }}" != "true" ]; then
+          sudo apt-get install -y autoconf gperf bison flex build-essential
+          git clone --depth 1 --branch v13_0 https://github.com/steveicarus/iverilog.git /tmp/iverilog
+          cd /tmp/iverilog && sh autoconf.sh && ./configure --prefix=/opt/iverilog-13.0
+          make -j"$(nproc)" && sudo make install
+        fi
+        echo "/opt/iverilog-13.0/bin" >> "$GITHUB_PATH"
+      shell: bash
+
+    - name: Install sel, editable so the checks find its examples in the checkout
+      run: pip install -e ./sel pillow z3-solver yowasp-yosys yowasp-nextpnr-ecp5
+      shell: bash
+
+    - name: Install owaveform (generates the parser)
+      run: cd owaveform && pnpm install --frozen-lockfile
+      shell: bash
