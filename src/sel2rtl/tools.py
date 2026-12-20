@@ -92,3 +92,21 @@ def icarus(name: str, out: pathlib.Path, expect: str = "RTL OK") -> str | None:
     print(f"[icarus] {line[0] if line else r.stdout.strip()[:80]}")
     assert expect in r.stdout, r.stdout
     return r.stdout
+
+
+def sel_examples(sel_mod) -> pathlib.Path:
+    """Locate `sel/examples/files`, whether `sel` is installed editable or as a wheel."""
+    candidates: list[pathlib.Path] = []
+    if env := os.environ.get("SEL_ROOT"):
+        candidates.append(pathlib.Path(env) / "examples" / "files")
+    sel_file = pathlib.Path(sel_mod.__file__).resolve()
+    if len(sel_file.parents) > 2:
+        candidates.append(sel_file.parents[2] / "examples" / "files")
+    repo_parent = pathlib.Path(__file__).resolve().parents[3]
+    candidates.append(repo_parent / "sel" / "examples" / "files")
+    candidates.append(repo_parent / "selection-calculus" / "sel" / "examples" / "files")
+    for p in candidates:
+        if p.is_dir():
+            return p
+    tried = ", ".join(str(p) for p in candidates)
+    raise FileNotFoundError(f"sel/examples/files not found (tried: {tried})")

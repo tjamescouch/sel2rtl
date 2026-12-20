@@ -39,8 +39,7 @@ sys.path.insert(0, str(HERE))
 from sel2rtl import equiv, formal, tools # noqa: E402
 from sel2rtl import slice as sl          # noqa: E402
 
-ROUTER = pathlib.Path(sl.sel.__file__).resolve().parents[2] \
-    / "examples" / "files" / "router" / "router.sel"
+ROUTER = tools.sel_examples(sl.sel) / "router" / "router.sel"
 
 
 def _load(name):

@@ -26,13 +26,12 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import example_fmax as fmax  # noqa: E402
-from sel2rtl import slice as sl  # noqa: E402
+from sel2rtl import slice as sl, tools  # noqa: E402
 import sel  # noqa: E402
 import sel.nodes as N  # noqa: E402
 from sel.parser import parse  # noqa: E402
 
-SEL_ROOT = pathlib.Path(sel.__file__).resolve().parent.parent.parent
-EXAMPLES = SEL_ROOT / "examples" / "files"
+EXAMPLES = tools.sel_examples(sel)
 
 
 def _uses_index(fn, pname):

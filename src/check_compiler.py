@@ -430,7 +430,7 @@ def check_milestone2_constructs():
     recurrence, top-level coupled AD recurrence, solved 1D/2D Chebyshev
     witnesses with prelude derivatives, and solved Module pipelines."""
     import subprocess
-    ex_root = pathlib.Path(sl.sel.__file__).resolve().parent.parent.parent / "examples" / "files"
+    ex_root = tools.sel_examples(sl.sel)
     rng = np.random.default_rng(19)
 
     def _icarus(td, nm):

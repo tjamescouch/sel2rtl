@@ -22,8 +22,7 @@ sys.path.insert(0, str(HERE))
 from sel2rtl import slice as sl          # noqa: E402
 from sel2rtl import equiv, formal, tools # noqa: E402
 
-SEL_EX = pathlib.Path(sl.sel.__file__).resolve().parents[2] \
-    / "examples" / "files"
+SEL_EX = tools.sel_examples(sl.sel)
 
 
 def _load(name):

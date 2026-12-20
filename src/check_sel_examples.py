@@ -33,8 +33,7 @@ import sel  # noqa: E402
 from sel2rtl import slice as sl  # noqa: E402
 from sel2rtl import tools  # noqa: E402
 
-SEL_ROOT = pathlib.Path(sel.__file__).resolve().parent.parent.parent
-EXAMPLES = SEL_ROOT / "examples" / "files"
+EXAMPLES = tools.sel_examples(sel)
 
 
 def ensure_example_data() -> None:
