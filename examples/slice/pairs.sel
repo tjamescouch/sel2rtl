@@ -1,0 +1,5 @@
+-- Self-attention over four tokens of four features, with a readout of one
+-- value each. example_pairs.py trains Wq and Wk and passes them in.
+
+pairs(xs) = y
+  where y[i] = E[j ~ %[j; sqrt(3)] (0 - (Wq xs[i]) . (Wk xs[j]))] (wv . xs[j])

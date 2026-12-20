@@ -1,0 +1,8 @@
+{
+ "name": "attn_head",
+ "eval": {"expr": "head(xs)", "output": "y"},
+ "streams": [{"name": "xs", "size": [4, 2]}],
+ "format": {"width": 18, "fraction": 11},
+ "schedule": {"multipliers": 1, "dividers": 1},
+ "float_check": {"call": "head(xs)", "max_error": 0.02}
+}

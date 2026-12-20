@@ -1,5 +1,8 @@
-"""End-to-end demo: train a ReLU MLP in SEL, compile to fixed-point Verilog,
-and verify bit-exact agreement in owaveform."""
+"""End-to-end demo: train a ReLU network in SEL, compile it with slice from
+examples/slice/xor.sel, and check it: SEL's own answers, Icarus, a proof that
+no input in [-1, 1]^2 overflows, and a proof of the Verilog. verify.mjs runs
+it in owaveform. Two builds: one clock an answer, and one shared multiplier.
+"""
 import json
 import pathlib
 import sys
@@ -8,8 +11,9 @@ import numpy as np
 # Allow running with sel installed or from ../sel/src
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "sel" / "src"))
 import sel
-from sel2rtl import (extract_mlp_layers, quantize, q_ref_forward,
-                     prove_no_overflow, emit_verilog, emit_verilog_seq)
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from sel2rtl import equiv, formal, tools
+from sel2rtl import slice as sl
 
 here = pathlib.Path(__file__).resolve().parent
 out_dir = here.parent / "out"
@@ -28,7 +32,7 @@ lin(n, m) ? W[m, n], b[m] = \\x. W x + b
 net = lin(2, 4) >> relu >> lin(4, 2)
 D   = data(X, Y)
 -- The logit penalty removes separable cross-entropy's scale-up plateau and
--- bounds the logit dynamic range -- exactly what Q8.8 fixed point wants
+-- bounds the logit dynamic range -- exactly what fixed point wants
 -- downstream (worst-case logit 18.5x smaller here). A full newton certificate
 -- would additionally need weight decay to break the ReLU rescaling symmetry
 -- (relu(a z) / a is invariant), and module params aren't addressable in the
@@ -44,16 +48,8 @@ acc = float(p.eval("acc"))
 print(f"SEL float64 accuracy: {acc:.4f}")
 assert acc == 1.0
 
-# 3. Extract layers & quantize to Q8.8 fixed-point
-FRAC = 8
-layers = extract_mlp_layers(w, [("lin0", True), ("lin1", False)])
-
-# Prove (not spot-check) that no input in [-1, 1]^2 can overflow the 32-bit
-# datapath -- interval arithmetic over the quantized weights.
-headroom = prove_no_overflow(layers, FRAC, x_abs_max=1.0)
-print(f"overflow proof: 32-bit datapath safe for all |x| <= 1.0, "
-      f"headroom {headroom:.0f}x")
-
+# 3. Compile. The hand-picked points come first (the hero image shows them),
+# then every training point.
 test_pts = np.array([
     [ 0.75,  0.75],  # class 0
     [-0.75, -0.75],  # class 0
@@ -62,31 +58,49 @@ test_pts = np.array([
     [ 0.40,  0.60],  # class 0
     [-0.50,  0.35],  # class 1
 ], dtype=np.float64)
-test_q = quantize(test_pts, FRAC)
+points = np.concatenate([test_pts, X])
+classes = np.concatenate([(test_pts[:, 0] * test_pts[:, 1] < 0), Y])
 
-# 4. Compute exact fixed-point reference & emit Verilog
-refs = []
-for i, xq in enumerate(test_q):
-    logits, pred = q_ref_forward(layers, xq, FRAC)
-    refs.append({"sample": i, "pred": pred, "logits": logits.tolist()})
-    print(f"Ref sample {i}: x_q={xq.tolist()} -> pred={pred}, logits={logits.tolist()}")
+EX = here.parent / "examples" / "slice"
+sc = json.loads((EX / "xor.json").read_text())
+sc["constants"] = {name: np.asarray(w[key]).tolist() for name, key in
+                   (("W1", "lin0.W"), ("b1", "lin0.b"),
+                    ("W2", "lin1.W"), ("b2", "lin1.b"))}
+shared = {**sc, "name": "xor_net_s",
+          "schedule": {"multipliers": 1, "dividers": 1}}
+for build in (sc, shared):
+    name = build["name"]
+    rep = sl.build(EX / "xor.sel", build, out_dir, {"x": points.tolist()})
+    at = rep.get("schedule", {"clocks_per_step": 1})
+    print(f"{name}: {len(points)} points, max error vs SEL "
+          f"{rep['max_error_vs_sel']:.2g} (bound {rep['error_bound']}), "
+          f"{at['clocks_per_step']} clock(s) each")
+    tools.icarus(name, out_dir)
+    r = equiv.prove_build(EX / "xor.sel", build, out_dir)
+    if tools.proof(r, "proved"):
+        print(f"{name}: proved: {r['claim']}")
 
-design_v, tb_v = emit_verilog(layers, test_q, frac=FRAC, name="xor_net")
-(out_dir / "xor_net.v").write_text(design_v)
-(out_dir / "xor_net_tb.v").write_text(tb_v)
-# the sequential engine: same arithmetic, weights in memories, 1 MAC/cycle
-seq_v, seq_tb_v = emit_verilog_seq(layers, test_q, frac=FRAC)
-(out_dir / "mlp_seq.v").write_text(seq_v)
-(out_dir / "mlp_seq_tb.v").write_text(seq_tb_v)
-(out_dir / "ref.json").write_text(json.dumps(refs, indent=2))
-# Layers + training set for render.py (the hero image draws the shipped net)
-(out_dir / "layers.json").write_text(json.dumps({
-    "frac": FRAC,
-    "headroom": headroom,
-    "acc": acc,
-    "layers": [{"name": l.name, "W": l.W.tolist(), "b": l.b.tolist(),
-                "relu": l.relu} for l in layers],
-    "X": X.tolist(), "Y": Y.tolist(),
-    "tests": test_pts.tolist(),
-}))
-print(f"Wrote {out_dir / 'xor_net.v'} and {out_dir / 'xor_net_tb.v'}")
+d = sl.read_design((EX / "xor.sel").read_text(), sc)
+ints = sl.reference_run(d, {sl._elem("x", j): points[:, j].tolist()
+                            for j in range(2)})
+picked = np.array(ints["y__2"]) >> d.frac
+assert (picked == classes).all(), "the integer network misclassifies a point"
+print(f"the integer network classifies all {len(points)} points correctly")
+
+# Prove (not spot-check) that no input in [-1, 1]^2 can overflow the word.
+rf = formal.prove(EX / "xor.sel", sc, sc["constants"])
+if tools.proof(rf, "proved"):
+    print("overflow proof: no value leaves the 18-bit word for any |x| <= 1")
+narrow = {**sc, "format": {"width": 14, "fraction": 12}}
+rn = formal.prove(EX / "xor.sel", narrow, sc["constants"])
+assert rn["status"] not in ("proved", "no-contract"), rn
+print(f"and a 14-bit word is not proved: {rn['status']}")
+
+tools.planted("xor_net", out_dir, "p_1 + 36'sd2048", "p_1 + 36'sd6144")
+tools.planted("xor_net_s", out_dir, "(a0 + t0)", "a0")
+# what render.py draws
+(out_dir / "xor_meta.json").write_text(json.dumps({
+    "sidecar": sc, "acc": acc, "X": X.tolist(), "Y": Y.tolist(),
+    "tests": test_pts.tolist()}))
+tools.closing("the network compiles from source, with one clock an answer or "
+              "one shared multiplier")

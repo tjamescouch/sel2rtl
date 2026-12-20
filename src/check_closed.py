@@ -49,11 +49,8 @@ HARNESSES = {
 # kept only as an independent cross-check of a slice build (T3).
 # THIS LIST MAY ONLY SHRINK.
 BURN_DOWN = {
-    "src/example_attention.py",
     "src/example_block.py",
-    "src/example_pairs.py",
     "src/sel2rtl/block_seq.py",
-    "src/sel2rtl/mlp.py",
 }
 
 

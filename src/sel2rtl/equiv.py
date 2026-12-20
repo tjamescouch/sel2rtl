@@ -484,8 +484,8 @@ class _Clock:
         if op in ("add", "sub"):
             e = f"(bv{op} {a} {self.v(A, args[1])})"
         elif op == "mul":
-            if A.value(res) is not None:
-                return None
+            # also for a product of constants, whose value is a number here
+            # while the register holds the unrounded product
             e = (f"((_ extract {w - 1} 0) (bvashr (bvadd "
                  f"{self.prod(A, args)} {_bv(1 << (f - 1), 2 * w)}) "
                  f"{_bv(f, 2 * w)}))")
@@ -750,3 +750,16 @@ def prove_scheduled(name: str, verilog: str, p, jobs: int = 4) -> dict:
                      "start to done, the emitted Verilog (as yosys reads it) "
                      "gives every register the op graph's next value, all on "
                      "the clock that raises done"}
+
+
+def prove_build(sel_path, sidecar: dict, out_dir) -> dict:
+    """Prove out/<name>.v against the program and sidecar it came from, as
+    the kind of build it is."""
+    from sel2rtl import schedule
+
+    d = sl.read_design(pathlib.Path(sel_path).read_text(), sidecar)
+    verilog = (pathlib.Path(out_dir) / f"{d.name}.v").read_text()
+    if "schedule" in sidecar:
+        return prove_scheduled(d.name, verilog,
+                               schedule.plan(d, sidecar["schedule"]))
+    return prove_emitter(d.name, verilog, d)

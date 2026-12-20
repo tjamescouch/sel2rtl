@@ -3540,6 +3540,22 @@ def read_eval_function(src: str, eval_spec, streams: list, consts: dict,
         consts=clean_consts, regs=reg_ops, sdelay={}, rdelay={}, src=src))
 
 
+
+def read_design(src: str, sidecar: dict) -> Design:
+    """The op graph of a sidecar whose constants are all written in it."""
+    w, f = (int(sidecar["format"][k]) for k in ("width", "fraction"))
+    consts, name = sidecar.get("constants", {}), sidecar["name"]
+    if "map" in sidecar:
+        return read_map_function(src, sidecar["function"], sidecar["map"],
+                                 consts, w, f, name)
+    if "eval" in sidecar:
+        return read_eval_function(src, sidecar["eval"],
+                                  sidecar.get("streams", []), consts, w, f,
+                                  name)
+    return read_function(src, sidecar["function"], sidecar["streams"],
+                         consts, w, f, name)
+
+
 # -------------------------------------------------------- integer reference
 def _mask(v, w):
     m = (1 << w) - 1

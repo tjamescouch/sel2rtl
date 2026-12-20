@@ -1,0 +1,5 @@
+-- A 2-4-2 ReLU network: two logits and the class they pick. The weights
+-- are data: example_xor.py trains them in SEL and passes them in.
+
+xor(x) = [y[0], y[1], top(y)]
+  where y = W2 relu(W1 x + b1) + b2
