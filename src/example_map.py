@@ -98,17 +98,14 @@ def main():
     finally:
         sl._weighted = honest
 
-    # ------------------------------------------------ refusals by name
+    # ------------------------------------------------ where-helpers + refusals
     helper = ("g(a) = b\n  where b = a + 1\n"
               "f(xs) = y\n"
               "  where y[i] = g(xs[i])\n")
-    try:
-        sl.read_map_function(helper, "f", {"length": 2, "dim": None},
-                             {}, 16, 10, "bad")
-        raise SystemExit("a helper with a where-block was not refused")
-    except sl.Refuse as e:
-        assert "where-block" in str(e), str(e)
-        print(f"refused helper with a where-block: {str(e)[:64]}")
+    dh = sl.read_map_function(helper, "f", {"length": 2, "dim": None},
+                              {}, 16, 10, "ok_where")
+    assert len(dh.regs) == 2
+    print("compiled helper with a where-block: 2 registers")
     cyc = ("f(xs) = y\n"
            "  where y[i] = y[i] + xs[i]\n")
     try:

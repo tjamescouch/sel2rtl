@@ -19,9 +19,9 @@ and requires each check to fail (F111: the rst=0 proof alone never
 looks at the reset branch, and yosys's transition relation abstracts
 the edge).
 
-Scope, honestly: builds whose graphs use the sine LUT are not yet
-proved here (the table would need an exact Array encoding); they are
-reported as a named gap, and keep the empirical referees.
+Scope, honestly: builds whose graphs use the sine, exp, or log LUTs are
+not yet proved here (the tables would need an exact Array encoding);
+they are reported as a named gap, and keep the empirical referees.
 """
 from __future__ import annotations
 
@@ -31,7 +31,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-
 
 
 from sel2rtl import slice as sl  # noqa: E402
@@ -144,6 +143,12 @@ class _Render:
         elif k == "relu":
             a = self.ev(op.a)
             e = f"(ite (bvslt {a} {_bv(0, w)}) {_bv(0, w)} {a})"
+        elif k == "zgate":
+            c, x = self.ev(op.a), self.ev(op.b)
+            e = f"(ite (= {c} {_bv(0, w)}) {_bv(0, w)} {x})"
+        elif k == "floor":
+            a = self.ev(op.a)
+            e = a if f == 0 else f"(bvand {a} {_bv(~((1 << f) - 1), w)})"
         elif k == "mul":
             # canonical full width: exact 2w-bit product, round to
             # nearest, arithmetic shift, take the low word -- precisely
@@ -174,8 +179,8 @@ class _Render:
                 self.cut_goals.append(f"(= (|{sym}_def| s) {e})")
                 e = f"(|{sym}| s)"
         else:
-            raise sl.Refuse(f"equiv cannot yet render '{k}' (the sine "
-                            "and exp LUTs need an exact Array encoding)")
+            raise sl.Refuse(f"equiv cannot yet render '{k}' (the sine, "
+                            "exp and log LUTs need an exact Array encoding)")
         self.memo[id(op)] = self._def(e, w)
         return self.memo[id(op)]
 

@@ -211,11 +211,15 @@ def main():
     icarus("ss2", "RTL OK")
 
     # ---------------------------------------------------- refusals, by name
-    # exp and division by a signal COMPILE now (THESIS.md T1, see
-    # example_softmax.py); log and division by a vector still refuse
+    # exp, log, and division COMPILE now (THESIS.md T1); stochastic draw
+    # and structural errors still refuse by name
+    d_log = sl.read_function(
+        "f(y) = a\n  where a[t: 0..9] = log(a[t-1]) + y[t-1]\n        a[0] = 1",
+        "f", ["y"], {}, 24, 16, "log_probe")
+    assert len(d_log.regs) == 1
     refusals = [
-        ("log", "f(y) = a\n  where a[t: 0..9] = log(a[t-1]) + y[t-1]\n        a[0] = 1",
-         "the call to 'log'"),
+        ("draw", "f(y) = a\n  where a[t: 0..9] = draw(a[t-1], 1) + y[t-1]\n        a[0] = 1",
+         "the call to 'draw'"),
         ("unfoldable lag", "f(y) = a\n  where a[t: 0..9] = a[t-h] + y[t-1]\n        a[0] = 0",
          "cannot compile the lag"),
         ("an indexed family",

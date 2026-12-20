@@ -149,21 +149,21 @@ def main():
     except sl.Refuse as e:
         assert "transposed" in str(e), e
         print(f"[refuse] {e}")
-    bad = ("g(x) = y\n  where y[t: 0..9] = y[t-1] + (x[t-1] > 1)\n"
-           "        y[0] = 0\n")
-    (OUT / "badgate.sel").write_text(bad)
-    try:
-        sl.build(OUT / "badgate.sel",
-                 {"name": "badgate", "function": "g", "streams": ["x"],
+    import tempfile as _tf
+    cmp_src = ("g(x) = y\n  where y[t: 0..9] = y[t-1] + (x[t-1] > 1)\n"
+               "        y[0] = 0\n")
+    with _tf.TemporaryDirectory() as _td:
+        _tdp = pathlib.Path(_td)
+        (_tdp / "cmpgate.sel").write_text(cmp_src)
+        sl.build(_tdp / "cmpgate.sel",
+                 {"name": "cmpgate", "function": "g", "streams": ["x"],
                   "constants": {},
                   "format": {"width": 16, "fraction": 10},
                   "float_check": {"call": "g(x)", "register": "y",
                                   "max_error": 0.01}},
-                 OUT, {"x": [0.5] * 10})
-        raise AssertionError("the (u > 1) comparison was not refused")
-    except sl.Refuse as e:
-        assert "(u > 0)" in str(e), e
-        print(f"[refuse] {e}")
+                 _tdp, {"x": [0.5, 1.5] * 5})
+        tools.icarus("cmpgate", _tdp)
+    print("[gate] general signal comparison (x[t-1] > 1) matches SEL and Icarus")
 
     tools.closing("example_mlp: all checks passed -- the ReLU learner is "
                   "derived, bit-exact, and it re-learns")

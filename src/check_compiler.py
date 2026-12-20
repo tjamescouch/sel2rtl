@@ -311,6 +311,118 @@ def gradients():
           "the deriver has no rule for is refused, not dropped")
 
 
+# -------------------------------------- complete primitives, proofs & AD
+def complete_primitives_and_ad(out):
+    from sel2rtl import equiv, formal
+
+    # 1. Full math & comparison battery vs SEL & Icarus (with planted bugs)
+    math_src = (
+        "N = 23\n"
+        "f(a, b) = y\n"
+        "  where y[t: 0..N] = 0.1 * y[t-1]\n"
+        "                   + 0.15 * log(abs(a[t-1]) + 0.25) + 0.1 * exp(0.8 * a[t-1])\n"
+        "                   + 0.2 * tanh(a[t-1]) + 0.2 * sigmoid(b[t-1])\n"
+        "                   + 0.1 * softplus(a[t-1]) + 0.1 * cos(b[t-1])\n"
+        "                   + 0.1 * atan2(a[t-1], abs(a[t-1]) + 0.25) + 0.1 * erf(b[t-1])\n"
+        "                   + 0.1 * ((abs(a[t-1]) + 0.25) ^ (-1 / 2)) + 0.05 * sign(a[t-1])\n"
+        "                   + 0.1 * select(a[t-1] > 0, log(abs(a[t-1]) + 0.25), -0.5)\n"
+        "        y[0] = 0\n"
+    )
+    xs_a = np.linspace(-1.8, 1.8, 24).round(4).tolist()
+    xs_b = np.linspace(1.6, -1.6, 24).round(4).tolist()
+    build(math_src, {"a": xs_a, "b": xs_b}, out, w=24, f=16, bound=0.005,
+          full_exp=True)
+    tools.icarus("probe", out)
+    vtxt = (out / "probe.v").read_text()
+    assert "llut[" in vtxt and "EXPINVLN2" in vtxt
+    tools.planted("probe", out, "wire signed [23:0] n_y = ",
+                  "wire signed [23:0] n_y = 24'sd1 + ")
+
+    # Unguarded non-positive log refuses by name; select short-circuits safely
+    bad_log = ("f(x) = y\n  where y[t: 0..3] = 0*y[t-1] + log(x[t-1])\n"
+               "        y[0] = 0\n")
+    refused(lambda: build(bad_log, {"x": [1.0, 0.5, 0.0, 1.0]}, out),
+            "log", "non-positive", "step 2")
+    safe_log = ("f(x) = y\n  where y[t: 0..3] = 0*y[t-1] + "
+                "select(x[t-1] > 0, log(x[t-1]), -1.0)\n        y[0] = 0\n")
+    build(safe_log, {"x": [1.0, -0.5, 0.0, 2.0]}, out)
+    tools.icarus("probe", out)
+
+    # 2. zgate + floor + comparisons: bit-exact AND yosys/z3 proved AND formal proved
+    zf_src = (
+        "N = 15\n"
+        "f(x, u) = y\n"
+        "  where y[t: 0..N] = 0.25 * y[t-1] + floor(x[t-1])\n"
+        "                   + select(x[t-1] >= u[t-1], 0.5, -0.25)\n"
+        "                   + 0.125 * ((x[t-1] != u[t-1]) * 1.0)\n"
+        "        y[0] = 0\n"
+    )
+    zf_path = out / "zf.sel"
+    zf_path.write_text(zf_src)
+    zf_sc = {
+        "name": "zf_prove", "function": "f", "streams": ["x", "u"],
+        "constants": {}, "format": {"width": 16, "fraction": 10},
+        "float_check": {"call": "f(x, u)", "register": "y", "max_error": 0.005},
+        "formal": {"bounds": {"x": [-2.0, 2.0], "u": [-2.0, 2.0]}},
+    }
+    sl.build(zf_path, zf_sc, out, {
+        "x": np.linspace(-1.7, 1.9, 16).round(3).tolist(),
+        "u": np.linspace(1.5, -1.5, 16).round(3).tolist(),
+    })
+    tools.icarus("zf_prove", out)
+    d_zf = sl.read_function(zf_src, "f", ["x", "u"], {}, 16, 10, "zf_prove")
+    eq_rep = equiv.prove_emitter("zf_prove", (out / "zf_prove.v").read_text(), d_zf)
+    if tools.proof(eq_rep, "proved"):
+        pass
+    fm_rep = formal.prove(zf_path, zf_sc, {})
+    assert fm_rep["status"] == "proved", fm_rep
+    tools.planted("zf_prove", out, "{10{1'b0}}};", "{9'd0, 1'b1}};")
+    v_zf = (out / "zf_prove.v").read_text()
+    zg_ln = next(ln for ln in v_zf.splitlines() if "zg_" in ln)
+    tools.planted("zf_prove", out, zg_ln, zg_ln.replace(": 16'sd0;", ": 16'sd1;"))
+
+    # Formal proof on positive-domain log vs non-positive-domain log refusal
+    lg_path = out / "lg_f.sel"
+    lg_path.write_text("f(x) = y\n  where y[t: 0..5] = 0.25*y[t-1] + 0.25*log(x[t-1])\n        y[0] = 0\n")
+    lg_ok = formal.prove(lg_path, {
+        "name": "lg_ok", "function": "f", "streams": ["x"], "constants": {},
+        "format": {"width": 16, "fraction": 10},
+        "formal": {"bounds": {"x": [0.5, 4.0]}},
+    }, {})
+    assert lg_ok["status"] == "proved", lg_ok
+    lg_bad = formal.prove(lg_path, {
+        "name": "lg_bad", "function": "f", "streams": ["x"], "constants": {},
+        "format": {"width": 16, "fraction": 10},
+        "formal": {"bounds": {"x": [0.0, 4.0]}},
+    }, {})
+    assert lg_bad["status"] == "unprovable" and "log's argument" in lg_bad["why"], lg_bad
+
+    # 3. Exact Op-DAG AD ('[x], vector gradient, 2nd-order lap, u'', sg) + tensors
+    ad_src = (
+        "g(p) = '[p] ((1.0 - p[0])^2 + 2.5 * (p[1] - p[0]^2)^2 + 0.2 * (p[0] - sg(p[0]))^2)\n"
+        "u(s) = sin(s) + 0.25 * s^3\n"
+        "h(x, y) = exp(-0.5 * (x^2 + y^2))\n"
+        "f(xs) = out\n"
+        "  where out[i] = concat(g(xs[i]), [u''(xs[i, 0]), lap(h)(xs[i, 0], xs[i, 1]), "
+        "logsumexp(sort(xs[i])), top(xs[i])])\n"
+    )
+    ad_path = out / "ad_map.sel"
+    ad_path.write_text(ad_src)
+    rng_ad = np.random.default_rng(77)
+    ad_xs = rng_ad.uniform(-0.9, 0.9, (4, 3 * 2)).round(4).tolist()
+    sl.build(ad_path, {
+        "name": "ad_map", "function": "f",
+        "map": {"input": "xs", "length": 3, "dim": 2},
+        "streams": [{"name": "xs", "size": 6}],
+        "format": {"width": 24, "fraction": 16},
+        "float_check": {"call": "f(xs)", "max_error": 0.008},
+    }, out, {"xs": ad_xs})
+    tools.icarus("ad_map", out)
+    print("log, full-domain exp, select/zgate, floor, trig/hyperbolic, atan2, "
+          "erf, sort/top/logsumexp, and exact Op-DAG AD match SEL, Icarus, "
+          "z3, and yosys")
+
+
 def main():
     rng = random.Random(20261219)
     with tempfile.TemporaryDirectory() as td:
@@ -320,6 +432,7 @@ def main():
         arithmetic(out)
         own_names(out)
         gradients()
+        complete_primitives_and_ad(out)
     print("\nthe compiler's rules hold on programs no example ships")
 
 

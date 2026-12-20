@@ -30,6 +30,7 @@ Exact integer encoding (QF_LIA when multiplies have at least one constant):
 """
 from __future__ import annotations
 
+import math
 import z3
 
 from sel2rtl import slice as sl  # noqa: E402
@@ -82,6 +83,13 @@ def _ival_ev(d, bounds_q, iv, clamp_sqrt=False):
         if op.kind == "relu":
             (a, b) = ev(op.a)
             return (max(a, 0), max(b, 0))
+        if op.kind == "zgate":
+            ev(op.a)
+            lo, hi = ev(op.b)
+            return (min(lo, 0), max(hi, 0))
+        if op.kind == "floor":
+            alo, ahi = ev(op.a)
+            return ((alo >> f) << f, (ahi >> f) << f)
         if op.kind == "step":
             ev(op.a)
             return (0, sl._q(1.0, f))
@@ -91,6 +99,24 @@ def _ival_ev(d, bounds_q, iv, clamp_sqrt=False):
         if op.kind == "exp":
             ev(op.a)
             return (emin, emax)
+        if op.kind == "expf":
+            alo, ahi = ev(op.a)
+            max_arg = sl._q((w - 1 - f) * math.log(2.0), f) - 2
+            if ahi > max_arg and not clamp_sqrt:
+                raise sl.Refuse(
+                    "exp's argument is not proved within the word's "
+                    f"range: its interval reaches {ahi / (1 << f):.6g}")
+            hi0 = sl._expf_q_unmasked(min(max(alo, ahi), max_arg), f)
+            return (0, hi0 + 1)
+        if op.kind == "log":
+            alo, ahi = ev(op.a)
+            if alo <= 0 and not clamp_sqrt:
+                raise sl.Refuse(
+                    "a log's argument is not proved positive: its "
+                    f"interval reaches {alo / (1 << f):.6g}")
+            lo0 = sl._log_q_raw(max(alo, 1), w, f)
+            hi0 = sl._log_q_raw(max(ahi, 1), w, f)
+            return (min(lo0, hi0) - 1, max(lo0, hi0) + 1)
         if op.kind == "div":
             raise sl.Refuse(
                 "no-overflow for a division by a signal is not proved: "
@@ -278,6 +304,25 @@ def _eval_step_int(s, d, regs_sym, rhist_sym, ins_sym, iv_for_sqrt,
                 s.add(v == z3.If(a > 0, one, 0))
             obligations.append((op.kind, v))
             return v
+        if op.kind == "zgate":
+            c, x = ev(op.a), ev(op.b)
+            if isinstance(c, int):
+                v = 0 if c == 0 else x
+            else:
+                v = z3.Int(f"zg_{tag}_{k}")
+                s.add(v == z3.If(c == 0, 0, x))
+            obligations.append((op.kind, v))
+            return v
+        if op.kind == "floor":
+            a = ev(op.a)
+            if isinstance(a, int):
+                v = (a >> f) << f
+            else:
+                q = z3.Int(f"fl_{tag}_{k}")
+                s.add(M * q <= a, a <= M * q + (M - 1))
+                v = M * q
+            obligations.append((op.kind, v))
+            return v
         if op.kind == "sqrt":
             a = ev(op.a)
             if isinstance(a, int):
@@ -289,6 +334,35 @@ def _eval_step_int(s, d, regs_sym, rhist_sym, ins_sym, iv_for_sqrt,
                     a < 0, z3.IntVal(1 << (w - 1)), z3.IntVal(0))))
                 lo, hi = ival(op)
                 v = z3.Int(f"sq_{tag}_{k}")
+                s.add(v >= lo, v <= hi)
+            obligations.append((op.kind, v))
+            return v
+        if op.kind == "log":
+            a = ev(op.a)
+            if isinstance(a, int):
+                obligations.append(("log argument",
+                                    (1 << (w - 1)) if a <= 0 else 0))
+                v = sl._log_q_raw(max(a, 1), w, f) if a > 0 else 0
+            else:
+                obligations.append(("log argument", z3.If(
+                    a <= 0, z3.IntVal(1 << (w - 1)), z3.IntVal(0))))
+                lo, hi = ival(op)
+                v = z3.Int(f"ln_{tag}_{k}")
+                s.add(v >= lo, v <= hi)
+            obligations.append((op.kind, v))
+            return v
+        if op.kind == "expf":
+            a = ev(op.a)
+            max_arg = sl._q((w - 1 - f) * math.log(2.0), f) - 2
+            if isinstance(a, int):
+                obligations.append(("exp argument",
+                                    (1 << (w - 1)) if a > max_arg else 0))
+                v = sl._expf_q_unmasked(a, f)
+            else:
+                obligations.append(("exp argument", z3.If(
+                    a > max_arg, z3.IntVal(1 << (w - 1)), z3.IntVal(0))))
+                lo, hi = ival(op)
+                v = z3.Int(f"ef_{tag}_{k}")
                 s.add(v >= lo, v <= hi)
             obligations.append((op.kind, v))
             return v
@@ -589,7 +663,7 @@ def prove(sel_path, sidecar, consts, data_example=None):
                 "why": bad + " -- the proof would cover the wrapped "
                        "values, not the program (F106)"}
 
-    # Ensure div/sqrt static refusals trigger consistently even with explicit invariant
+    # Ensure div/sqrt/log static refusals trigger consistently even with explicit invariant
     try:
         if inv_q is not None:
             _ev0 = _ival_ev(d, bounds_q, inv_q)
