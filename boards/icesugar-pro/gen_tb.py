@@ -1,45 +1,27 @@
 #!/usr/bin/env python3
 """Generate the straight-line board testbench (top_tb.v): feed samples 0
-and 1 of the block4 reference set through the UART protocol bit by bit,
+and 1 of the reference set through the UART protocol bit by bit,
 back to back without a reset, and print every byte the design answers.
 Two packets, because the first board bug this bench caught (F25) was a
 stale done: packet 2 was answered with packet 1's logits. Straight-line
 because the owaveform kernel's testbench subset is straight-line initial
 blocks.
 
-Inputs are the reference json's test_features quantized to Q5.11
-(x 2048), the same arithmetic the solve used; a guard asserts sample 0
-reproduces the stimulus in the generated out/block4_tb.v, so the two
-artifacts can never drift apart. The solve is re-run in CI and the
-quantized weights are not bit-identical across platforms, so nothing
-here is hardcoded.
+Inputs and answers come from out/block4_s_ref.json, which
+example_block_sel.py writes beside the Verilog. The solve is re-run in CI
+and the weights are not bit-identical across platforms, so nothing here is
+hardcoded.
 """
 import json
 import pathlib
-import re
 
 DIV = 8          # uart divider under test (217 on the real board)
 PERIOD = 2       # testbench clock period in time units
 BIT = DIV * PERIOD
 
 OUT = pathlib.Path(__file__).resolve().parents[2] / "out"
-_ref = json.load((OUT / "block4_ref.json").open())
-
-
-def q511(sample):
-    return [round(v * 2048) for row in sample for v in row]
-
-
-PACKETS = [
-    (q511(_ref["test_features"][i]), _ref["refs"][i]["outs"]) for i in (0, 1)
-]
-
-# guard: packet 0 must spell exactly the stimulus block4_tb.v carries
-_tb = (OUT / "block4_tb.v").read_text()
-_stim = re.search(r"x0_0 = (.*?)start = 1;", _tb, re.S).group(1)
-_vals = re.findall(r"(-?)32'sd(\d+)", "x0_0 = " + _stim)
-_xs = [int(d) * (-1 if s == "-" else 1) for s, d in _vals]
-assert PACKETS[0][0] == _xs, "quantized features drifted from block4_tb.v"
+_ref = json.loads((OUT / "block4_s_ref.json").read_text())
+PACKETS = [(p["in"], p["out"]) for p in _ref["packets"]]
 
 
 def le_bytes(v: int) -> list[int]:
@@ -78,9 +60,7 @@ def main() -> None:
                 for i in range(8):
                     hold((b >> i) & 1, BIT)   # data, LSB first
                 hold(1, 2 * BIT)              # stop + a breath
-        # wait for compute: the sequential engine takes ~5 cycles per
-        # micro-op plus the divider and normalize iterations -- well
-        # under 16000 time units per packet
+        # compute takes 632 clocks; this waits 8,000
         w("    #16000;")
         w(f"    #{16 * 12 * BIT};")
         exp += [b for v in outs for b in le_bytes(v)]

@@ -65,7 +65,7 @@ Stories, architecture notes, and training lessons for every rung live in [`NOTES
 | **Derived On-Chip Learners** (`example_derived.py`, `example_mlp.py`) | Linear LMS and a 2-layer ReLU MLP derived from `@[...] E (...)`, learning and re-learning a mid-stream target flip in fixed-point integer hardware. |
 | **Attention & Router Maps** (`example_map.py`, `example_router.py`) | Single-head (`transformer.sel`), 2-head pre-norm (`stories.sel`, `mhattn4`), and top-$k$ router maps (`router.sel`) compiled from untouched `.sel` source. `block4.sel` is a whole transformer block (`example_block_sel.py`), held to the hand-written `block4`. `attn4_s` is `attn4` with a `schedule` in its sidecar: 2 multipliers, 436 clocks a step ([docs/schedules.md](docs/schedules.md)). |
 | **Signal, Control & Finance** ([`examples/slice/`](examples/slice/README.md)) | Continuous-time LQR [pendulum](NOTES.md#controller-demo-the-riccati-equation-is-a-selection) (`pend.sel`), PLL, 8-tap FIR, state-space plant, Kelly bet-sizer, Kalman-matched EWMA, and pipelined/C-slow interleaved adaptive hedge. |
-| **Sequential Block & ECP5 Board** ([`boards/icesugar-pro/`](boards/icesugar-pro/README.md)) | End-to-end [transformer block](NOTES.md#a-transformer-block-end-to-end) (`Q5.11`) and micro-coded sequential engine (`3` `MULT18X18D`, `47 MHz` placed-and-routed on Lattice LFE5U-25F behind UART). |
+| **Transformer on an ECP5 Board** ([`boards/icesugar-pro/`](boards/icesugar-pro/README.md)) | End-to-end [transformer block](NOTES.md#a-transformer-block-end-to-end) compiled from `block4.sel` onto two shared multipliers (`6` `MULT18X18D`, `56 MHz` placed-and-routed on LFE5U-25F). |
 
 ## Repository Guides
 

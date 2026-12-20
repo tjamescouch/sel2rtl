@@ -55,6 +55,7 @@ Every function with a recurrence in `sel/examples/files` (90 files), fed to slic
 | bhedge_i4 | pre-training | Q8.16 | 2404 | 4 | 3 | 0.0001 | 10 | 70 | 87 |
 | bhedge_p | pre-training | Q8.16 | 601 | 3 | 3 | 7.7e-05 | 10 | 70 | 92 |
 | bhedge | pre-training | Q8.16 | 601 | 1 | 3 | 8.9e-05 | 10 | 28 | 35 |
+| block4_s | map | Q7.13 | 200 | 4 | 1056 | 0.00096 | 6 | 56 | 72 |
 | block4_sel | map | Q7.13 | 200 | 4 | 1056 | 0.00096 | -- | -- | -- |
 | boxqp4 | pre-training | Q4.14 | 401 | 4 | 24 | 9.6e-05 | -- | -- | -- |
 | dcflow5 | pre-training | Q8.16 | 65 | 6 | 25 | 5.6e-05 | 36 | does not fit | 68 |

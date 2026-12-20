@@ -1,7 +1,7 @@
 # The transformer on the iCESugar-Pro
 
-The sel2rtl transformer block (`out/block4.v` -- attention, layernorm,
-MLP, Q5.11 fixed point, solved in SEL) wrapped for the Muse Lab
+The transformer block (attention, layernorm and MLP, solved in SEL) that
+slice compiles from [`block4.sel`](../../examples/slice/block4.sel), wrapped for the Muse Lab
 iCESugar-Pro (ECP5 LFE5U-25F): UART in, UART out, one inference per
 packet, over the same USB-C cable that flashes the board.
 
@@ -9,9 +9,9 @@ The grid price solvers go on the same board: see [`prices/`](prices/README.md).
 
 ## Protocol (115200 8N1, iCELink CDC serial)
 
-- host -> fpga: 64 bytes, 16 little-endian int32 Q5.11 words
+- host -> fpga: 64 bytes, 16 little-endian int32 words, Q7.13
   (`x0_0 x0_1 x0_2 x0_3 x1_0 ... x3_3` -- 4 tokens, d = 4)
-- fpga -> host: 16 bytes, 4 little-endian int32 Q5.11 logits
+- fpga -> host: 16 bytes, 4 little-endian int32 logits, Q7.13
 - LEDs (active low): red = waiting for input, blue = computing,
   green = answer sent. The onboard button restarts the state machine.
 
@@ -22,41 +22,41 @@ make sim
 ```
 
 generates the straight-line testbench (`gen_tb.py`), feeds reference
-sample 0 through the serial protocol bit by bit, and demands the answer
-bytes spell the block4 reference logits (for example
-`[-350, -7, -819, -22]` on the machine this was built on; the solve
+samples 0 and 1 through the serial protocol bit by bit, and demands the
+answer bytes spell the reference logits (for example
+`[1563, -640, 1046, -2513]` for sample 0 on the machine this was built on; the solve
 re-runs per host and the integers differ) -- in
 Icarus and in the owaveform kernel. Two simulators, the Python integer
 reference, one answer. This is the gate: the design that ships is the
 design that passed.
 
-## Build and flash (OSS CAD Suite on PATH)
+## Build and flash (OSS CAD Suite, or the yowasp wheels)
 
 ```sh
 make bit         # yosys -> nextpnr-ecp5 -> ecppack => transformer.bit
 make prog        # drag-and-drop: copies onto the iCELink USB volume
 ```
 
-The core is `out/block4_seq.v`, the sequential micro-op engine
-(`src/sel2rtl/block_seq.py`): the unrolled block4 synthesized to 256 hardware
-multipliers against the LFE5U-25F's 28 and 135% of its logic, and
-could never be placed (F26). The engine runs the same computation --
-the schedule ROM is transcribed from the `int_block` integer
-reference, so the operation order is the reference's -- through one
-shared multiplier, and the first real `make bit` closed timing on the
-first try:
+The core is `out/block4_s.v`. `src/example_block_sel.py` builds it from
+`block4.sel` with a schedule of two multipliers and two dividers
+([docs/schedules.md](../../docs/schedules.md)). Built for one clock an
+answer, a block like this needs far more multipliers than the part has.
+Every step of the shared build is proved equal to the program's op graph,
+except the contents of the exp table, which simulation checks.
 
-| | unrolled block4 | sequential engine |
-|---|---|---|
-| MULT18X18D | 256 / 28 (914%) | 3 (10%) |
-| TRELLIS_COMB | 33,028 (135%) | 3,555 (14%) |
-| TRELLIS_FF | 17,468 (72%) | 1,096 (4%) |
-| DP16KD | 1 | 7 (12%) |
-| timing at 25 MHz | unplaceable | 47 MHz (PASS) |
+| whole design, LFE5U-25F | used |
+|---|---|
+| MULT18X18D | 6 of 28 (21%) |
+| TRELLIS_COMB | 1,861 of 24,288 (7%) |
+| TRELLIS_FF | 1,065 of 24,288 (4%) |
+| DP16KD | 17 of 56 (30%) |
+| clock | 56 MHz; the board runs at 25 |
 
-An inference is ~5 cycles per micro-op plus the divider and normalize
-iterations -- about 6k cycles, 0.24 ms at 25 MHz, invisible next to
-the 5.5 ms the 64-byte UART packet itself takes at 115200.
+An answer takes 632 clocks, 25 us at 25 MHz. The 64-byte UART packet takes
+5.5 ms. CI builds the bitstream on every push.
+
+Until 2026-12-20 the core was a hand-written engine, `block4_seq.v`: 3
+multiplier blocks, 3,555 logic cells and about 6,000 clocks an answer.
 
 Pins are `icesugar-pro.lpf`, cross-checked against the vendor blink
 example and the LiteX board file: clk25 = P6, serial B9/A9, LEDs

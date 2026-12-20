@@ -201,6 +201,9 @@ one.
   and owaveform; equivalence proved clock by clock, except the exp
   table's contents, a named gap; placed on the 25F at 67.2 MHz.
   docs/schedules.md, example_map.py.
+  The transformer block was the test of that design: block4.sel on a
+  schedule needed a square root unit and no other scheduler change.
+  It is the board's core (example_block_sel.py, boards/icesugar-pro).
   Status 2026-12-19: OPEN; this box was ticked too early. decode.py
   re-implements the block by hand in numpy: it shows the cache is
   correct for this model, not that a schedule can express it.

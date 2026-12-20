@@ -45,6 +45,12 @@ def scheduled(sc, data, want):
           f"{at['multipliers']} multipliers, {at['dividers']} dividers and "
           f"{at['square_root_units']} square root unit, "
           f"{at['clocks_per_step']} clocks a step")
+    # what the board is asked and must answer, in its own integers
+    (OUT / f"{name}_ref.json").write_text(json.dumps({
+        "frac": d.frac,
+        "packets": [{"in": [sl._q(v, d.frac) for v in x],
+                     "out": [int(v) for v in y]}
+                    for x, y in zip(data["xs"][:2], want[:2])]}))
     r = equiv.prove_build(EX / "block4.sel", sc, OUT)
     if tools.proof(r, "proved"):
         assert "exp table" in r["gap"], r
