@@ -8,7 +8,7 @@ a generator in JavaScript or a Verilog file written by hand breaks the
 claim as surely as one in Python.
 
 The only file allowed to write design Verilog is src/sel2rtl/slice.py.
-Testbench and measurement harnesses, and the board's own two files, are
+Testbench and measurement harnesses, and the board's own files, are
 exempt by name: they wrap a
 design for a simulator or a place-and-route run, they do not define
 one. Every other emitter is on the BURN_DOWN list below, which may
@@ -39,6 +39,10 @@ HARNESSES = {
     "src/check_closed.py",             # this file quotes the marker
     "boards/icesugar-pro/top.v",       # pins, reset and UART framing
     "boards/icesugar-pro/uart.v",      # the serial port itself
+    # the grid prices on the same board: framing, the clock, the testbench
+    "boards/icesugar-pro/prices/prices.v",
+    "boards/icesugar-pro/prices/pll.v",
+    "boards/icesugar-pro/prices/gen_tb.py",
 }
 
 # hand-written emitters that predate slice: each is to be deleted, or
