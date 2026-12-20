@@ -115,7 +115,7 @@ decoding stays open as a later schedule.
 
 ## What this replaces
 
-`block_seq.py` already runs block4 through one shared multiplier, in about 6,000
+`block_seq.py`, a hand-written engine deleted on 2026-12-20, ran block4 through one shared multiplier, in about 6,000
 clocks. It is written for that one model. Once attention, layernorm and MLP
 compose in slice (C2.3), a schedule should produce its replacement, and C2.4 can
 delete it. **The test of this design is that block4 then needs no new scheduler
