@@ -40,7 +40,8 @@ slice with a sidecar and nothing else.
 - [x] slice lowers exp, division by a signal, and a map over positions
   (indexed families). Today: all three refused by name.
   Status 2026-12-19: exp and division by a signal lower (two of
-  three). exp is a 2049-entry table over [-8, 0], nearest entry,
+  three). exp is a 4097-entry table over [-16, 0] (2049 over [-8, 0]
+  until 2026-12-20), nearest entry,
   clamped at both ends; '/' is (a << F) / b truncated toward zero in
   one clock, 0 on a zero divisor. Both carry the T4 battery in
   example_softmax.py: Icarus bit-exact, SEL float check, planted
@@ -59,9 +60,17 @@ slice with a sidecar and nothing else.
   proof cuts at each root; a root taken OF a signal quotient is the
   one shape tried that z3 does not finish (it reports a timeout, not a
   pass). A negative argument on the data is refused by register.
-- [ ] The slice-built block agrees with SEL's float answer within its
+- [x] The slice-built block agrees with SEL's float answer within its
   sidecar bound, and with the hand-written block4 within the same
   bound.
+  Status 2026-12-20: examples/slice/block4.sel composes attention,
+  layer norm, relu MLP and readout with no model-specific code in
+  slice. At Q7.13, on the 200 sequences block4 is judged on with the
+  weights trained for it: 0.0010 from SEL and 0.0071 from block4,
+  bound 0.02 for both. Icarus and owaveform are bit-exact; the exp
+  table is the named equivalence gap. example_block_sel.py. The
+  unrolled build has 1056 multiply or table sites, so it is not for
+  the board; a schedule for it needs a square root unit first.
 - [ ] The survey headline moves off 0 of 19 compiling as spelled.
   Target: at least the attention and router families (proposed).
   Status 2026-12-20: 7 of 19 compile -- transformer attn, stories
@@ -187,7 +196,7 @@ one.
   sidecar builds the untouched attn4.sel on two multiplier blocks in
   436 clocks a step. Same integers as the one-clock build in Icarus
   and owaveform; equivalence proved clock by clock, except the exp
-  table's contents, a named gap; placed on the 25F at 65.8 MHz.
+  table's contents, a named gap; placed on the 25F at 67.2 MHz.
   docs/schedules.md, example_map.py.
   Status 2026-12-19: OPEN; this box was ticked too early. decode.py
   re-implements the block by hand in numpy: it shows the cache is

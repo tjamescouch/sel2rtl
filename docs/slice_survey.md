@@ -49,12 +49,13 @@ Every function with a recurrence in `sel/examples/files` (90 files), fed to slic
 | build | mode | format | steps | registers | mul/table sites | max error vs SEL | MULT18X18D | MHz 25F-6 | MHz 85F-8 |
 |---|---|---|---|---|---|---|---|---|---|
 | attn4 | map | Q6.10 | 200 | 16 | 944 | 0.0037 | -- | -- | -- |
-| attn4_s | map | Q6.10 | 200 | 16 | 944 | 0.0037 | 2 | 66 | 86 |
+| attn4_s | map | Q6.10 | 200 | 16 | 944 | 0.0037 | 2 | 67 | 86 |
 | bhedge18 | pre-training | Q4.14 | 601 | 1 | 3 | 0.00049 | 3 | 35 | 44 |
 | bhedge_i2 | pre-training | Q8.16 | 1202 | 2 | 3 | 8.9e-05 | 10 | 41 | 50 |
 | bhedge_i4 | pre-training | Q8.16 | 2404 | 4 | 3 | 0.0001 | 10 | 70 | 87 |
 | bhedge_p | pre-training | Q8.16 | 601 | 3 | 3 | 7.7e-05 | 10 | 70 | 92 |
 | bhedge | pre-training | Q8.16 | 601 | 1 | 3 | 8.9e-05 | 10 | 28 | 35 |
+| block4_sel | map | Q7.13 | 200 | 4 | 1056 | 0.00096 | -- | -- | -- |
 | boxqp4 | pre-training | Q4.14 | 401 | 4 | 24 | 9.6e-05 | -- | -- | -- |
 | dcflow5 | pre-training | Q8.16 | 65 | 6 | 25 | 5.6e-05 | 36 | does not fit | 68 |
 | dispatch14 | pre-training | Q8.16 | 256 | 1 | 8 | 8.4e-05 | 6 | 25 | 32 |

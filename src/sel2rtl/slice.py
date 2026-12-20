@@ -34,8 +34,9 @@ from sel.printer import to_ascii  # noqa: E402
 from . import _lang  # noqa: E402
 
 SINN = 1024
-EXPN = 2048                      # exp table: EXPN+1 entries over [-8, 0]
-EXPLO = -8.0
+EXPN = 4096                      # exp table: EXPN+1 entries over [-16, 0]
+EXPLO = -16.0
+EXPB = EXPN.bit_length()         # bits of an index into it
 LOGB = 11
 LOGN = 1 << LOGB                 # log mantissa table: 2048 entries over [1, 2)
 
@@ -1219,6 +1220,15 @@ def _apply_callable(fn_desc, arg_exprs: list, ctx, where_of: str, ienv, modc,
     raise AssertionError(tag)
 
 
+def _log(x):
+    """log of one value. A softmax weight exp(a) / d is a - log d: its own
+    log, with nothing lost when the weight is too small for the word."""
+    if isinstance(x, Op) and x.kind == "div" and isinstance(x.a, Op) \
+            and x.a.kind == "exp":
+        return Op("sub", x.a.a, Op("log", x.b))
+    return Op("log", x)
+
+
 def _eval_log_density(dist, x_val, where_of: str):
     dtag = dist[0]
     if dtag == "dist_normal":
@@ -1235,7 +1245,7 @@ def _eval_log_density(dist, x_val, where_of: str):
         # Lookup probs at x_val (offset by support[0] if needed)
         idx = x_val if not support or support[0] == 0 else Op("sub", x_val, Op("const", float(support[0])))
         p_sel = _runtime_select_axis0(probs, idx, where_of)
-        return Op("log", p_sel)
+        return _log(p_sel)
     raise Refuse(f"unsupported log density in '{where_of}'")
 
 
@@ -1727,7 +1737,7 @@ def lower(expr, ctx, where_of: str, ienv, modc):
             return _emap(lambda x: Op("sub", Op(ek, x), Op("const", 1.0)), a)
         if fn == "log" and len(expr.args) == 1:
             a = lower(expr.args[0], ctx, where_of, ienv, modc)
-            return _emap(lambda x: Op("log", x), a)
+            return _emap(_log, a)
         if fn == "log1p" and len(expr.args) == 1:
             a = lower(expr.args[0], ctx, where_of, ienv, modc)
             return _emap(lambda x: Op("log", Op("add", Op("const", 1.0), x)), a)
@@ -3957,8 +3967,9 @@ def emit_verilog(d: Design, sqrt_wires: dict | None = None) -> str:
                          f"({x} - EXPXLO) * EXPK + EXPH;")
             lines.append(f"  wire signed [{ew - 1}:0] {n}s = "
                          f"{n}a >>> {2 * f};")
-            lines.append(f"  wire [11:0] {n}i = ({n}s < 0) ? 12'd0 : "
-                         f"(({n}s > {EXPN}) ? 12'd{EXPN} : {n}s[11:0]);")
+            lines.append(f"  wire [{EXPB - 1}:0] {n}i = "
+                         f"({n}s < 0) ? {EXPB}'d0 : (({n}s > {EXPN}) ? "
+                         f"{EXPB}'d{EXPN} : {n}s[{EXPB - 1}:0]);")
             lines.append(f"  wire signed [{w - 1}:0] {n} = elut[{n}i];")
             return n
         if op.kind == "expf":
@@ -3977,8 +3988,9 @@ def emit_verilog(d: Design, sqrt_wires: dict | None = None) -> str:
             lines.append(f"  wire signed [{ew - 1}:0] {n}a = "
                          f"({n}r - EXPXLO) * EXPK + EXPH;")
             lines.append(f"  wire signed [{ew - 1}:0] {n}s = {n}a >>> {2 * f};")
-            lines.append(f"  wire [11:0] {n}i = ({n}s < 0) ? 12'd0 : "
-                         f"(({n}s > {EXPN}) ? 12'd{EXPN} : {n}s[11:0]);")
+            lines.append(f"  wire [{EXPB - 1}:0] {n}i = "
+                         f"({n}s < 0) ? {EXPB}'d0 : (({n}s > {EXPN}) ? "
+                         f"{EXPB}'d{EXPN} : {n}s[{EXPB - 1}:0]);")
             lines.append(f"  wire signed [{w - 1}:0] {n}b = elut[{n}i];")
             lines.append(f"  wire signed [{ew - 1}:0] {n}nk = -{n}k;")
             max_exp = 1 << (w - 2)
@@ -4241,11 +4253,12 @@ def emit_scheduled(p) -> str:
         for i in range(0, EXPN + 1, 8):
             L.append("    " + " ".join(f"elut[{j}]={elut[j]};" for j in
                                        range(i, min(i + 8, EXPN + 1))))
-        L += ["  end", f"  reg signed [{w - 1}:0] tab;", "  reg [11:0] ix;",
+        L += ["  end", f"  reg signed [{w - 1}:0] tab;", f"  reg [{EXPB - 1}:0] ix;",
               f"  wire signed [{ew - 1}:0] exa = (g - EXPXLO) * EXPK + EXPH;",
               f"  wire signed [{ew - 1}:0] exs = exa >>> {2 * f};"]
-        clocked += [f"    ix <= (exs < 0) ? 12'd0 : ((exs > {EXPN}) ? "
-                    f"12'd{EXPN} : exs[11:0]);", "    tab <= elut[ix];"]
+        clocked += [f"    ix <= (exs < 0) ? {EXPB}'d0 : ((exs > {EXPN}) ? "
+                    f"{EXPB}'d{EXPN} : exs[{EXPB - 1}:0]);",
+                    "    tab <= elut[ix];"]
         choose.append((p.sel("tab"), "tab"))
     for i in range(D):
         # restoring division of |a| << F by |b|, one quotient bit a clock

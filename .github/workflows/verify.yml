@@ -86,6 +86,11 @@ jobs:
           python3 sel2rtl/src/example_block.py
           cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/src/verify_block.mjs
 
+      - name: the same block compiled from SEL source (THESIS.md T1)
+        run: python3 sel2rtl/src/example_block_sel.py
+        env:
+          SEL2RTL_REQUIRE_ICARUS: "1"
+
       - name: transformer block, sequential engine (owaveform kernel + Icarus)
         run: |
           cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/src/verify_block_seq.mjs

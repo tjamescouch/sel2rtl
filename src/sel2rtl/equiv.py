@@ -437,7 +437,7 @@ class _Clock:
         return self.sym("p{}_{}".format(*ab), 2 * self.w)
 
     def index(self, i):
-        return self.sym(f"ix{i}", 12)
+        return self.sym(f"ix{i}", sl.EXPB)
 
     def div(self, A, a, b, j):
         """The divider's registers j bits into a / b."""
@@ -528,7 +528,8 @@ class _Clock:
                  f"{_bv(1 << (2 * f - 1), ew)}) {_bv(2 * f, ew)})")
             top = _bv(sl.EXPN, ew)
             out.append(f"(= {self.index(n['ix'])} (ite (bvslt {t} "
-                       f"{_bv(0, ew)}) {_bv(0, 12)} ((_ extract 11 0) "
+                       f"{_bv(0, ew)}) {_bv(0, sl.EXPB)} "
+                       f"((_ extract {sl.EXPB - 1} 0) "
                        f"(ite (bvsgt {i} {top}) {top} {i}))))")
         nb = p.div_clocks()
         for d in n["div"]:

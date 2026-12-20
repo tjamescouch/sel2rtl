@@ -1,0 +1,12 @@
+-- The whole transformer block (THESIS.md T1): attention, residual, layer
+-- norm, relu MLP, residual, readout, over 4 tokens of 4 features. The
+-- weights are data: example_block_sel.py passes the ones example_block.py
+-- trained for the hand-written block4.
+
+ln(z) = c * (mean(c * c) + 1e-4) ^ (0 - 0.5)
+  where c = z - mean(z)
+
+block(xs) = y
+  where z[i] = xs[i] + E[j ~ %[j; sqrt(3)] (0 - (Wq xs[i]) . (Wk xs[j]))] (Wv xs[j])
+        o[i] = z[i] + W2 relu(W1 ln(z[i]))
+        y[i] = wr . o[i]

@@ -251,8 +251,17 @@ def arithmetic(out):
     # constants past 32 bits: F = 24, in Icarus
     n = 200
     build("N = 199\n" + step.format("exp(x[t-1])").replace("0..9", "0..N"),
-          {"x": np.linspace(-7.9, 0.0, n).round(5).tolist()}, out, 32, 24)
+          {"x": np.linspace(-15.9, 0.0, n).round(5).tolist()}, out, 32, 24)
     tools.icarus("probe", out)
+
+    # the log of a softmax weight far below one LSB
+    src = ("N = 19\nf(a, b) = y\n  where y[t: 0..N] = 0*y[t-1] + "
+           "log(exp(a[t-1]) / (exp(a[t-1]) + exp(b[t-1])))\n"
+           "        y[0] = 0\n")
+    build(src, {"a": np.linspace(-15.0, -1.0, 20).round(3).tolist(),
+                "b": [-0.5] * 19 + [0.0]}, out, 24, 12)
+    tools.icarus("probe", out)
+    print("the log of a softmax weight holds where the weight rounds to zero")
 
     src = ("f(x, u) = y\n  where y[t: 0..9] = 0.5*y[t-1] + 0.1*x[t-1]\n"
            "        q[t: 0..9] = 0*q[t-1] + x[t-1] / u[t-1]\n"

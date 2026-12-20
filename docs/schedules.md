@@ -48,9 +48,9 @@ three seeds (yosys and nextpnr, `src/example_fmax.py`):
 
 | Multiplier blocks | Block RAMs | LUTs | Median clock | Clocks per step |
 |---|---|---|---|---|
-| 2 of 28 | 12 of 56 | 1,166 | 65.8 MHz | 436 |
+| 2 of 28 | 13 of 56 | 1,208 | 67.2 MHz | 436 |
 
-That is 6.6 us a step at 65.8 MHz and 17.4 us at the board's 25 MHz.
+That is 6.5 us a step at 67.2 MHz and 17.4 us at the board's 25 MHz.
 
 The table below is the estimate the choice was made from: clocks per step, from a
 scheduling model run on the real op graphs before anything was built. It said 464
