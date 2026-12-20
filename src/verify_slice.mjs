@@ -6,7 +6,7 @@
 //
 //   verify_slice.mjs          the builds of every driver but the grid's
 //   verify_slice.mjs grid     examples/grid's, which are built last
-//   verify_slice.mjs examples every .sel file in sel/examples/files (out/sel_examples)
+//   verify_slice.mjs examples one build per file in sel/examples/files (out/sel_examples)
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
