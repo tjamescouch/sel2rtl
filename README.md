@@ -71,7 +71,7 @@ Stories, architecture notes, and training lessons for every rung live in [`NOTES
 
 - [`NOTES.md`](NOTES.md) — compiler internals, stage history, formal boundary details, and per-rung deep dives.
 - [`THESIS.md`](THESIS.md) — machine-checked completion criteria (`T1`–`T9`) and falsification conditions.
-- [`docs/slice_survey.md`](docs/slice_survey.md) — generated function-by-function report across `sel`'s 88-file examples corpus.
+- [`docs/slice_survey.md`](docs/slice_survey.md) — generated function-by-function report across `sel`'s 90-file examples corpus.
 
 ## License
 
