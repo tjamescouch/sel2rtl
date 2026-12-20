@@ -31,6 +31,8 @@ each operation a unit and a clock, and the emitter writes that machine:
   multiplier. Addition wraps, so the order of the terms cannot change the answer.
 - **Dividers, one table unit, one compare unit.** A divider takes one clock per
   bit instead of one very long clock.
+- **One square root unit**, built only when the program takes a root. It also
+  takes one clock per bit of the answer, and rounds to nearest.
 - **A memory for intermediate values**, in block RAM, copied once per read port, with one
   write per clock.
 - **A step counter and a ROM** holding the assignment. Timing never depends on
@@ -82,7 +84,8 @@ nothing unless dividers are added too. That is why the field names both.
 
 Step 3 was the riskiest part of the design, and it finishes: attn4 is 439 questions
 and takes a few seconds. One of them covers the divider for every operand: by
-induction over its quotient bits, the result is the truncated quotient. Every
+induction over its quotient bits, the result is the truncated quotient. The square
+root unit gets the same treatment when there is one. Every
 question also checks that its assumptions can hold together.
 
 Not covered by the proof: what the exp table contains (the proof takes the table as
@@ -96,10 +99,11 @@ that changes before `done`. Each must be caught. `src/check_compiler.py` schedul
 
 ## Refused by name in the first version
 
-`schedule` together with `pipeline` or `interleave`; a count below one; sine, log,
-square root and unclamped exp; more than 1,024 values. Each value keeps its own
-word (attn4 uses 216), so nothing is ever overwritten within a step. mhattn4 needs square
-root, so it follows attn4.
+`schedule` together with `pipeline` or `interleave`; a count below one; sine, log
+and unclamped exp; more than 1,024 values. Each value keeps its own
+word (attn4 uses 216), so nothing is ever overwritten within a step. Square root was on
+this list until 2026-12-20. With it, the whole transformer block (`block4.sel`) is
+630 clocks on two lanes and two dividers, and proves.
 
 ## What this settles for T6
 

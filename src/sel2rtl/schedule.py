@@ -25,7 +25,7 @@ MAX_WORDS = 1024                 # one ECP5 block RAM is 1024 words of 18 bits
 
 # ------------------------------------------------------------- the ROM row
 def fields(lanes: int, dividers: int, w: int, ab: int, sb: int, lb: int,
-           ob: int) -> list[tuple[str, int]]:
+           ob: int, roots: int = 0) -> list[tuple[str, int]]:
     """(name, bits) of one row, lowest bits first. A row acts during one
     clock; an operation's fields sit in the rows its pipeline stages reach."""
     out = []
@@ -36,6 +36,7 @@ def fields(lanes: int, dividers: int, w: int, ab: int, sb: int, lb: int,
         #        plain term    subtract it   first term: clock after that
     out += [("pa", ab), ("qa", ab), ("co", 2)]         # the other units' reads
     out += [(f"ds{i}", 1) for i in range(dividers)]    # divider i starts
+    out += [("rs", 1)] * roots                         # the root unit starts
     out += [("we", 1), ("wa", ab), ("ws", sb), ("ls", lb),
             ("oe", 1), ("oi", ob), ("cm", 1)]
     return out
@@ -56,6 +57,7 @@ class Plan:
     words: int                   # memory words in use
     ab: int
     busy: dict                   # unit -> share of clocks in use
+    roots: int = 0               # 1 when the program takes square roots
 
     @property
     def clocks(self) -> int:
@@ -65,6 +67,7 @@ class Plan:
     def report(self) -> dict:
         return {"multipliers": self.lanes, "dividers": self.dividers,
                 "clocks_per_step": self.clocks, "memory_words": self.words,
+                **({"square_root_units": 1} if self.roots else {}),
                 "rom_bits": len(self.rows) * sum(b for _, b in self.layout),
                 "share_of_clocks_busy": self.busy}
 
@@ -78,12 +81,17 @@ class Plan:
     def div_clocks(self) -> int:
         return self.d.width + self.d.frac
 
+    def root_clocks(self) -> int:
+        """One bit of the root a clock: x << F has at most w + F - 1 bits."""
+        return (self.d.width + self.d.frac) // 2
+
     # write-select codes
     def sel(self, unit: str, k: int = 0) -> int:
         return {"lane": k, "div": self.lanes + k,
                 "tab": self.lanes + self.dividers,
                 "cmp": self.lanes + self.dividers + 1,
-                "load": self.lanes + self.dividers + 2}[unit]
+                "load": self.lanes + self.dividers + 2,
+                "root": self.lanes + self.dividers + 3}[unit]
 
 
 # ------------------------------------------------------- graph -> operations
@@ -95,6 +103,7 @@ class _Node:
 
 
 _HANDLED = {"const", "in", "reg", "add", "sub", "mul", "neg", "exp", "div",
+            "sqrt",
             *CMP}
 
 
@@ -199,7 +208,7 @@ def _operations(d):
             todo += [x for _, y, x in ts if x is not None]
             todo += [y for _, y, _ in ts if isinstance(y, _Node)]
         else:
-            unit = {"div": "div", "exp": "tab"}.get(n.kind, "cmp")
+            unit = {"div": "div", "exp": "tab", "sqrt": "root"}.get(n.kind, "cmp")
             args = [word(k) for k in _kids(n)]
             ops[n] = (unit, args)
             todo += args
@@ -245,13 +254,15 @@ def plan(d, spec: dict) -> Plan:
     ops, outs, sources = _operations(d)
     if not any(u == "div" for u, _ in ops.values()):
         D = 0                    # no divide in the program: build none
+    roots = int(any(u == "root" for u, _ in ops.values()))
     words = len(ops)
     if words > MAX_WORDS:
         raise sl.Refuse(f"this schedule keeps {words} values and the memory "
                         f"holds {MAX_WORDS}")
 
     # rows from the one that reads the last operand to the one that writes
-    wait = {"lane": 3, "tab": 3, "cmp": 2, "div": n_div + 2, "load": 0}
+    wait = {"lane": 3, "tab": 3, "cmp": 2, "div": n_div + 2, "load": 0,
+            "root": (w + d.frac) // 2 + 2}
     order = {n: i for i, n in enumerate(ops)}
     needs = {n: _needs(op) for n, op in ops.items()}
     succ = collections.defaultdict(list)
@@ -283,7 +294,8 @@ def plan(d, spec: dict) -> Plan:
         if pend[n] == 0:
             push(n)
     writes, start, unit_of = {}, {}, {}
-    lane_free, div_free = [0] * N, [0] * D
+    # a divider or the root unit holds its result until the port is free
+    lane_free, free = [0] * N, {"div": [0] * D, "root": [0] * roots}
 
     def place(n, t, k, at):
         assert at not in writes
@@ -321,10 +333,10 @@ def plan(d, spec: dict) -> Plan:
                 placed += 1
         # the other units share one pair of read ports: one start per clock
         best = None
-        for unit in ("div", "tab", "cmp"):
-            if unit == "div" and not any(x <= t for x in div_free):
+        for unit in ("div", "root", "tab", "cmp"):
+            if unit in free and not any(x <= t for x in free[unit]):
                 continue
-            if unit == "div":             # its result waits in the divider
+            if unit in free:
                 e = heapq.heappop(queue[unit]) if queue[unit] else None
             else:
                 e = take(unit, t)
@@ -337,11 +349,11 @@ def plan(d, spec: dict) -> Plan:
         if best:
             unit, (_, _, n) = best
             k, at = 0, t + wait[unit]
-            if unit == "div":
-                k = next(i for i, x in enumerate(div_free) if x <= t)
+            if unit in free:
+                k = next(i for i, x in enumerate(free[unit]) if x <= t)
                 while at in writes:
                     at += 1
-                div_free[k] = at
+                free[unit][k] = at
             place(n, t, k, at)
             placed += 1
         if queue["load"] and t not in writes:
@@ -351,10 +363,10 @@ def plan(d, spec: dict) -> Plan:
         t += 1
 
     total = max(writes) + 2                      # the last row commits
-    ab, sb = _bits(words), _bits(N + D + 3)
+    ab, sb = _bits(words), _bits(N + D + 3 + roots)
     lb, ob = _bits(len(sources) or 1), _bits(len(outs))
-    layout = fields(N, D, w, ab, sb, lb, ob)
-    p = Plan(d, N, D, [], layout, sources, words, ab, {})
+    layout = fields(N, D, w, ab, sb, lb, ob, roots)
+    p = Plan(d, N, D, [], layout, sources, words, ab, {}, roots)
     rows = [collections.defaultdict(int) for _ in range(total)]
     out_ix = {n: i for i, (_, n) in enumerate(outs)}
     for at, n in writes.items():
@@ -383,6 +395,8 @@ def plan(d, spec: dict) -> Plan:
                 r[s]["qa"] = order[what[1]]
             if unit == "div":
                 r[s + 1][f"ds{k}"] = 1
+            elif unit == "root":
+                r[s + 1]["rs"] = 1
             elif unit == "cmp":
                 r[s + 1]["co"] = CMP[n.kind]
     rows[-1]["cm"] = 1
@@ -442,6 +456,9 @@ class Ints:
     def exp(self, a):
         t = a - sl._q(sl.EXPLO, self.f)
         return self.lut[0 if t < 0 else sl._exp_idx(t, self.f)]
+
+    def sqrt(self, a):
+        return sl._sqrt_q(a, self.f)
 
     def div(self, a, b):
         if b == 0:
@@ -527,6 +544,9 @@ class Syms(Ints):
     def exp(self, a):
         return self._id(("exp", a))
 
+    def sqrt(self, a):
+        return self._id(("sqrt", a))
+
     def div(self, a, b):
         return self._id(("div", a, b))
 
@@ -538,6 +558,7 @@ def idle(p: Plan) -> dict:
             "p": [None] * p.lanes, "y2": [None] * p.lanes,
             "acc": [None] * p.lanes, "P": None, "Q": None, "cmp": None,
             "ix": None, "tab": None, "div": [None] * p.dividers,
+            "root": None,
             "mem": {}, "o": {}}
 
 
@@ -569,6 +590,11 @@ def clock(p: Plan, s: dict, u: dict, A) -> dict:
             n["div"][i] = none(lambda a, b: (a, b, 0), s["P"], s["Q"])
         elif was and was[2] < last:
             n["div"][i] = (*was[:2], was[2] + 1)
+    was = s["root"]              # (a, bits done)
+    if p.roots and u["rs"]:
+        n["root"] = none(lambda a: (a, 0), s["P"])
+    elif was and was[1] < p.root_clocks():
+        n["root"] = (was[0], was[1] + 1)
     if u["we"] or u["oe"]:
         ws = u["ws"]
         if ws < p.lanes:
@@ -576,6 +602,10 @@ def clock(p: Plan, s: dict, u: dict, A) -> dict:
         elif ws < p.lanes + p.dividers:
             was = s["div"][ws - p.lanes]
             v = A.div(*was[:2]) if was and was[2] == last else None
+        elif p.roots and ws == p.sel("root"):
+            was = s["root"]
+            v = (A.sqrt(was[0]) if was and was[1] == p.root_clocks()
+                 else None)
         else:
             v = {p.sel("tab"): s["tab"], p.sel("cmp"): s["cmp"],
                  p.sel("load"): A.src(p.sources[u["ls"]])
@@ -623,7 +653,7 @@ def check(p: Plan) -> None:
             v = A.src((k, op.a, op.b or 0))
         elif k == "neg":
             v = A.sub(A.const(0), form(op.a))
-        elif k in ("relu", "step", "floor", "exp"):
+        elif k in ("relu", "step", "floor", "exp", "sqrt"):
             v = getattr(A, k)(form(op.a))
         else:
             v = getattr(A, k)(form(op.a), form(op.b))
