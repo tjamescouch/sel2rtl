@@ -199,6 +199,9 @@ jobs:
   agree:
     needs: build
     runs-on: ubuntu-latest
+    env:
+      # owaveform keeps every signal at every time unit: block4_s takes over 2 GB
+      NODE_OPTIONS: --max-old-space-size=4096
     steps:
       - uses: actions/checkout@v4
         with:
