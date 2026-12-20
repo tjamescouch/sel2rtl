@@ -1,0 +1,8 @@
+{
+ "name": "block4_sel",
+ "function": "block",
+ "streams": [{"name": "xs", "size": 16}],
+ "map": {"input": "xs", "length": 4, "dim": 4},
+ "format": {"width": 20, "fraction": 13},
+ "float_check": {"call": "block(xs)", "register": "y", "max_error": 0.02}
+}

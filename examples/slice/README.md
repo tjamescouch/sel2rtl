@@ -53,8 +53,8 @@ interface, no venue, no latency claim.
 
 `softmax.sel` is a two-way softmax gate, `exp(a)/(exp(a)+exp(b))` in
 one clock; `ratio.sel` is division alone, `x/y`. exp lowers to a
-2049-entry table over [-8, 0] (nearest entry, clamped -- a score
-below -8 saturates at exp(-8) ~ 3.4e-4, one above 0 at 1.0, and a
+4097-entry table over [-16, 0] (nearest entry, clamped -- a score
+below -16 saturates at exp(-16) ~ 1.1e-7, one above 0 at 1.0, and a
 test stream that truly leaves the domain drifts past the sidecar
 bound and refuses the build). Division is `(x << F) / y` truncated
 toward zero exactly as Verilog's signed `/`, 0 on a zero divisor;
@@ -98,8 +98,13 @@ read by all positions is computed once). What it costs is also a
 number: at 16 bits the one-clock datapath wants 316 MULT18X18D
 blocks, measured through yosys/nextpnr -- past the 25F's 28 and the
 85F's 156 -- so `attn4` is not in `example_fmax.py`'s table; it is a
-correctness artifact today, and the streaming engines (interleave,
-`block_seq.py`) are the path that fits.
+correctness artifact. `attn4_s` is the same program on a schedule
+(docs/schedules.md), and fits the 25F with 2 multiplier blocks.
+
+`block4.sel` is a whole transformer block: attention, residual, layer
+norm, relu MLP, residual, readout. Its weights are not in `block4.json`:
+`example_block_sel.py` passes the ones `example_block.py` trained, so the
+build can be held to the hand-written `block4`.
 
 ## The router: helpers, a second index set, and real masks
 

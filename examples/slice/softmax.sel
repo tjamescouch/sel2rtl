@@ -1,12 +1,12 @@
 -- Attention's inner arithmetic as a datapath: a two-way softmax gate.
--- exp lowers to a 2049-entry table over [-8, 0] (nearest entry,
--- clamped: an argument below -8 saturates at exp(-8) ~ 3.4e-4, one
+-- exp lowers to a 4097-entry table over [-16, 0] (nearest entry,
+-- clamped: an argument below -16 saturates at exp(-16) ~ 1.1e-7, one
 -- above 0 at 1.0 -- SEL's float answer judges the whole, so scores
 -- that truly leave the domain drift past the sidecar bound and refuse
 -- the build). The division is by a SIGNAL: (a << F) / b in one clock,
 -- truncated toward zero exactly as the integer reference truncates,
 -- and 0 if the divisor is 0 -- here it cannot be: the denominator is
--- a sum of exponentials, at least 2*exp(-8).
+-- a sum of exponentials, and this stream's scores stay above -4.
 --
 -- The 0 * p[t-1] term is SEL's price of admission, as in fir.sel.
 

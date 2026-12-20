@@ -528,7 +528,10 @@ endmodule
                  "U1": U1.tolist(), "U2": U2.tolist(), "wr": wr.tolist()},
      "test_targets": make(123, T_TESTS)[1].tolist(),
      "test_partners": make(123, T_TESTS)[2].tolist(),
-     "test_features": make(123, T_TESTS)[0].tolist()}))
+     "test_features": make(123, T_TESTS)[0].tolist(),
+     # the 200-sequence sweep above, for example_block_sel.py to be held to
+     "sweep": {"features": Fg.tolist(), "outs": (fx * SC).astype(int).tolist(),
+               "float": float_block(Fg).tolist()}}))
 print(f"Wrote {out_dir / 'block4.v'} and {out_dir / 'block4_tb.v'}")
 
 # ---------------------------------------------- the sequential engine (v2)

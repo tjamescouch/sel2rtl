@@ -251,7 +251,7 @@ def arithmetic(out):
     # constants past 32 bits: F = 24, in Icarus
     n = 200
     build("N = 199\n" + step.format("exp(x[t-1])").replace("0..9", "0..N"),
-          {"x": np.linspace(-7.9, 0.0, n).round(5).tolist()}, out, 32, 24)
+          {"x": np.linspace(-15.9, 0.0, n).round(5).tolist()}, out, 32, 24)
     tools.icarus("probe", out)
 
     src = ("f(x, u) = y\n  where y[t: 0..9] = 0.5*y[t-1] + 0.1*x[t-1]\n"
