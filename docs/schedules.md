@@ -115,11 +115,12 @@ decoding stays open as a later schedule.
 
 ## What this replaces
 
-`block_seq.py`, a hand-written engine deleted on 2026-12-20, ran block4 through one shared multiplier, in about 6,000
-clocks. It is written for that one model. Once attention, layernorm and MLP
-compose in slice (C2.3), a schedule should produce its replacement, and C2.4 can
-delete it. **The test of this design is that block4 then needs no new scheduler
-code.** If it does, T6 records that as a finding.
+`block_seq.py`, a hand-written engine for this one model, ran block4 through one
+shared multiplier in about 6,000 clocks. It was deleted on 2026-12-20: attention,
+layernorm and MLP compose in slice (C2.3), and a schedule produces its replacement.
+
+**The test of this design was that block4 needs no new scheduler code.** It needed
+one thing, the square root unit that the first version refused by name.
 
 Not chosen: giving each value its own register and steering wires between them
 (with hundreds of operations on a few units, the steering would outgrow the
