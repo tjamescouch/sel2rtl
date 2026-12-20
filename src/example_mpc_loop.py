@@ -98,8 +98,13 @@ def main():
         has_z3 = False
     if has_z3:
         rf = formal.prove(sel_path, sc, dict(sc["constants"]))
-        assert rf["status"] == "unprovable" and "interval" in rf["why"], rf
-        print("mpc_loop4: z3 no-overflow honestly refuses coupled plant interval")
+        # not proved, and not refuted either: whether z3 decides the
+        # candidate boxes in time varies, that the intervals never close
+        # does not
+        assert rf["status"] in ("unprovable", "unknown"), rf
+        assert "never closes" in rf["why"], rf
+        print("mpc_loop4: no-overflow is not proved: the coupled plant's "
+              f"intervals never close ({rf['status']})")
 
     tools.closing("closed-loop plant + constrained box-QP controller verified "
                   "bit-exact in Q4.14 RTL and proved equivalent")

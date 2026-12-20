@@ -20,6 +20,13 @@ Method:
      step t's price). Induction, not bounded unrolling: a proof holds for
      all stream lengths.
 
+The solver has three answers, kept apart: proved, a counterexample, or
+unknown (z3 gave up, usually at its time limit). Unknown says nothing about
+the circuit and is never read as a rejection. Every z3 model is replayed in
+plain integers before it counts as a counterexample, and then a run from
+reset that really breaks the contract is looked for: a failed induction step
+alone may start from a state the circuit never reaches.
+
 Exact integer encoding (QF_LIA when multiplies have at least one constant):
   - Every rounded fixed-point product `(a * b + 2^(f-1)) >> f` is encoded
     by the exact floor-division linear inequalities
@@ -35,7 +42,18 @@ import z3
 
 from sel2rtl import slice as sl  # noqa: E402
 
+# 1-tick questions are answered in about a second or, depending on z3's
+# random choices, not at all; waiting longer does not help, and 2-tick
+# induction then settles most of them in up to a minute. So a caller may
+# raise the limit for 2-tick induction alone.
 Z3_TIMEOUT_MS = 10000
+ONE_TICK_MAX_MS = 10000
+
+PROVED, REFUTED, UNKNOWN = "proved", "refuted", "unknown"
+# z3 answered, but only about the encoding: its model uses a value for a sin,
+# exp, log or sqrt that the real one does not take. No proof, and no
+# counterexample either.
+ABSTRACT = "abstract"
 
 
 # ------------------------------------------------------------- intervals
@@ -389,6 +407,12 @@ def _eval_step_int(s, d, regs_sym, rhist_sym, ins_sym, iv_for_sqrt,
                 y = z3.Int(f"rl_{tag}_{k}")
                 s.add(y == z3.If(a > 0, a, 0))
                 v = y
+        elif op.kind == "sin" and isinstance(ev(op.a), int):
+            K = sl._q(sl.SINN / (2 * math.pi), f)
+            v = lut[((ev(op.a) * K) >> (2 * f)) & (sl.SINN - 1)]
+        elif op.kind == "exp" and isinstance(ev(op.a), int):
+            t_ = ev(op.a) - sl._q(sl.EXPLO, f)
+            v = elut[0 if t_ < 0 else sl._exp_idx(t_, f)]
         elif op.kind == "sin":
             ev(op.a)
             y = z3.Int(f"sn_{tag}_{k}")
@@ -409,9 +433,10 @@ def _eval_step_int(s, d, regs_sym, rhist_sym, ins_sym, iv_for_sqrt,
 
 
 def _z3_system(d, bounds_q, iv):
-    """One symbolic step from `iv` under `bounds_q`."""
+    """One symbolic step from `iv` under `bounds_q`. Returns the solver, the
+    step's obligations and next state, and the variables it starts from."""
     s = z3.Solver()
-    s.set("timeout", Z3_TIMEOUT_MS)
+    s.set("timeout", min(Z3_TIMEOUT_MS, ONE_TICK_MAX_MS))
     regs = {n: z3.Int(f"r_{n}") for n, _, _ in d.regs}
     for n, (lo, hi) in iv.items():
         s.add(regs[n] >= lo, regs[n] <= hi)
@@ -432,7 +457,7 @@ def _z3_system(d, bounds_q, iv):
             s.add(v >= lo, v <= hi)
             rhist[(n, j)] = v
     obligations, nxt = _eval_step_int(s, d, regs, rhist, ins, iv, bounds_q, "s0")
-    return s, obligations, nxt
+    return s, obligations, nxt, (regs, rhist, [ins])
 
 
 def _bad_clauses(lim: int, obligations, nxt, iv):
@@ -454,6 +479,111 @@ def _bad_clauses(lim: int, obligations, nxt, iv):
     return False, clauses
 
 
+def _breach(d, obligations, nxt, iv):
+    """What an integer step breaks, in words, or None."""
+    lim, one = 1 << (d.width - 1), 1 << d.frac
+    for label, v in obligations:
+        if v < -lim or v >= lim:
+            if label.endswith("argument"):
+                return f"the {label} is out of its domain"
+            return (f"a '{label}' is {v / one:.6g}, outside the word's "
+                    f"[{-lim / one:g}, {lim / one:g})")
+    for n, v in nxt.items():
+        lo, hi = iv[n]
+        if v < lo or v > hi:
+            return (f"{n} becomes {v / one:.6g}, outside "
+                    f"[{lo / one:g}, {hi / one:g}]")
+    return None
+
+
+def _replay(d, bounds_q, iv, regs, rhist, ticks):
+    """Run integer ticks from a state. Returns (tick, breach) at the first
+    broken obligation, or None."""
+    regs, rhist = dict(regs), dict(rhist)
+    for t, ins in enumerate(ticks):
+        obs, nxt = _eval_step_int(None, d, regs, rhist, ins, iv, bounds_q, "")
+        why = _breach(d, obs, nxt, iv)
+        if why:
+            return t, why
+        for n, dd in d.rdelay.items():
+            for j in range(dd, 1, -1):
+                rhist[(n, j)] = rhist[(n, j - 1)]
+            rhist[(n, 1)] = regs[n]
+        regs = nxt
+    return None
+
+
+def _reset(d):
+    regs = {n: sl._mask(sl._q(b, d.frac), d.width) for n, _, b in d.regs}
+    return regs, {(n, j): regs[n]
+                  for n, dd in d.rdelay.items() for j in range(1, dd + 1)}
+
+
+def _confirm(d, bounds_q, iv, model, start):
+    """A z3 model as a concrete, replayed counterexample -- or None when the
+    integers do not break where z3 said (it abstracts sin, exp, log, sqrt)."""
+    def val(v):
+        return v if isinstance(v, int) else \
+            model.eval(v, model_completion=True).as_long()
+    regs, rhist, ticks = start
+    regs = {k: val(v) for k, v in regs.items()}
+    rhist = {k: val(v) for k, v in rhist.items()}
+    ticks = [{k: val(v) for k, v in ins.items()} for ins in ticks]
+    hit = _replay(d, bounds_q, iv, regs, rhist, ticks)
+    if hit is None:
+        return None
+    one = 1 << d.frac
+    return {"state": {n: v / one for n, v in regs.items()},
+            "inputs": [{k: v / one for k, v in ins.items()
+                        if not isinstance(k, tuple)} for ins in ticks],
+            "breaks": hit[1]}
+
+
+def _from_reset(d, bounds_q, iv, cex, steps=400):
+    """Look for a run from reset that breaks the contract: the
+    counterexample's own inputs held, if there is one, then square waves
+    between the bounds.
+    Finding none proves nothing. Returns a dict or None."""
+    one = 1 << d.frac
+    lo = {p: b[0] for p, b in bounds_q.items()}
+    hi = {p: b[1] for p, b in bounds_q.items()}
+    tries = []
+    if isinstance(cex, dict):
+        last = {p: round(v * one) for p, v in cex["inputs"][-1].items()}
+        tries = [("the counterexample's input, held", last, last, 1)]
+    tries += [("every input at its upper bound", hi, hi, 1),
+              ("every input at its lower bound", lo, lo, 1)]
+    tries += [(f"inputs switching between their bounds every {h} step(s)",
+               hi, lo, h) for h in (1, 3, 10, 40)]
+    for said, a, b, hold in tries:
+        shown = [a if (t // hold) % 2 == 0 else b for t in range(steps)]
+        ticks = [{**u, **{(p, j): shown[t - j][p] if t >= j else 0
+                          for p, dd in d.sdelay.items()
+                          for j in range(1, dd + 1)}}
+                 for t, u in enumerate(shown)]
+        hit = _replay(d, bounds_q, iv, *_reset(d), ticks)
+        if hit:
+            return {"stream": said, "step": hit[0] + 1, "breaks": hit[1],
+                    "input": {p: v / one for p, v in shown[hit[0]].items()}}
+    return None
+
+
+def _answer(solver, bad, d, bounds_q, iv, start):
+    """Ask for a broken obligation: (PROVED | REFUTED | UNKNOWN |
+    ABSTRACT, evidence)."""
+    solver.add(z3.Or(*bad))
+    r = solver.check()
+    if r == z3.unsat:
+        return PROVED, None
+    if r != z3.sat:
+        return UNKNOWN, f"z3 gave no answer ({solver.reason_unknown()})"
+    cex = _confirm(d, bounds_q, iv, solver.model(), start)
+    if cex is None:
+        return ABSTRACT, ("z3's model does not break in exact integers: it "
+                          "uses a value the encoding only bounds")
+    return REFUTED, cex
+
+
 def _base_in_iv(d, iv) -> bool:
     w, f = d.width, d.frac
     for n, _, b in d.regs:
@@ -465,21 +595,18 @@ def _base_in_iv(d, iv) -> bool:
 
 
 def _z3_step(d, bounds_q, iv):
-    """1-tick induction: base in iv, and x_t in iv => wires fit & x_{t+1} in iv."""
+    """1-tick induction: base in iv, and x_t in iv => wires fit & x_{t+1} in iv.
+    Returns (PROVED | REFUTED | UNKNOWN, evidence)."""
     if not _base_in_iv(d, iv):
-        return False, "base case outside invariant"
+        return REFUTED, "base case outside invariant"
     lim = 1 << (d.width - 1)
-    s, obligations, nxt = _z3_system(d, bounds_q, iv)
+    s, obligations, nxt, start = _z3_system(d, bounds_q, iv)
     imm, bad = _bad_clauses(lim, obligations, nxt, iv)
     if imm:
-        return False, "constant overflow or out-of-invariant next state"
+        return REFUTED, "constant overflow or out-of-invariant next state"
     if not bad:
-        return True, None
-    s.add(z3.Or(*bad))
-    r = s.check()
-    if r == z3.unsat:
-        return True, None
-    return False, s.model() if r == z3.sat else "(unknown)"
+        return PROVED, None
+    return _answer(s, bad, d, bounds_q, iv, start)
 
 
 def _z3_two_step(d, bounds_q, iv):
@@ -491,9 +618,10 @@ def _z3_two_step(d, bounds_q, iv):
           step t+1 fits the word and x_{t+2} = F(x_{t+1}, u_{t+1}) in iv.
     By induction on t >= 0, every reachable state stays in iv and no
     intermediate wire overflows at any tick of any infinite stream.
+    Returns (PROVED | REFUTED | UNKNOWN, evidence).
     """
     if not _base_in_iv(d, iv):
-        return False, "base case outside invariant"
+        return REFUTED, "base case outside invariant"
     w, f = d.width, d.frac
     lim = 1 << (w - 1)
 
@@ -514,12 +642,12 @@ def _z3_two_step(d, bounds_q, iv):
     )
     imm_b, bad_b = _bad_clauses(lim, obs_b, r_b1, iv)
     if imm_b:
-        return False, "base step overflow"
+        return REFUTED, "base step overflow"
     if bad_b:
-        sb.add(z3.Or(*bad_b))
-        rb = sb.check()
-        if rb != z3.unsat:
-            return False, sb.model() if rb == z3.sat else "(unknown)"
+        verdict, why = _answer(sb, bad_b, d, bounds_q, iv,
+                               (r_reset, rh_reset, [ins_b0]))
+        if verdict != PROVED:
+            return verdict, why
 
     # (2) 2-tick inductive transition: t -> t+1 -> t+2
     si = z3.Solver()
@@ -553,14 +681,14 @@ def _z3_two_step(d, bounds_q, iv):
     for _, v in obs0:
         if isinstance(v, int):
             if v < -lim or v >= lim:
-                return False, "step t constant overflow"
+                return REFUTED, "step t constant overflow"
         else:
             si.add(v >= -lim, v < lim)
     for n, v in r1.items():
         lo, hi = iv[n]
         if isinstance(v, int):
             if v < lo or v > hi:
-                return False, f"step t constant leaves {n}"
+                return REFUTED, f"step t constant leaves {n}"
         else:
             si.add(v >= lo, v <= hi)
 
@@ -574,14 +702,10 @@ def _z3_two_step(d, bounds_q, iv):
     obs1, r2 = _eval_step_int(si, d, r1, rh1, ins1, iv, bounds_q, "t1")
     imm1, bad1 = _bad_clauses(lim, obs1, r2, iv)
     if imm1:
-        return False, "step t+1 constant overflow"
+        return REFUTED, "step t+1 constant overflow"
     if not bad1:
-        return True, None
-    si.add(z3.Or(*bad1))
-    ri = si.check()
-    if ri == z3.unsat:
-        return True, None
-    return False, si.model() if ri == z3.sat else "(unknown)"
+        return PROVED, None
+    return _answer(si, bad1, d, bounds_q, iv, (r0, rh0, [ins0, ins1]))
 
 
 def _z3_headroom_bits(d, bounds_q, iv) -> int:
@@ -594,7 +718,7 @@ def _z3_headroom_bits(d, bounds_q, iv) -> int:
     upper = min(lim - 1, _ival_max_abs(d, bounds_q, iv))
     if upper == 0:
         return w - 1
-    s, obligations, nxt = _z3_system(d, bounds_q, iv)
+    s, obligations, nxt, _ = _z3_system(d, bounds_q, iv)
     const_max = max(
         [max(abs(lo), abs(hi)) for lo, hi in iv.values()]
         + [abs(v) for _, v in obligations if isinstance(v, int)]
@@ -624,7 +748,11 @@ def _z3_headroom_bits(d, bounds_q, iv) -> int:
 
 def prove(sel_path, sidecar, consts, data_example=None):
     """Prove the no-overflow contract for one sidecar build. Returns a
-    report dict with status 'proved' | 'unprovable' | 'refused' | 'no-contract'."""
+    report dict with status 'proved' | 'unprovable' | 'unknown' | 'refused' |
+    'no-contract'. 'unknown' is z3 giving no answer, which is neither a
+    proof nor a rejection. An 'unprovable' that z3 decided carries its
+    'counterexample' to induction, and 'from_reset', a run that breaks the
+    contract from the reset state, when one was found."""
     fb = sidecar.get("formal")
     name = sidecar["name"]
     if not fb or "bounds" not in fb:
@@ -677,15 +805,28 @@ def prove(sel_path, sidecar, consts, data_example=None):
 
     induction_ticks = 1
     if iv is not None:
-        ok, cex = _z3_step(d, bounds_q, iv)
-        if not ok:
-            ok2, cex2 = _z3_two_step(d, bounds_q, iv)
-            if ok2:
-                ok, induction_ticks = True, 2
-            else:
+        one, cex = _z3_step(d, bounds_q, iv)
+        if one != PROVED:
+            # a run from reset that breaks the contract settles it: no
+            # induction can succeed, so z3 is not asked again
+            run = _from_reset(d, bounds_q, iv, cex)
+            if run is None:
+                two, cex2 = _z3_two_step(d, bounds_q, iv)
+                if two == PROVED:
+                    induction_ticks = 2
+                elif two == UNKNOWN:
+                    return {"name": name, "status": "unknown",
+                            "why": f"2-tick induction: {cex2}"}
+                else:
+                    cex = cex2
+                    run = _from_reset(d, bounds_q, iv, cex)
+            if induction_ticks == 1:
+                why = (run or cex)["breaks"] if run or isinstance(cex, dict) \
+                    else cex
+                cex = cex if isinstance(cex, dict) else None
                 return {"name": name, "status": "unprovable",
-                        "why": "z3 found counterexamples to 1-tick and "
-                               f"2-tick induction on the invariant: {cex2}"}
+                        "why": f"the invariant is not inductive: {why}",
+                        "counterexample": cex, "from_reset": run}
     else:
         seen_mul: set = set()
 
@@ -706,6 +847,7 @@ def prove(sel_path, sidecar, consts, data_example=None):
         M = max(max(abs(lo), abs(hi), 1 << f) for lo, hi in bounds_q.values())
         bases = {n: sl._mask(sl._q(b, f), w) for n, _, b in d.regs}
         lim = 1 << (w - 1)
+        undecided = None
         for k in range(0 if has_var_mul else 8):
             m = M << k
             if m >= lim:
@@ -715,28 +857,34 @@ def prove(sel_path, sidecar, consts, data_example=None):
                 {n: (min(bases[n], -m), max(bases[n], m)) for n in bases},
             ]
             for cand in cands:
-                ok, _ = _z3_step(d, bounds_q, cand)
-                if ok:
+                one, _ = _z3_step(d, bounds_q, cand)
+                if one == PROVED:
                     iv, induction_ticks = cand, 1
                     break
-                ok2, _ = _z3_two_step(d, bounds_q, cand)
-                if ok2:
+                two, why2 = _z3_two_step(d, bounds_q, cand)
+                if two == PROVED:
                     iv, induction_ticks = cand, 2
                     break
+                if two == UNKNOWN:
+                    undecided = why2
             if iv is not None:
                 break
 
     if iv is None:
-        return {"name": name, "status": "unprovable",
-                "why": f"the interval of '{diverged}' never closes under "
-                       "abs-sum (interval) reasoning -- either the "
-                       "register can truly drift under an adversarial "
-                       "in-range stream (a learner's weights, an "
-                       "integrator), or bounding it needs an invariant "
-                       "that carries correlations between registers, "
-                       "which intervals cannot; either way the honest "
-                       "guarantee stays the float-shadow check on the "
-                       "build's own stream"}
+        why = (f"the interval of '{diverged}' never closes under "
+               "abs-sum (interval) reasoning -- either the "
+               "register can truly drift under an adversarial "
+               "in-range stream (a learner's weights, an "
+               "integrator), or bounding it needs an invariant "
+               "that carries correlations between registers, "
+               "which intervals cannot; either way the honest "
+               "guarantee stays the float-shadow check on the "
+               "build's own stream")
+        if undecided:
+            return {"name": name, "status": "unknown",
+                    "why": f"{why}. z3 did not decide a candidate "
+                           f"invariant: {undecided}"}
+        return {"name": name, "status": "unprovable", "why": why}
 
     hbits = _z3_headroom_bits(d, bounds_q, iv)
     return {"name": name, "status": "proved",
