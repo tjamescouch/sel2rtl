@@ -67,8 +67,25 @@ jobs:
         with:
           node-version: 20
 
-      - name: Install Icarus Verilog (second simulator) and yosys (equivalence)
-        run: sudo apt-get update && sudo apt-get install -y iverilog yosys
+      # the version owaveform's own CI holds itself to, built the same way:
+      # apt's is older and sign-extends some shifts differently
+      - name: Cache Icarus Verilog 13.0
+        id: iverilog-cache
+        uses: actions/cache@v4
+        with:
+          path: /opt/iverilog-13.0
+          key: iverilog-v13_0-${{ runner.os }}
+
+      - name: Install Icarus Verilog 13.0 (second simulator) and yosys (equivalence)
+        run: |
+          sudo apt-get update && sudo apt-get install -y yosys
+          if [ "${{ steps.iverilog-cache.outputs.cache-hit }}" != "true" ]; then
+            sudo apt-get install -y autoconf gperf bison flex build-essential
+            git clone --depth 1 --branch v13_0 https://github.com/steveicarus/iverilog.git /tmp/iverilog
+            cd /tmp/iverilog && sh autoconf.sh && ./configure --prefix=/opt/iverilog-13.0
+            make -j"$(nproc)" && sudo make install
+          fi
+          echo "/opt/iverilog-13.0/bin" >> "$GITHUB_PATH"
 
       - name: Install sel, editable so the checks find its examples in the checkout
         run: pip install -e ./sel pillow z3-solver yowasp-yosys yowasp-nextpnr-ecp5
@@ -79,6 +96,7 @@ jobs:
       - name: the tools are here, and a missing one could not pass unnoticed
         run: |
           command -v iverilog yosys
+          iverilog -V 2>&1 | grep "^Icarus Verilog version 13\.0 "
           yosys -V
           python3 sel2rtl/src/check_tools.py
 
