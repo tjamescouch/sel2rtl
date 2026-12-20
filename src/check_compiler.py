@@ -722,6 +722,55 @@ def scopes_and_slopes(out):
           "the word and is proved as built")
 
 
+def wide_picks(out):
+    """A select's interval is its branches' hull, so top over many values
+    is bounded, and a design whose every wire's interval fits is proved
+    without asking z3. A truly overflowing word is still not proved, and
+    two gates that can both be open still add."""
+    rng = np.random.default_rng(20261220)
+    Wm = rng.normal(0.0, 1.0, (48, 16))
+    S = float(np.abs(Wm).sum(1).max())        # the largest |y| over x in [-1, 1]
+    path = out / "pick.sel"
+    path.write_text("pick(x) = concat(y, [top(y)])\n  where y = W x\n")
+    f = 10
+    sc = {"name": "pick", "eval": {"expr": "pick(x)", "output": "y"},
+          "streams": [{"name": "x", "size": 16}],
+          "float_check": {"call": "pick(x)", "max_error": 0.05},
+          "formal": {"bounds": {"x": [-1.0, 1.0]}}}
+    fits = int(np.ceil(np.log2(2 * S))) + 2 + f       # room for y_i - y_j too
+    start = time.perf_counter()
+    r = formal.prove(path, {**sc, "format": {"width": fits, "fraction": f}},
+                     {"W": Wm.tolist()})
+    assert r["status"] == "proved" and "interval" in r["claim"], r
+    assert time.perf_counter() - start < 20, "intervals alone should be quick"
+    small = rng.normal(0.0, 1.0, (6, 3))
+    S6 = float(np.abs(small).sum(1).max())
+    path.write_text("pick(x) = concat(y, [top(y)])\n  where y = W x\n")
+    narrow = int(np.floor(np.log2(S6))) + 1 + f      # S6 does not fit
+    r = formal.prove(path, {**sc, "streams": [{"name": "x", "size": 3}],
+                            "format": {"width": narrow, "fraction": f}},
+                     {"W": small.tolist()})
+    assert r["status"] != "proved", r
+    both = out / "both.sel"
+    both.write_text("f(x) = y\n  where y[0] = 0\n"
+                    "        y[t] = (select(x[t-1] > 0, x[t-1], 0)"
+                    " + select(x[t-1] > 0.5, x[t-1], 0)) + 0*y[t-1]\n")
+    sb = {"name": "both", "function": "f", "streams": ["x"],
+          "format": {"width": 12, "fraction": 8},
+          "float_check": {"call": "f(x)", "register": "y", "max_error": 0.05},
+          "formal": {"bounds": {"x": [0.0, 7.0]}}}       # 7 fits, 14 does not
+    r = formal.prove(both, sb, {})
+    assert r["status"] == "unprovable", r
+    # the register is always 0 in the reals, but 4x wraps inside the word:
+    # a wire overflows where no register does
+    both.write_text("f(x) = y\n  where y[0] = 0\n"
+                    "        y[t] = relu(0 - 4*x[t-1]) + 0*y[t-1]\n")
+    r = formal.prove(both, sb, {})
+    assert r["status"] == "unprovable", r
+    print("top over 48 values is proved by intervals alone; a narrow word, "
+          "two open gates and a wrapping wire are not proved")
+
+
 def main():
     check_milestone2_constructs()
     rng = random.Random(20261219)
@@ -730,6 +779,7 @@ def main():
         interleaving(rng)
         pipelining(rng, out)
         scopes_and_slopes(out)
+        wide_picks(out)
         root_unit()
         schedules(random.Random(20261220), out)
         arithmetic(out)
