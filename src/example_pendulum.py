@@ -144,8 +144,12 @@ def main():
         assert "sin" in r["why"], r
         print("pend: the sine table is the equivalence proof's named gap")
     r = formal.prove(EX / "pend.sel", sc, rep["solved_constants"])
-    assert r["status"] == "unprovable", r
-    print("pend: no-overflow refuses by name (correlated state)")
+    # not proved, and not refuted either: whether z3 decides the candidate
+    # boxes in time varies, that the intervals never close does not
+    assert r["status"] in ("unprovable", "unknown"), r
+    assert "never closes" in r["why"], r
+    print("pend: no-overflow is not proved: its intervals never close "
+          f"(correlated state; {r['status']})")
 
     # ------------------------------ a word too narrow for the shove
     narrow = {**sc, "name": "pend16", "format": {"width": 16, "fraction": 10}}

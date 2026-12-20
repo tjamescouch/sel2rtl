@@ -1,6 +1,6 @@
 -- router.sel's pool on 8 positions of 4 dims, blocks of 2, so
 -- the last positions choose among three whole blocks. The masks,
--- rms and the whole where-block are router.sel's own text (asserted by
+-- rms and the whole where-block are router.sel's own code (asserted by
 -- example_router.py); only the sizes differ, and the learned matrices
 -- arrive as data.
 

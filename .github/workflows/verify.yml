@@ -193,7 +193,7 @@ jobs:
           python3 sel2rtl/examples/grid/check_derived.py
           git -C sel2rtl diff --exit-code examples/grid/
 
-      - name: compile and verify every example in sel/examples/files (0 skips)
+      - name: one checked build per file in sel/examples/files
         run: python3 sel2rtl/src/check_sel_examples.py --out-dir sel2rtl/out/sel_examples
         env:
           SEL2RTL_REQUIRE_ICARUS: "1"

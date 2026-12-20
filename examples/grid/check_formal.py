@@ -3,9 +3,13 @@
      lmp5 (Q9.15, [0, 100] cap), and lmp14 (Q9.15, [0, 100] cap).
   2. Proves the delayed 2-register dispatch14 design via 2-tick induction
      on the compiled op graph (where 1-tick induction fails).
-  3. Falsifiability: asserts a too-tight box and a planted step-size bug
-     BOTH fail on dispatch14 (no-delay and 2-tick delayed) and on lmp5/lmp14,
-     and that Q8.16 (without the Q9.15 range bit) fails on capped lmp5/lmp14.
+  3. Falsifiability: a too-tight box and a planted step-size bug BOTH fail
+     on dispatch14 (no-delay and 2-tick delayed) and on lmp5/lmp14, and a
+     Q4.20 word is too narrow for dcflow5's line flows. Each rejection must
+     come with a run from reset that really breaks the contract, printed
+     here; z3 giving no answer is a failure of this script, not a rejection.
+     (lmp5/lmp14 have no such format: Q8.16 is proved safe below, and Q7.17
+     cannot hold the 100 $/MWh cap, which is refused before z3 is asked.)
   4. Non-interference: verifies the 100 $/MWh cap strictly exceeds every
      certified optimal dual across +-100 MW on pjm5q and feasible ieee14c.
 
@@ -36,6 +40,22 @@ from cases import CASES  # noqa: E402
 def _prove_grid(stem: str, sel_name: str) -> dict:
     sc = json.loads((HERE / f"{stem}.json").read_text())
     return formal.prove(HERE / sel_name, sc, dict(sc["constants"]))
+
+
+# a limit, not a budget: over 16 random seeds the Q8.16 proofs below took
+# 8 to 60 s on an M-series laptop
+formal.Z3_TIMEOUT_MS = 300_000
+
+
+def rejected(what: str, sel_path: pathlib.Path, sc: dict) -> None:
+    """The contract must fail, shown by a concrete run from reset."""
+    r = formal.prove(sel_path, sc, dict(sc["constants"]))
+    assert r["status"] == "unprovable", (what, r)
+    run = r.get("from_reset")
+    assert run, f"{what}: rejected, but with no run from reset: {r}"
+    at = ", ".join(f"{k}={v:g}" for k, v in run["input"].items())
+    print(f"REJECTED {what}: {run['breaks']} at step {run['step']} from "
+          f"reset ({at}; {run['stream']})")
 
 
 def check_cap_noninterference() -> None:
@@ -80,16 +100,9 @@ def check_two_tick_and_falsifiability() -> None:
     sc14 = json.loads((HERE / "dispatch14.json").read_text())
     tight14 = {**sc14, "formal": {**sc14["formal"],
                                   "invariant": {"lam": [0.0, 38.0]}}}
-    rt = formal.prove(HERE / "dispatch14.sel", tight14,
-                      dict(sc14["constants"]))
-    assert rt["status"] == "unprovable", rt
-
-    bug14_c = {**sc14["constants"], "alpha": 10.0}
-    rb = formal.prove(HERE / "dispatch14.sel",
-                      {**sc14, "constants": bug14_c}, bug14_c)
-    assert rb["status"] == "unprovable", rb
-    print("dispatch14 (no-delay): too-tight box [0, 38] and planted "
-          "alpha=10.0 bug both rejected by z3")
+    rejected("dispatch14, box [0, 38]", HERE / "dispatch14.sel", tight14)
+    rejected("dispatch14, alpha=10", HERE / "dispatch14.sel",
+             {**sc14, "constants": {**sc14["constants"], "alpha": 10.0}})
 
     # 3. Delayed 2-register dispatch14 on compiled op graph:
     #    1-tick induction FAILS (loses g[t-1] = G(lam[t-2]) link),
@@ -117,8 +130,8 @@ def check_two_tick_and_falsifiability() -> None:
                for i in range(c14.n_gen)},
         }
         bq = {"dload": (sl._q(-1.0, 16), sl._q(1.0, 16))}
-        ok1, _ = formal._z3_step(d_del, bq, iv_del)
-        assert not ok1, "1-tick induction unexpectedly closed delayed loop"
+        one, why = formal._z3_step(d_del, bq, iv_del)
+        assert one == formal.REFUTED, (one, why)
 
         del_sc = {
             **sc14,
@@ -140,26 +153,21 @@ def check_two_tick_and_falsifiability() -> None:
                 "invariant": {"lam": [0.0, 38.0], "g": [0.0, pmax_max]},
             },
         }
-        assert formal.prove(dp, del_tight, del_consts)["status"] == "unprovable"
+        rejected("dispatch14 delayed, box [0, 38]", dp, del_tight)
 
         # Planted step-size bug alpha = 2.5 on 2-tick delayed build must fail
-        del_bug_c = {**del_consts, "alpha": 2.5}
-        assert formal.prove(
-            dp, {**del_sc, "constants": del_bug_c}, del_bug_c
-        )["status"] == "unprovable"
-        print("dispatch14 (delayed 2-reg): 1-tick fails, 2-tick PROVES "
-              "[0, 44], and rejects too-tight [0, 38] + planted alpha=2.5")
+        rejected("dispatch14 delayed, alpha=2.5", dp,
+                 {**del_sc, "constants": {**del_consts, "alpha": 2.5}})
+        print("dispatch14 (delayed 2-reg): 1-tick induction fails "
+              f"({why['breaks']}), 2-tick PROVES [0, 44]")
 
-    # 4. Falsifiability on capped congested builds (lmp5, lmp14):
-    #    - Q8.16 (too narrow for intermediate bus-price wires at cap=100) fails
-    #    - too-tight box [0, 20] fails
-    #    - planted step-size bug beta = 100.0 (intermediate wire overflow) fails
+    # 4. Falsifiability on the capped congested builds: a too-tight box
+    #    [0, 20] and a planted step size beta = 100 (a wire overflows) fail.
+    #    Q8.16 does hold them, by 2-tick induction: Q9.15 is a margin here,
+    #    not a necessity.
     for stem in ("lmp5", "lmp14"):
         sc_l = json.loads((HERE / f"{stem}.json").read_text())
         sel_p = HERE / f"{stem}.sel"
-        q816 = {**sc_l, "format": {"width": 24, "fraction": 16}}
-        assert formal.prove(sel_p, q816, dict(sc_l["constants"]))["status"] == "unprovable"
-
         tight_l = {
             **sc_l,
             "formal": {
@@ -168,17 +176,41 @@ def check_two_tick_and_falsifiability() -> None:
                               "mum": [0.0, 20.0]},
             },
         }
-        assert formal.prove(sel_p, tight_l, dict(sc_l["constants"]))["status"] == "unprovable"
+        rejected(f"{stem}, box [0, 20]", sel_p, tight_l)
+        rejected(f"{stem}, beta=100", sel_p,
+                 {**sc_l, "constants": {**sc_l["constants"], "beta": 100.0}})
+        q816 = formal.prove(
+            sel_p, {**sc_l, "format": {"width": 24, "fraction": 16}},
+            dict(sc_l["constants"]))
+        assert q816["status"] == "proved", (stem, q816)
+        print(f"PROVED {stem} in Q8.16 too ({q816['induction_ticks']}-tick z3)")
 
-        bug_l_c = {**sc_l["constants"], "beta": 100.0}
-        assert formal.prove(
-            sel_p, {**sc_l, "constants": bug_l_c}, bug_l_c
-        )["status"] == "unprovable"
-        print(f"{stem}: rejects Q8.16 intermediate wrap, too-tight [0, 20] "
-              "box, and planted beta=100.0 overflow")
+    # 5. A format that is too narrow: dcflow5's flows pass 8 p.u. within
+    #    its injection bounds. The bounds and the box are drawn just inside
+    #    Q4.20's [-8, 8), so the word itself is what fails.
+    sc5 = json.loads((HERE / "flow5.json").read_text())
+    rejected("dcflow5 in Q4.20", HERE / "flow5.sel",
+             {**sc5, "format": {"width": 24, "fraction": 20},
+              "formal": {"bounds": {"inj": [-7.99, 7.99]},
+                         "invariant": {"f": [-7.99, 7.99]}}})
+
+
+def check_timeout_is_unknown() -> None:
+    """Out of time is its own answer, on a build that is in fact safe."""
+    sc = json.loads((HERE / "lmp5.json").read_text())
+    limit, formal.Z3_TIMEOUT_MS = formal.Z3_TIMEOUT_MS, 1
+    try:
+        r = formal.prove(HERE / "lmp5.sel",
+                         {**sc, "format": {"width": 24, "fraction": 16}},
+                         dict(sc["constants"]))
+    finally:
+        formal.Z3_TIMEOUT_MS = limit
+    assert r["status"] == "unknown" and "no answer" in r["why"], r
+    print(f"lmp5 in Q8.16 with 1 ms for z3: {r['status']} ({r['why']})")
 
 
 def main() -> None:
+    check_timeout_is_unknown()
     check_cap_noninterference()
     check_two_tick_and_falsifiability()
     print("\nall four grid builds proved overflow-free; 2-tick induction and "

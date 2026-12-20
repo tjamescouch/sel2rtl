@@ -13,7 +13,8 @@ Each real function is built from router.sel itself, as
 docs/slice_survey.md's row says. A small version is built and refereed like attn4: SEL evaluates
 the same source on every clock's sequence and every output register is
 compared, and Icarus holds the netlist to the integer reference. Its
-masks, rms and where-block are asserted to be router.sel's own text.
+masks, rms and where-block are asserted to parse to router.sel's own
+trees.
 
 The bound, 0.01, is over the worst of 600 random sequences per build in
 Q6.12: 0.0052 for pool8, 0.0071 for route8. The error comes from rms of
@@ -50,20 +51,48 @@ def _load(name):
     return m
 
 
-def _between(text, start, end):
-    i = text.index(start)
-    return text[i:text.index(end, i)].strip()
+SHARED = ("pos", "M", "Mf", "Mc", "has_c", "in_b", "Mw", "rms")
 
 
-def same_text(small, fn):
+def _defs(text):
+    """{name: definition}, parsed: comments and spacing are not in it."""
+    defs = [d for d in sl.parse(text) if hasattr(d, "name")]
+    out = {d.name: d for d in defs}
+    assert len(out) == len(defs), "a name is defined twice"
+    return out
+
+
+def differs(real_src, mine_src, small, fn):
+    """Names whose definitions are not the same tree in both programs: the
+    masks, rms, and everything inside the function. Its header is not
+    compared: router.sel's declares the matrices that arrive here as data."""
+    real, mine = _defs(real_src), _defs(mine_src)
+    out = [n for n in SHARED if real[n] != mine[n]]
+    r, m = real[fn], mine[small]
+    if r.body.params != m.params or r.body.body != m.body:
+        out.append(fn)
+    if [d.name for d in r.where] != [d.name for d in m.where]:
+        out.append(f"{fn}'s where-names")
+    return out + [f"{fn}.{a.name}" for a, b in zip(r.where, m.where) if a != b]
+
+
+def same_trees(small, fn):
     """The small build's masks, rms and where-block are router.sel's."""
     src, mine = ROUTER.read_text(), (EX / f"{small}.sel").read_text()
-    for start, end in (("M[i, j]    =", "\n\n"), ("rms(x) =", "\n")):
-        assert _between(src, start, end) == _between(mine, start, end), start
-    real = src[src.index(f"\n{fn}(dm, dk)"):]
-    ours = mine[mine.index(f"\n{small}(xs)"):] + "\n\n"
-    assert _between(real, "\n  where", "\n\n") == \
-        _between(ours, "\n  where", "\n\n"), fn
+    bad = differs(src, mine, small, fn)
+    assert not bad, f"{small}.sel differs from router.sel in {bad}"
+
+    # a comment and spacing change nothing; one operator does, in a mask,
+    # in rms and in the where-block
+    def swap(old, new):
+        assert mine.count(old) == 1, (small, old)
+        return differs(src, mine.replace(old, new), small, fn)
+    assert swap("pos[i]) > 0)\nMf", "pos[i])   >  0)  -- causal\nMf") == []
+    assert swap("pos[i]) > 0)\nMf", "pos[i]) >= 0)\nMf") == ["M"]
+    assert swap("mean(x^2) + 1e-6", "mean(x^2) - 1e-6") == ["rms"]
+    assert swap("xs[i] + yf[i] + yc[i]", "xs[i] + yf[i] - yc[i]") == [f"{fn}.y"]
+    print(f"{small}.sel has router.sel's own masks, rms and {fn} where-block "
+          "(as parsed); an operator changed in any of them is caught")
 
 
 def survey_row(fn, survey):
@@ -159,7 +188,7 @@ def main():
     survey_row("dense", survey)
     for fn in ("pool", "route"):
         survey_row(fn, survey)
-        same_text(f"{fn}8", fn)
+        same_trees(f"{fn}8", fn)
         build_small(f"{fn}8", fin, np.random.default_rng(22))
     refusals()
     tools.closing("the router's pool and route compile from their own "
