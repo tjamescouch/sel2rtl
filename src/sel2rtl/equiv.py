@@ -451,6 +451,14 @@ class _Clock:
                 "den": mag(vb), "neg": bit, "zero": zero,
                 "cnt": _bv(n - j, n.bit_length())}, mag(va)
 
+    def root(self, A, a, j):
+        """The root unit's registers j bits into the root of a."""
+        B = self.p.root_clocks()
+        return {"rn": self.sym(f"rn{a}_{j}", 2 * B),
+                "rq": self.sym(f"rq{a}_{j}", B),
+                "rr": self.sym(f"rr{a}_{j}", B + 1),
+                "rc": _bv(B - j, B.bit_length())}
+
     def state(self, A, s) -> list[tuple]:
         """The datapath registers that hold something, with their values. A
         memory word is ((address,), value)."""
@@ -472,6 +480,8 @@ class _Clock:
             if s["div"][i]:
                 out += [(f"{reg}{i}", val) for reg, val in
                         self.div(A, *s["div"][i])[0].items()]
+        if s["root"]:
+            out += list(self.root(A, *s["root"]).items())
         out += [((a,), self.v(A, i)) for a, i in s["mem"].items()]
         out += [(f"o{o}", self.v(A, i)) for o, i in s["o"].items()]
         return out
@@ -501,6 +511,12 @@ class _Clock:
             if not self.table:       # the model's table unit, not built here
                 return None
             e = f"(select elut {self.index(args[0])})"
+        elif op == "sqrt":
+            B = p.root_clocks()
+            r = self.root(A, args[0], B)
+            up = f"(bvugt {r['rr']} (concat #b0 {r['rq']}))"
+            q = f"((_ zero_extend {w - B}) {r['rq']})" if w > B else r["rq"]
+            e = f"(bvadd {q} (ite {up} {_bv(1, w)} {zero}))"
         elif op == "div":
             r, _ = self.div(A, *args, p.div_clocks())
             q = f"((_ extract {w - 1} 0) {r['nq']})"
@@ -544,6 +560,19 @@ class _Clock:
                 q, _ = self.div(A, a, b, j - 1)
                 out += _quotient_bit(q["nq"], q["rem"], r["den"],
                                      r["nq"], r["rem"], nb, w)
+        if n["root"] and n["root"] != s["root"]:
+            a, j = n["root"]
+            B, r, va = p.root_clocks(), self.root(A, a, j), self.v(A, a)
+            if j == 0:
+                num = (f"((_ zero_extend {2 * B - w}) (ite (bvsgt {va} "
+                       f"{_bv(0, w)}) {va} {_bv(0, w)}))")
+                out += [f"(= {r['rn']} (bvshl {num} {_bv(f, 2 * B)}))",
+                        f"(= {r['rq']} {_bv(0, B)})",
+                        f"(= {r['rr']} {_bv(0, B + 1)})"]
+            else:
+                q = self.root(A, a, j - 1)
+                out += _root_bit(q["rn"], q["rq"], q["rr"],
+                                 r["rn"], r["rq"], r["rr"], B)
         return out
 
 
@@ -556,6 +585,17 @@ def _quotient_bit(nq, rem, den, nq2, rem2, nb, w):
             f"{m})))",
             f"(= {nq2} (concat ((_ extract {nb - 2} 0) {nq}) "
             f"(ite {ge} #b1 #b0)))"]
+
+
+def _root_bit(rn, rq, rr, rn2, rq2, rr2, B):
+    """Bring down two bits and try the next bit of the root."""
+    m = f"(concat {rr} ((_ extract {2 * B - 1} {2 * B - 2}) {rn}))"
+    t = f"(concat #b0 {rq} #b01)"
+    ge = f"(bvuge {m} {t})"
+    return [f"(= {rn2} (concat ((_ extract {2 * B - 3} 0) {rn}) #b00))",
+            f"(= {rq2} (concat ((_ extract {B - 2} 0) {rq}) "
+            f"(ite {ge} #b1 #b0)))",
+            f"(= {rr2} ((_ extract {B} 0) (ite {ge} (bvsub {m} {t}) {m})))"]
 
 
 def _z3(text: str, seconds: int = 300) -> list[str]:
@@ -598,6 +638,49 @@ def prove_divider(w: int, f: int) -> str:
 (check-sat)
 """
     got = [_z3(q, 60)[-1] for q in (whole, regs)]
+    return "unsat" if got == ["unsat", "unsat"] else " / ".join(got)
+
+
+def prove_root(w: int, f: int) -> str:
+    """The root unit's q is the whole part of sqrt(n), for every n it can
+    hold, and r = n - q * q. By induction over the bits taken so far, N of
+    them: N = q * q + r with 0 <= r <= 2q, which is what makes q that root.
+    Q stands for q * q, so the step is linear. Returns z3's word."""
+    B = (w + f) // 2
+    whole = """(declare-const N Int)(declare-const q Int)(declare-const Q Int)
+(declare-const r Int)(declare-const two Int)
+(assert (and (= N (+ Q r)) (<= 0 q) (<= 0 r) (<= r (* 2 q))))
+(assert (and (<= 0 two) (<= two 3)))
+(define-fun m () Int (+ (* 4 r) two))
+(define-fun t () Int (+ (* 4 q) 1))
+(define-fun q2 () Int (+ (* 2 q) (ite (>= m t) 1 0)))
+(define-fun Q2 () Int (+ (* 4 Q) (ite (>= m t) t 0)))
+(define-fun r2 () Int (ite (>= m t) (- m t) m))
+(assert (not (and (= (+ (* 4 N) two) (+ Q2 r2)) (<= 0 r2) (<= r2 (* 2 q2)))))
+(check-sat)
+"""
+    # the registers hold those integers: a q that still has room for its next
+    # bit, and no bit of the remainder lost
+    eqs = " ".join(_root_bit("rn", "rq", "rr", "rn2", "rq2", "rr2", B))
+    k = B + 4
+    up = lambda x, n: f"((_ zero_extend {k - n}) {x})"  # noqa: E731
+    two = up(f"((_ extract {2 * B - 1} {2 * B - 2}) rn)", 2)
+    q, r = up("rq", B), up("rr", B + 1)
+    m = f"(bvadd (bvshl {r} {_bv(2, k)}) {two})"
+    t = f"(bvadd (bvshl {q} {_bv(2, k)}) {_bv(1, k)})"
+    regs = f"""(declare-const rn (_ BitVec {2 * B}))(declare-const rn2 (_ BitVec {2 * B}))
+(declare-const rq (_ BitVec {B}))(declare-const rq2 (_ BitVec {B}))
+(declare-const rr (_ BitVec {B + 1}))(declare-const rr2 (_ BitVec {B + 1}))
+(assert (and {eqs} (bvule {r} (bvshl {q} {_bv(1, k)}))
+  (= ((_ extract {B - 1} {B - 1}) rq) #b0)))
+(assert (not (and
+  (= {up('rr2', B + 1)} (ite (bvuge {m} {t}) (bvsub {m} {t}) {m}))
+  (= {up('rq2', B)} (bvadd (bvshl {q} {_bv(1, k)})
+     (ite (bvuge {m} {t}) {_bv(1, k)} {_bv(0, k)})))
+  (= ((_ extract {2 * B - 1} 2) rn2) ((_ extract {2 * B - 3} 0) rn)))))
+(check-sat)
+"""
+    got = [_z3(x, 60)[-1] for x in (whole, regs)]
     return "unsat" if got == ["unsat", "unsat"] else " / ".join(got)
 
 
@@ -649,7 +732,7 @@ def prove_scheduled(name: str, verilog: str, p, jobs: int = 4) -> dict:
         return go
 
     for op in ("add", "sub", "mul", "relu", "step", "floor", "zgate", "exp",
-               "div"):
+               "div", "sqrt"):
         setattr(Logged, op, logged(op))
 
     d, w, f = p.d, p.d.width, p.d.frac
@@ -734,6 +817,8 @@ def prove_scheduled(name: str, verilog: str, p, jobs: int = 4) -> dict:
         answers = list(pool.map(ask, run))
     if p.dividers:
         answers.append(("the divider", prove_divider(w, f)))
+    if p.roots:
+        answers.append(("the root unit", prove_root(w, f)))
     out = {"name": name, "clocks": p.clocks, "questions": len(answers)}
     wrong = [f"{c}: {a}" for c, a in answers if a == "sat"]
     open_ = [f"{c}: {a}" for c, a in answers

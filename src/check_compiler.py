@@ -153,6 +153,29 @@ def pipelining(rng, out):
 
 
 # --------------------------------------------------------------- schedules
+def root_unit():
+    """The shared square root, with each way it could go wrong."""
+    d = read("f(a) = y where y[0] = 0\n"
+             "  y[t] = sqrt(a[t-1]*a[t-1] + 0.5) + a[t-1] / sqrt(a[t-2]*a[t-2] + 0.5)",
+             ["a"], 18, 11)
+    p = schedule.plan(d, {"multipliers": 1, "dividers": 1})
+    v = sl.emit_scheduled(p)
+    ok = equiv.prove_scheduled(d.name, v, p)
+    if not tools.proof(ok, "proved"):
+        return
+    faults = {"never rounds up": ("? 18'd1 : 18'd0);", "? 18'd0 : 18'd0);"),
+              "rounds a tie up": ("(rr > {1'b0, rq})", "(rr >= {1'b0, rq})"),
+              "wrong trial": ("rq, 2'b01}", "rq, 2'b00}"),
+              "wrong compare": ("rm >= rt", "rm > rt"),
+              "root of a negative": ("(g > 18'sd0) ? g : 18'sd0;", "g;")}
+    for what, (old, new) in faults.items():
+        assert v.count(old) == 1, what
+        bad = equiv.prove_scheduled(d.name, v.replace(old, new), p)
+        assert bad["status"] == "FAILED", (what, bad)
+    print(f"schedules: the square root unit is proved, and {len(faults)} "
+          "faults planted in it are caught")
+
+
 def schedules(rng, out):
     """Any program on shared units gives the integers of its op graph: by the
     rows alone for every program, and for some as Verilog, in Icarus and by
@@ -160,7 +183,8 @@ def schedules(rng, out):
     extra = [
         "a[t-1] / (b[t-2]*b[t-2] + 0.5)", "0.2 * exp(a[t-1] - z[t-1])",
         "0.1 * (b[t-1] > y[t-1])", "clip(a[t-2], -0.4, 0.4) * z[t-1]",
-        "0.1 * max(a[t-1], z[t-1]) / (1 + abs(y[t-1]))"]
+        "0.1 * max(a[t-1], z[t-1]) / (1 + abs(y[t-1]))",
+        "0.2 * sqrt(a[t-1]*a[t-1] + 0.1)"]
     kinds, hardware = set(), []
     for i in range(200):
         body = random_program(rng).split("\n")
@@ -191,6 +215,7 @@ def schedules(rng, out):
         if i % 20 == 0:
             hardware.append((p, emit_bench(out, f"s{i}", p, want, data, T)))
     assert kinds == {"multipliers", "dividers"}, kinds
+    assert sum(p.roots for p, _ in hardware) > 1
 
     def judge(job):
         p, v = job
@@ -645,6 +670,7 @@ def main():
         out = pathlib.Path(td)
         interleaving(rng)
         pipelining(rng, out)
+        root_unit()
         schedules(random.Random(20261220), out)
         arithmetic(out)
         own_names(out)

@@ -4302,6 +4302,32 @@ def emit_scheduled(p) -> str:
         if i == 0:
             L += [f"  wire [{w - 1}:0] absg = {mag('g')};",
                   f"  wire [{w - 1}:0] absh = {mag('h')};"]
+    if p.roots:
+        # the root of g << F, one bit a clock from two bits of it; what is
+        # left over then says which way to round
+        B = p.root_clocks()
+        kb = B.bit_length()
+        pad = 2 * B - (w - 1) - f
+        L += [f"  reg [{2 * B - 1}:0] rn;", f"  reg [{B - 1}:0] rq;",
+              f"  reg [{B}:0] rr;", f"  reg [{kb - 1}:0] rc;",
+              f"  wire [{w - 1}:0] rg = (g > {w}'sd0) ? g : {w}'sd0;",
+              f"  wire [{B + 2}:0] rm = {{rr, rn[{2 * B - 1}:{2 * B - 2}]}};",
+              f"  wire [{B + 2}:0] rt = {{1'b0, rq, 2'b01}};",
+              "  wire rb = rm >= rt;",
+              f"  wire [{B + 2}:0] rd = rb ? (rm - rt) : rm;",
+              f"  wire [{w - 1}:0] rv = rq + ((rr > {{1'b0, rq}}) ? "
+              f"{w}'d1 : {w}'d0);"]
+        load = ([f"{pad}'d0"] if pad else []) + [f"rg[{w - 2}:0]"] \
+            + ([f"{f}'d0"] if f else [])
+        clocked += ["    if (u_rs) begin", f"      rn <= {{{', '.join(load)}}};",
+                    f"      rq <= {B}'d0;", f"      rr <= {B + 1}'d0;",
+                    f"      rc <= {kb}'d{B};",
+                    f"    end else if (rc != {kb}'d0) begin",
+                    f"      rn <= {{rn[{2 * B - 3}:0], 2'b00}};",
+                    f"      rq <= {{rq[{B - 2}:0], rb}};",
+                    f"      rr <= rd[{B}:0];", f"      rc <= rc - {kb}'d1;",
+                    "    end"]
+        choose.append((p.sel("root"), "rv"))
     choose.append((p.sel("load"), "load"))
 
     sb = dict(p.layout)["ws"]
