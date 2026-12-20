@@ -1,0 +1,8 @@
+{
+ "name": "xor_net",
+ "eval": {"expr": "xor(x)", "output": "y"},
+ "streams": [{"name": "x", "size": 2}],
+ "format": {"width": 18, "fraction": 12},
+ "float_check": {"call": "xor(x)", "max_error": 0.01},
+ "formal": {"bounds": {"x": [-1.0, 1.0]}}
+}

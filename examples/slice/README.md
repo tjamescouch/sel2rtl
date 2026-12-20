@@ -106,6 +106,10 @@ norm, relu MLP, residual, readout. Its weights are not in `block4.json`:
 `example_block_sel.py` passes the ones `example_block.py` trained, so the
 build can be held to the hand-written `block4`.
 
+`head.sel` (one query), `pairs.sel` (self-attention with a readout) and
+`xor.sel` (a small ReLU network) work the same way: `example_attention.py`,
+`example_pairs.py` and `example_xor.py` train them and pass the weights.
+
 ## The router: helpers, a second index set, and real masks
 
 `pool8.sel` and `route8.sel` are `router.sel`'s pool and route on 8

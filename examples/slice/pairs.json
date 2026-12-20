@@ -1,0 +1,9 @@
+{
+ "name": "pair_attn",
+ "function": "pairs",
+ "streams": [{"name": "xs", "size": 16}],
+ "map": {"input": "xs", "length": 4, "dim": 4},
+ "format": {"width": 20, "fraction": 13},
+ "schedule": {"multipliers": 1, "dividers": 1},
+ "float_check": {"call": "pairs(xs)", "register": "y", "max_error": 0.02}
+}

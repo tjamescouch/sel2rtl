@@ -761,12 +761,7 @@ def prove(sel_path, sidecar, consts, data_example=None):
     src = sel_path.read_text()
     fmt = sidecar["format"]
     w, f = int(fmt["width"]), int(fmt["fraction"])
-    if "map" in sidecar:
-        d = sl.read_map_function(src, sidecar["function"], sidecar["map"],
-                                 consts, w, f, name)
-    else:
-        d = sl.read_function(src, sidecar["function"], sidecar["streams"],
-                             consts, w, f, name)
+    d = sl.read_design(src, {**sidecar, "constants": consts})
     bounds_q = {}
     for sdecl in sidecar["streams"]:
         nm, size = sl._stream_decl(sdecl)
@@ -775,7 +770,8 @@ def prove(sel_path, sidecar, consts, data_example=None):
         if size is None:
             bounds_q[nm] = qb
         else:
-            for e in range(size):
+            for e in range(math.prod(size) if isinstance(size, (list, tuple))
+                           else size):
                 bounds_q[sl._elem(nm, e)] = qb
 
     inv_q = None

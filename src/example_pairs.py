@@ -1,9 +1,8 @@
 """Self-attention to RTL: runtime QK^T. SEL trains a full S x S attention
 head on a pairing task -- tokens come in +/-p pairs and each token must
-attend to its partner -- and the head compiles to Q5.11 Verilog where the
-score matrix is sixteen runtime-by-runtime dot products (no weight folding
-possible), four row softmaxes share one exp LUT, and one restoring divider
-is time-multiplexed across the rows.
+attend to its partner -- and slice compiles the head from
+examples/slice/pairs.sel: sixteen products of runtime values, on a schedule
+of one multiplier and one divider.
 
 The task is chosen because dot-product attention solves it *exactly*: with
 features (p, p^2, 1), the score q_i . k_j can realize -(p_i + p_j)^2, which
@@ -14,6 +13,9 @@ Under the cap, sharpness is bounded; the trained head identifies the
 partner on ~86% of holdout tokens, every miss is a near-tie (winner vs
 runner-up score gap < 1.5), and the mean attention weight on the true
 partner is ~0.69.
+
+int_forward is an integer model of the same head written by hand. It shares
+no code with slice, so the two must only agree within the sidecar's bound.
 """
 import json
 import pathlib
@@ -22,7 +24,10 @@ import sys
 import numpy as np
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "sel" / "src"))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import sel
+from sel2rtl import equiv, tools
+from sel2rtl import slice as sl
 
 here = pathlib.Path(__file__).resolve().parent
 out_dir = here.parent / "out"
@@ -96,7 +101,7 @@ assert rmse < 0.30 and rmse < base / 1.9
 assert miss_gap < 1.5                    # never confidently wrong
 assert float(np.abs(sc).max()) < 16.0    # Q5.11 carries every score
 
-# ------------------------------------ 2. exact fixed-point mirror (Q5.11)
+# ------------------------------------ 2. an integer model by hand (Q5.11)
 UQS = np.rint(Uq / np.sqrt(3.0) * SC_UNIT).astype(np.int64)   # fold 1/sqrt(d)
 WKQ = np.rint(Wk * SC_UNIT).astype(np.int64)
 WVQ = np.rint(WV * SC_UNIT).astype(np.int64)
@@ -106,7 +111,7 @@ LUT_LO_Q = int(LUT_LO * SC_UNIT)
 
 
 def int_forward(xq):
-    """xq: [S, NF] ints. Mirrors the RTL exactly."""
+    """xq: [S, NF] ints, in Q5.11."""
     q = [[int(sum(int(UQS[f, d]) * int(xq[i, f]) for f in range(NF))) >> FRAC
           for d in range(DH)] for i in range(S)]
     k = [[int(sum(int(WKQ[d, f]) * int(xq[j, f]) for f in range(NF))) >> FRAC
@@ -130,183 +135,43 @@ def int_forward(xq):
     return outs
 
 
-T_TESTS = 6
-tests = make(123, T_TESTS)[0]
-tests_q = np.rint(tests * SC_UNIT).astype(np.int64)
-refs = []
-for i, seq in enumerate(tests_q):
-    outs = int_forward(seq)
-    refs.append({"sample": i, "outs": outs})
-fx = np.array([r["outs"] for r in refs]) / SC_UNIT
-sc_t = np.einsum("nsd,ntd->nst", tests @ Uq, tests @ Wk.T) / np.sqrt(3.0)
-At = np.exp(sc_t - sc_t.max(-1, keepdims=True)); At /= At.sum(-1, keepdims=True)
-fl = np.einsum("nst,nt->ns", At, tests @ WV)
-qgap = float(np.max(np.abs(fx - fl)))
-print(f"fixed vs float on test sequences: max gap {qgap:.4f}")
-assert qgap < 0.02
-
-# ------------------------------------------------------ 3. emit the Verilog
-def fmt(v: int) -> str:
-    v = int(v)
-    return f"-32'sd{-v}" if v < 0 else f"32'sd{v}"
+# ------------------------------------- 3. the same head, compiled by slice
+EX = here.parent / "examples" / "slice"
+sc_ = json.loads((EX / "pairs.json").read_text())
+sc_["constants"] = {"Wq": Uq.T.tolist(), "Wk": Wk.tolist(), "wv": WV.tolist()}
+NAME, BOUND = sc_["name"], sc_["float_check"]["max_error"]
+Xt_, fl = Fh[:200], pred[:200]
+flat = Xt_.reshape(len(Xt_), -1)
+rep = sl.build(EX / "pairs.sel", sc_, out_dir, {"xs": flat.tolist()})
+at = rep["schedule"]
+print(f"{NAME}: {len(Xt_)} holdout sequences, max error vs SEL "
+      f"{rep['max_error_vs_sel']:.2g} (bound {BOUND}), {at['multipliers']} "
+      f"multiplier and {at['dividers']} divider, {at['clocks_per_step']} "
+      "clocks each")
 
 
-ports_in = ",\n".join(f"  input signed [31:0] x{i}_{f}"
-                      for i in range(S) for f in range(NF))
-proj = []
-for i in range(S):
-    for d in range(DH):
-        terms = " + ".join(f"{fmt(UQS[f, d])} * x{i}_{f}" for f in range(NF))
-        proj.append(f"  wire signed [31:0] q{i}_{d} = (({terms}) >>> {FRAC});")
-for j in range(S):
-    for d in range(DH):
-        terms = " + ".join(f"{fmt(WKQ[d, f])} * x{j}_{f}" for f in range(NF))
-        proj.append(f"  wire signed [31:0] k{j}_{d} = (({terms}) >>> {FRAC});")
-for j in range(S):
-    terms = " + ".join(f"{fmt(WVQ[f])} * x{j}_{f}" for f in range(NF))
-    proj.append(f"  wire signed [31:0] v{j} = (({terms}) >>> {FRAC});")
-# the point of this example: runtime x runtime products
-for i in range(S):
-    for j in range(S):
-        dots = " + ".join(f"q{i}_{d} * k{j}_{d}" for d in range(DH))
-        proj.append(f"  wire signed [31:0] s{i}_{j} = (({dots}) >>> {FRAC});")
-row_mux = []
-for j in range(S):
-    sel_s = " : ".join([f"(row == {i}) ? s{i}_{j}" for i in range(S - 1)]
-                       + [f"s{S - 1}_{j}"])
-    row_mux.append(f"  wire signed [31:0] rs{j} = {sel_s};")
-m01 = "((rs0 > rs1) ? rs0 : rs1)"
-m23 = "((rs2 > rs3) ? rs2 : rs3)"
-tok_mux_s = " : ".join([f"(tok == {j}) ? rs{j}" for j in range(S - 1)]
-                       + [f"rs{S - 1}"])
-tok_mux_v = " : ".join([f"(tok == {j}) ? v{j}" for j in range(S - 1)]
-                       + [f"v{S - 1}"])
-lut_lines = "\n".join(f"    elut[{i}] = {fmt(v)};" for i, v in enumerate(LUT))
-out_ports = ",\n".join(f"  output reg signed [31:0] out{i}" for i in range(S))
+def answers(sidecar):
+    d = sl.read_design((EX / "pairs.sel").read_text(), sidecar)
+    got = sl.reference_run(d, {sl._elem("xs", e): flat[:, e].tolist()
+                               for e in range(flat.shape[1])})
+    return np.array([got[n] for n, _, _ in d.regs]).T / (1 << d.frac)
 
-design = f"""// Auto-generated by sel2rtl: S x S self-attention, Q5.11.
-// The score matrix is {S * S} runtime-by-runtime dot products; the four row
-// softmaxes share one exp LUT and one 32-cycle restoring divider.
-module pair_attn(
-  input clk,
-  input rst,
-  input start,
-{ports_in},
-{out_ports},
-  output reg done
-);
-  reg signed [31:0] elut [0:{LUT_N - 1}];
-{chr(10).join(proj)}
 
-  reg [2:0] state;    // 0 idle, 1 accumulate, 2 divide, 3 next row, 4 done
-  reg [31:0] row, tok, bit_i;
-  reg signed [31:0] esum, num;
-  reg [31:0] quo, rem, numa;
+hand = np.array([int_forward(x) for x in
+                 np.rint(Xt_ * SC_UNIT).astype(np.int64)]) / SC_UNIT
+gap = float(np.abs(answers(sc_) - hand).max())
+own = float(np.abs(hand - fl).max())
+print(f"{NAME}: {gap:.2g} from the hand-written integer model, itself "
+      f"{own:.2g} from float (bound {BOUND})")
+assert gap < BOUND and own < BOUND
+# the comparison can fail: attend to the token least like the partner
+wrong = {**sc_, "constants": {**sc_["constants"], "Wq": (-Uq.T).tolist()}}
+assert float(np.abs(answers(wrong) - hand).max()) > 10 * BOUND
 
-{chr(10).join(row_mux)}
-  wire signed [31:0] rmax = ({m01} > {m23}) ? {m01} : {m23};
-  wire signed [31:0] st = {tok_mux_s};
-  wire signed [31:0] vt = {tok_mux_v};
-  wire signed [31:0] dd = st - rmax;
-  wire [31:0] eidx_raw = (dd - {fmt(LUT_LO_Q)}) >>> 5;
-  wire [31:0] eidx = (eidx_raw > {LUT_N - 1}) ? {LUT_N - 1} : eidx_raw;
-  wire signed [31:0] ev = (dd <= {fmt(LUT_LO_Q)}) ? 32'sd0 : elut[eidx];
-  wire signed [31:0] res = (num < 0) ? (~quo + 1) : quo;
-
-  wire [31:0] rem_next = {{rem[30:0], numa[31]}};
-  wire ge = (rem_next >= esum);
-
-  always @(posedge clk) begin
-    if (rst) begin
-      state <= 0; done <= 1'b0;
-    end else case (state)
-      3'd0: if (start) begin
-        row <= 0; tok <= 0; esum <= 0; num <= 0; done <= 1'b0; state <= 3'd1;
-      end
-      3'd1: begin
-        esum <= esum + ev;
-        num <= num + ev * vt;
-        if (tok == {S - 1}) begin
-          state <= 3'd2; bit_i <= 0; quo <= 0; rem <= 0;
-        end else tok <= tok + 1;
-      end
-      3'd2: begin
-        if (bit_i == 0)
-          numa <= (num < 0) ? -num : num;
-        else if (bit_i <= 32) begin
-          rem <= ge ? (rem_next - esum) : rem_next;
-          quo <= {{quo[30:0], ge}};
-          numa <= {{numa[30:0], 1'b0}};
-        end
-        if (bit_i == 33) state <= 3'd3;
-        else bit_i <= bit_i + 1;
-      end
-      3'd3: begin
-        case (row)
-{chr(10).join("          32'd%d: out%d <= res;" % (i, i) for i in range(S))}
-        endcase
-        if (row == {S - 1}) state <= 3'd4;
-        else begin
-          row <= row + 1; tok <= 0; esum <= 0; num <= 0; state <= 3'd1;
-        end
-      end
-      3'd4: begin done <= 1'b1; state <= 3'd0; end
-    endcase
-  end
-
-  initial begin
-{lut_lines}
-  end
-endmodule
-"""
-
-cycles_per_row = S + 36
-wait = 2 * (S * cycles_per_row + 12)
-tb_sets = []
-for i, seq in enumerate(tests_q):
-    sets = " ".join(f"x{t}_{f} = {fmt(int(seq[t, f]))};"
-                    for t in range(S) for f in range(NF))
-    outs_fmt = " ".join(f"o{k}=%0d" for k in range(S))
-    outs_args = ", ".join(f"out{k}" for k in range(S))
-    tb_sets.append(f"    {sets} start = 1;")
-    tb_sets.append("    #2 start = 0;")
-    tb_sets.append(f'    #{wait} $display("SAMPLE %0d: {outs_fmt} done=%0d", '
-                   f"sample, {outs_args}, done);")
-    tb_sets.append("    sample = sample + 1;")
-tb_regs = "\n".join(f"  reg signed [31:0] x{t}_{f};"
-                    for t in range(S) for f in range(NF))
-tb_conn = ",\n".join(f"    .x{t}_{f}(x{t}_{f})"
-                     for t in range(S) for f in range(NF))
-tb_outs = "\n".join(f"  wire signed [31:0] out{k};" for k in range(S))
-tb_conn_o = ",\n".join(f"    .out{k}(out{k})" for k in range(S))
-tb_zero = " ".join(f"x{t}_{f} = 0;" for t in range(S) for f in range(NF))
-tb = f"""module tb;
-  reg clk, rst, start;
-{tb_regs}
-{tb_outs}
-  wire done;
-  reg [31:0] sample;
-
-  pair_attn dut(.clk(clk), .rst(rst), .start(start),
-{tb_conn},
-{tb_conn_o},
-    .done(done));
-
-  always #1 clk = ~clk;
-
-  initial begin
-    clk = 0; rst = 1; start = 0; sample = 0;
-    {tb_zero}
-    #2 rst = 0;
-{chr(10).join(tb_sets)}
-    #2 $finish;
-  end
-endmodule
-"""
-
-(out_dir / "pair_attn.v").write_text(design)
-(out_dir / "pair_tb.v").write_text(tb)
-(out_dir / "pair_ref.json").write_text(json.dumps(
-    {"frac": FRAC, "hit": hit, "pweight": pweight, "rmse": rmse,
-     "baseline": base, "qgap": qgap, "refs": refs}))
-print(f"Wrote {out_dir / 'pair_attn.v'} and {out_dir / 'pair_tb.v'}")
+tools.icarus(NAME, out_dir)
+tools.planted(NAME, out_dir, "(a0 + t0)", "a0")
+r = equiv.prove_build(EX / "pairs.sel", sc_, out_dir)
+if tools.proof(r, "proved"):
+    print(f"{NAME}: proved, {r['questions']} questions; named gap: {r['gap']}")
+tools.closing("self-attention with a readout compiles from source, and agrees "
+              "with SEL and with the hand-written integer model")

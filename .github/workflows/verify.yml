@@ -56,7 +56,7 @@ jobs:
 
       - uses: ./sel2rtl/.github/actions/setup
 
-      - name: MLP codec pipeline
+      - name: ReLU network, one clock or one shared multiplier
         run: |
           python3 sel2rtl/src/example_xor.py
           cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/src/verify.mjs
@@ -66,15 +66,15 @@ jobs:
           python3 sel2rtl/src/example_pendulum.py
           cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/src/verify_pendulum.mjs
 
-      - name: Attention head (softmax + divider)
-        run: |
-          python3 sel2rtl/src/example_attention.py
-          cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/src/verify_attention.mjs
+      - name: Attention head (one query, scheduled)
+        run: python3 sel2rtl/src/example_attention.py
+        env:
+          SEL2RTL_REQUIRE_ICARUS: "1"
 
-      - name: Self-attention (runtime QK^T)
-        run: |
-          python3 sel2rtl/src/example_pairs.py
-          cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/src/verify_pairs.mjs
+      - name: Self-attention (runtime QK^T, scheduled)
+        run: python3 sel2rtl/src/example_pairs.py
+        env:
+          SEL2RTL_REQUIRE_ICARUS: "1"
 
       - name: Layernorm primitive (rsqrt)
         run: |

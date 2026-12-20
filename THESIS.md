@@ -134,8 +134,11 @@ emits Verilog.
 - [ ] A CI check fails if any file other than src/sel2rtl/slice.py, in
   any language, writes design Verilog (testbench generators such as
   boards/icesugar-pro/gen_tb.py are exempt). Today these do:
-  src/example_attention.py, src/example_pairs.py, src/example_block.py,
-  and inside the package src/sel2rtl/mlp.py and src/sel2rtl/block_seq.py.
+  src/example_block.py and, inside the package, src/sel2rtl/block_seq.py.
+  Status 2026-12-20: five became two. The attention head, the pairing
+  head and the ReLU network are head.sel, pairs.sel and xor.sel; both
+  heads and one build of the network run on one shared multiplier, as
+  the hand-written ones did, and are proved clock by clock.
   Status 2026-12-19: src/check_closed.py runs in CI -- any NEW emitter
   fails the build, and the five above sit on a burn-down list that may
   only shrink (a stale entry fails too). The pendulum (pend.sel) and

@@ -7,7 +7,7 @@ written down where they were learned. Every number here is asserted in CI.
 
 ## Compiler internals: slice, derive, and the formal boundary
 
-- **Combinational vs. sequential engines**: `emit_verilog` unrolls a net or recurrence into combinational datapaths (one clock per step; fastest to simulate and lowest latency), whereas `emit_verilog_seq` (`block_seq.py`) stores weights in memories and steps a micro-coded FSM through shared multipliers (`3` `MULT18X18D` on LFE5U-25F at `47 MHz`). Both share exact rounding and shift semantics.
+- **Combinational vs. sequential engines**: `emit_verilog` unrolls a net or recurrence into combinational datapaths (one clock per step; fastest to simulate and lowest latency), whereas a `schedule` in the sidecar runs the same graph on a few shared units over many clocks ([docs/schedules.md](docs/schedules.md)). The board's transformer block still uses the older hand-written engine, `block_seq.py` (`3` `MULT18X18D` on LFE5U-25F at `47 MHz`). Both share exact rounding and shift semantics.
 - **Lowering recurrences and maps in `slice.py`**:
   - A SEL recurrence `ph[t] = ph[t-1] + ...` lowers directly to registers (`ph[t-1]`) and combinational logic between clock edges.
   - Value-level vectors (`w[t-1]` as `[4]`) and whole-matrix state (`W1[t-1]`) flatten to per-element registers at compile time; 1D/2D/3D constant weight tensors (`constv`, `constm`, `const3`), dot products, broadcasts, balanced `+[i: lo..hi]` adder trees, `relu`, `(u > 0)` step gates, `clip`/`min`/`max`/`abs` (via exact `relu` algebra), `sqrt` (restoring bit-exact rounded-to-nearest), signal division `(a << F) / b` (0-guarded), `mean`, `norm` (LayerNorm), `sin` (1024-entry LUT), and `exp` (4097-entry LUT over `[-16, 0]`) lower through one shared op graph.
@@ -118,17 +118,16 @@ feeding its arithmetic to slice (2026-12-19), easiest first:
 |---|---|---|---|
 | `example_pendulum.py` | 192 | **done** | now `pend.sel`; two of its checks became stricter and none was dropped |
 | `primitives_layernorm.py` | 195 | **done** | now `examples/slice/ln4.sel` (`norm(x[t-1])`) in Q14.26 (40-bit), max error `3.34e-4` vs SEL across 2500 vectors + 6 degenerates, 2506 steps bit-exact. `ln_int` stays as an independent cross-check for `example_sqrt.py` |
-| `sel2rtl/mlp.py` | 402 | `W2 relu(W1 x + b1) + b2` compiles | a decision: it is the published package API and the README's first example. Its sequential form, one multiplier shared by all weights, has no slice equivalent |
-| `example_pairs.py` | 312 | the attention core compiles (`attn4`) | a driver. The readout after the map and scores to -16 both compile now (`block4.sel`) |
-| `example_attention.py` | 248 | the same core | one query over many positions: a map whose answer is a single row |
+| `sel2rtl/mlp.py` | 402 | **deleted** | now `xor.sel`, at one clock an answer and, with a schedule, on one shared multiplier. The overflow proof is `formal.prove` on the build |
+| `example_pairs.py` | 312 | **done** | now `pairs.sel` on one multiplier and one divider. `int_forward` stays as an independent cross-check |
+| `example_attention.py` | 248 | **done** | now `head.sel` on one multiplier and one divider. `int_forward` stays as an independent cross-check |
 | `example_block.py` | 547 | **compiles** (`block4.sel`, `example_block_sel.py`) | nothing in the datapath. It still trains the weights and writes the reference the new build is held to |
 | `sel2rtl/block_seq.py` | 531 | no | a schedule. One multiplier run by a micro-program is THESIS.md T6; slice now writes such machines (docs/schedules.md), but not yet for block4: it takes square roots, and the schedule has no unit for them. The board build depends on it |
 
-The middle rows are read off the code and slice's own refusals; only the first
-three were built or lowered here. Line counts are from before the change.
+Line counts are from before each change.
 
 ## Notes
 
-- **Overflow is proven away, not spot-checked**: `prove_no_overflow` runs interval arithmetic over the quantized weights and shows no input in the declared range can overflow the 32-bit datapath, for any ordering of the combinational sum (current net: 780x headroom). `q_ref_forward` additionally raises `OverflowError` at runtime rather than matching values the RTL would wrap — the belt under the proof's suspenders. Widen the datapath or shrink `frac` if either fires.
+- **Overflow is proven away, not spot-checked**: `formal.prove` shows that no value in the XOR network leaves its 18-bit word for any input in `[-1, 1]^2`, the range in `xor.json`. `example_xor.py` also asks for a 14-bit word and requires that it is not proved.
 - **owaveform `$display` signedness**: older owaveform kernels printed signed operands as their unsigned bit pattern (`4294943139` where Icarus prints `-24157`); this repo's bridge caught that, and it is now fixed in owaveform (`%0d` of a signed operand prints signed, Icarus-matched, with a differential test). The scripts now compare the printed numbers as they are.
-- **The fit carries a logit penalty** (`lam * mean((net x)^2)`): separable-data cross-entropy has no finite minimum (scaling logits up always lowers the loss), and the penalty both removes that plateau and bounds the logit dynamic range — shrinking the worst-case logit 18.5x, which is precisely what Q8.8 wants. The witness may still note a saddle: the ReLU rescaling symmetry (`relu(a z) / a` is invariant) leaves flat directions that only weight decay on the module params could break, and module params aren't addressable in a SEL objective today. Accuracy is exact and the quantized network is what ships.
+- **The fit carries a logit penalty** (`lam * mean((net x)^2)`): separable-data cross-entropy has no finite minimum (scaling logits up always lowers the loss), and the penalty both removes that plateau and bounds the logit dynamic range — shrinking the worst-case logit 18.5x, which is what fixed point wants. The witness may still note a saddle: the ReLU rescaling symmetry (`relu(a z) / a` is invariant) leaves flat directions that only weight decay on the module params could break, and module params aren't addressable in a SEL objective today. Accuracy is exact and the quantized network is what ships.

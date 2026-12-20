@@ -1,0 +1,4 @@
+-- One query over four tokens of two features: attention as retrieval.
+-- example_attention.py trains q, Wk and Wv and passes them in.
+
+head(xs) = E[j ~ %[j; sqrt(2)] (0 - q . (Wk xs[j]))] (Wv . xs[j])
