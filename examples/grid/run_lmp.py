@@ -1,22 +1,18 @@
-"""Milestone 4: congested locational prices, in hardware.
+"""Milestone 4: congested locational prices, in hardware (no delay).
 
-lmp5.sel and lmp14.sel run the full projected dual ascent -- the energy
+lmp5.sel and lmp14.sel run same-tick projected dual ascent -- the energy
 price and both line-multiplier vectors as fixed-point registers, every
-projection a relu, the case data baked through the sidecar. pjm5q
-congests on its published 240 MW limit; ieee14c congests on the
-IMPOSED 80 MW cap on line 1-2 (the source data carries no limits --
-cases.py documents the imposition). slice's referees hold (integer
-reference, Icarus bit-exact, SEL float); this runner then reads the
-market off the registers:
+projection a relu, generator outputs evaluated from t-1 duals with no
+intermediate g[t-1] register delay. slice's referees hold (integer
+reference, Icarus bit-exact, SEL float); this runner then verifies:
 
-- at rest, the bus prices assembled from the dual registers
-  (lmp = lam - PTDF^T mu_net: the same linear map milestone 2 proved as
-  hardware) match the certified reference JSON;
-- congestion is real and located: exactly the reference's binding lines
-  have charged mu registers, on the correct side, at the reference
-  price, and the reconstructed flow sits on the limit;
-- on pjm5q, a +50 MW proportional load step with no reset walks all
-  five prices to a fresh certified reference of the stepped case.
+- L = lambda_max(A^{1/2} M Q^{-1} M^T A^{1/2}) < 2 per case;
+- at rest, bus prices match the certified reference JSON within 0.001 $/MWh;
+- congestion is real and located on the exact binding lines and sides;
+- on pjm5q, a +50 MW proportional load step with no reset walks all five
+  prices to a fresh certified reference of the stepped case;
+- 40 random dual starts per case settle on the compiled fixed-point
+  circuit to within 0.005 $/MWh of the reference.
 """
 from __future__ import annotations
 
@@ -40,12 +36,14 @@ import reference  # noqa: E402
 from cases import CASES  # noqa: E402
 
 WIDTH, FRAC = 24, 16
+N_STARTS = 40
 
-# steps obey the Jacobi second-order bound sqrt(alpha * dual slope) < 1,
-# measured per case; step_at/step_mw: the tracking exercise (pjm5q only)
+# exact binary step fractions retuned under the no-delay L < 2 theorem
 CFG = {
-    "pjm5q": dict(alpha=0.6, beta=1.2, step_at=1200, step_mw=50.0),
-    "ieee14c": dict(alpha=0.3, beta=0.8, step_at=None, step_mw=0.0),
+    "pjm5q": dict(alpha=0.25, beta=3.25, step_at=1200, step_mw=50.0,
+                  settle_steps=600),
+    "ieee14c": dict(alpha=0.5625, beta=0.6875, step_at=None, step_mw=0.0,
+                    settle_steps=800),
 }
 
 
@@ -62,6 +60,9 @@ def run(case_name: str) -> None:
     assert src == (HERE / fname).read_text(), (
         f"{fname} drifted from gen_dual.py + cases.py; re-run gen_dual.py")
 
+    L = gen_dual.dual_lipschitz(case_name, cfg["alpha"], cfg["beta"])
+    assert L < 2.0, f"{case_name}: L = {L:.4f} >= 2.0"
+
     ref = json.loads((HERE / f"{case_name}_reference.json").read_text())
     base = ref["base_mva"]
     lmp_ref = np.array(ref["lmp_usd_per_mwh"])
@@ -73,6 +74,9 @@ def run(case_name: str) -> None:
     H = (ptdf @ Cg)[rows]
     f0 = ptdf[rows] @ (-case.load)
     D = float(np.sum(case.load))
+    pmax_arr = case.gen_pmax
+    c1_arr = case.gen_c1 / base
+    c2inv_arr = base / (2.0 * case.gen_c2)
 
     step_at = cfg["step_at"] if cfg["step_at"] is not None else n_steps
     dload = ([0.0] * step_at
@@ -81,9 +85,9 @@ def run(case_name: str) -> None:
 
     consts = {
         "alpha": cfg["alpha"], "beta": cfg["beta"], "D0": D, "Dinv": 1.0 / D,
-        "pmax": [float(v) for v in case.gen_pmax],
-        "c1": [float(v) for v in case.gen_c1 / base],
-        "c2inv": [float(v) for v in base / (2.0 * case.gen_c2)],
+        "pmax": [float(v) for v in pmax_arr],
+        "c1": [float(v) for v in c1_arr],
+        "c2inv": [float(v) for v in c2inv_arr],
         "onesg": [1.0] * case.n_gen,
         "fmax": [float(v) for v in case.line_limit[rows]],
         "f0": [float(v) for v in f0],
@@ -103,7 +107,7 @@ def run(case_name: str) -> None:
         "formal": {"bounds": {"dload": [-1.0, 1.0]}},
     }
     rep = sl.build(HERE / fname, sidecar, OUT, {"dload": dload})
-    print(f"{name}: {rep['steps']} steps, "
+    print(f"{name} (L={L:.3f} < 2): {rep['steps']} steps, "
           f"{rep['multipliers_or_tables']} multiplier sites, max error vs "
           f"SEL {rep['max_error_vs_sel']:.2g} (bound 0.05)")
     icarus(name)
@@ -113,18 +117,19 @@ def run(case_name: str) -> None:
     tr = sl.reference_run(d, {"dload": dload})
     S = float(1 << FRAC)
 
-    def market(t):
-        lam = tr["lam"][t] / S
-        mup = np.array([tr[f"mup__{k}"][t] for k in range(len(rows))]) / S
-        mum = np.array([tr[f"mum__{k}"][t] for k in range(len(rows))]) / S
-        g = np.array([tr[f"g__{i}"][t] for i in range(case.n_gen)]) / S
+    def market(trace, t):
+        lam = trace["lam"][t] / S
+        mup = np.array([trace[f"mup__{k}"][t] for k in range(len(rows))]) / S
+        mum = np.array([trace[f"mum__{k}"][t] for k in range(len(rows))]) / S
+        g = np.clip(c2inv_arr * (lam - H.T @ (mup - mum) - c1_arr),
+                    0.0, pmax_arr)
         lmp = lam - ptdf[rows].T @ (mup - mum)
         return lam, mup, mum, g, lmp
 
     # at rest: prices, located congestion, flows on their limits
-    lam, mup, mum, g, lmp = market(step_at - 1)
+    lam, mup, mum, g, lmp = market(tr, step_at - 1)
     err_rest = float(np.max(np.abs(lmp - lmp_ref)))
-    assert err_rest < 0.02, (lmp, lmp_ref)
+    assert err_rest < 0.001, (lmp, lmp_ref)
     flow = H @ g + f0
     binding = {int(k): v for k, v in ref["binding_lines"].items()}
     located = []
@@ -149,13 +154,32 @@ def run(case_name: str) -> None:
     print(f"  at rest: {case.n_bus} bus prices within {err_rest:.1e} $/MWh "
           f"of the reference; binding exactly as certified: {desc}")
 
+    # 40 random dual starts on the compiled fixed-point circuit
+    rng = np.random.default_rng(5 if case_name == "pjm5q" else 14)
+    zeros = {"dload": [0.0] * cfg["settle_steps"]}
+    worst_start = 0.0
+    for _ in range(N_STARTS):
+        inits = {"lam": float(rng.uniform(0.0, 60.0))}
+        for k in range(len(rows)):
+            inits[f"mup__{k}"] = float(rng.uniform(0.0, 60.0))
+            inits[f"mum__{k}"] = float(rng.uniform(0.0, 60.0))
+        d_start = dataclasses.replace(
+            d, regs=[(n, op, inits[n]) for n, op, _ in d.regs])
+        tr_s = sl.reference_run(d_start, zeros)
+        _, _, _, _, lmp_s = market(tr_s, -1)
+        err_s = float(np.max(np.abs(lmp_s - lmp_ref)))
+        assert err_s < 0.005, (inits, lmp_s, lmp_ref, err_s)
+        worst_start = max(worst_start, err_s)
+    print(f"  {N_STARTS} random dual starts settle on the fixed-point "
+          f"circuit within {worst_start:.1e} $/MWh")
+
     if cfg["step_at"] is None:
         return
     stepped = dataclasses.replace(
         case, name=f"{case_name}_step",
         load=case.load * (1.0 + (cfg["step_mw"] / base) / D))
     _, _, lmp2, _, _ = reference.solve(stepped)
-    lam, mup, mum, g, lmp = market(len(tr["lam"]) - 2)
+    lam, mup, mum, g, lmp = market(tr, len(tr["lam"]) - 2)
     err_step = float(np.max(np.abs(lmp - lmp2 / base)))
     assert err_step < 0.02, (lmp, lmp2 / base)
     print(f"  +{cfg['step_mw']:g} MW at step {step_at}, no reset: all "

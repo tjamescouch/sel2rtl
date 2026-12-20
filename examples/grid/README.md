@@ -86,30 +86,30 @@ certified by the same solver.
 
 ## Milestone 1 — the iteration, in SEL (done)
 
-Dual ascent is the loop the hardware will eventually run, so it is
-written once, as SEL recurrences, and never mirrored: `gen_dual.py`
-renders `dual5.sel` from the case data (prices need strictly convex
-costs, so the case is **pjm5q** — pjm5 with 0.01 $/MW²h on every
-generator, reference solved by the same certified solver), and
-`run_dual.py` evaluates it with sel itself. Every right-hand side reads
-t−1, both projections are `relu`, and the returned series is the LMP
-vector:
+Dual ascent is the loop the hardware runs, written once as SEL
+recurrences and never mirrored: `gen_dual.py` renders `dual5.sel` from
+the case data (**pjm5q** — pjm5 with 0.01 $/MW²h on every generator),
+and `run_dual.py` evaluates it with sel itself. Generator outputs and
+price updates are computed in the **same tick** (no stale `g[t−1]`
+register), so projected dual ascent is standard unit-step projected
+gradient ascent in the $A^{-1/2}$-scaled norm, guaranteed to settle
+globally whenever
+
+$$L = \lambda_{\max}\!\left(A^{1/2} M Q^{-1} M^\top A^{1/2}\right) < 2.$$
 
 ```
-g[t]   = pmax − relu(pmax − relu(c2inv ⊙ (lmp_at_gen[t−1] − c1)))
-lam[t] = lam[t−1] + α (D − Σ g[t−1])
-mu±[t] = relu(mu±[t−1] ± β (flow[t−1] ∓ fmax))
+g*(y)  = pmax − relu(pmax − relu(c2inv ⊙ (lmp_at_gen(y) − c1)))
+lam[t] = lam[t−1] + α (D − Σ g*(y[t−1]))
+mu±[t] = relu(mu±[t−1] ± β (flow(g*(y[t−1])) ∓ fmax))
 lmp[t] = lam[t]·1 − PTDFᵀ(mu⁺[t] − mu⁻[t])
 ```
 
-What is checked: the final prices sit within 1e-5 $/MWh of the
-milestone-0 reference (measured 4.5e-7, the reference JSON's own
-rounding floor); the congestion spread across buses matches; and the
-convergence **speed** is pinned both ways — inside 1e-3 $/MWh by
-t = 400 (measured t = 174 of 1200 at α = 60, β = 120), and *not*
-converged by t = 100, so the pin catches a silently easier problem as
-well as a slower one. That measured rate is the plan's named risk
-(first-order methods crawl); on the 5-bus it is a non-issue.
+What is checked: $L = 1.772 < 2$ is asserted; final prices sit within
+1e-5 $/MWh of the milestone-0 reference (measured 4.5e-7); the
+congestion spread across buses matches; and convergence **speed** is
+pinned both ways — inside 1e-3 $/MWh by t = 160 (measured t = 79 at
+retuned $\alpha = 25, \beta = 325$ in per-unit, i.e. $0.25, 3.25$ in
+$/MWh), and *not* converged by t = 40.
 
 ```sh
 python3 sel2rtl/examples/grid/run_dual.py
@@ -134,28 +134,23 @@ python3 sel2rtl/examples/grid/run_flow.py
 
 ## Milestone 3 — the price is a register (done)
 
-`dispatch14.sel` compiles the uncongested dual ascent for the IEEE
-14-bus case: one Q8.16 register holding the price in $/MWh, five
-generators bidding their marginal curves back, the balance residual
-driving the update. The input stream is the **load deviation**, so a
-zero stream is the market at rest and a step is a tracking problem.
-Checked, after slice's own referees (integer reference, Icarus 256
-steps bit-exact, SEL float within 5.1e-5):
+`dispatch14.sel` compiles the no-delay uncongested dual ascent for the
+IEEE 14-bus case: one Q8.16 register holding the price in $/MWh, five
+generators bidding their marginal curves in the same tick, the balance
+residual driving the update ($\alpha = 1.125$, $L = 1.841 < 2$). The
+input stream is the **load deviation**, so a zero stream is the market
+at rest and a step is a tracking problem. Checked, after slice's own
+referees (integer reference, Icarus 256 steps bit-exact, SEL float
+within 8.4e-5):
 
-- at rest the register reads 39.0126 $/MWh against the milestone-0
-  reference 39.0162 (bar 0.01: the flat region of the bid stack —
-  dual slope 0.136 — is where first-order ascent crawls, exactly the
-  plan's named risk, measured here); since the case is uncongested that
-  one register is the price at all 14 buses (the reference LMP vector
-  is asserted uniform, not assumed);
-- dispatch at rest within 0.05 MW of the reference, generator by
-  generator;
-- **+30 MW at step 128, no reset**: the price walks to 40.1014 $/MWh
+- $L < 2$ asserted, and **40 random starts** in $[0, 100]\,\$/\text{MWh}$
+  all settle on the compiled fixed-point circuit within `5.5e-5 $/MWh`;
+- at rest the register reads `39.0161 $/MWh` against the milestone-0
+  reference 39.0162 $/MWh (uniform across all 14 buses), with recovered
+  dispatch within 0.01 MW of the reference;
+- **+30 MW at step 128, no reset**: the price walks to 40.1015 $/MWh
   against a fresh certified reference solve of the stepped case,
-  40.1015 — off by 1.4e-5. Above the 40 $/MWh kink three more units
-  turn marginal and the dual slope is 1.64; the Jacobi delay makes the
-  loop second order, so stability needs √(α·slope) < 1 — α = 0.5, and
-  the stated reason sits as a comment on the constant.
+  40.1015 — off by 6.2e-5.
 
 ```sh
 python3 sel2rtl/examples/grid/run_dispatch.py
@@ -163,21 +158,25 @@ python3 sel2rtl/examples/grid/run_dispatch.py
 
 ## Milestone 4 — congested LMPs in hardware (done)
 
-`lmp5.sel` / `lmp14.sel` run the full projected dual ascent: the energy
-price and both line-multiplier vectors as Q8.16 registers, every
-projection a relu, 56 (resp. 37) multiplier sites. Icarus runs 2000
-(resp. 1001) steps bit-exact. The runner reads the market off the
-registers and holds it to the certified references:
+`lmp5.sel` / `lmp14.sel` run the full same-tick projected dual ascent:
+the energy price and both line-multiplier vectors as Q8.16 registers,
+every projection a relu, 35 (resp. 26) multiplier sites (`slice`'s DAG
+common-subexpression interning shares $g^*(y_{t-1})$ and $H g^*(y_{t-1})$
+across all dual updates). Icarus runs 2000 (resp. 1001) steps bit-exact.
+The runner asserts $L < 2$, verifies **40 random dual starts** per case
+on the compiled fixed-point circuit, and holds the market registers to
+the certified references:
 
-- **pjm5q**: five bus prices within 7.8e-5 $/MWh at rest; the mu
-  register for line 4–5's *lower* limit charged at 44.52 $/MWh with
-  line 1–2's registers empty — congestion located, not just present —
-  and the reconstructed flow on 240 MW; then +50 MW of load at step
-  1200 with no reset walks all five prices to a fresh certified
-  reference of the stepped case within 1.1e-4 $/MWh.
-- **ieee14c**: fourteen bus prices within 5.6e-4 $/MWh; the imposed
-  80 MW cap priced at 14.10 $/MWh on line 1–2's upper side, every other
-  register empty.
+- **pjm5q** ($\alpha = 0.25, \beta = 3.25$, $L = 1.772 < 2$): five bus
+  prices within 1.1e-4 $/MWh at rest (40 random starts within 1.2e-4);
+  line 4–5's *lower* limit charged at 44.52 $/MWh with line 1–2's
+  registers empty and reconstructed flow on 240 MW; +50 MW at step 1200
+  with no reset walks all five prices to a fresh certified reference
+  within 1.3e-4 $/MWh.
+- **ieee14c** ($\alpha = 0.5625, \beta = 0.6875$, $L = 1.856 < 2$):
+  fourteen bus prices within 5.5e-4 $/MWh (40 random starts within
+  7.0e-4); the imposed 80 MW cap priced at 14.10 $/MWh on line 1–2's
+  upper side, every other register empty.
 
 The binding-side check is generic: the runner asserts that *exactly*
 the reference's binding lines carry charge, on the certified side, at

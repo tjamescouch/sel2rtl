@@ -1844,6 +1844,25 @@ def read_function(src: str, fn_name: str, streams: list, consts: dict,
                          "step(s) back -- SEL refuses them too")
         reg_ops.append((flat, op, bd[0]))
 
+    cse_table: dict = {}
+
+    def _cse(op):
+        if not isinstance(op, Op):
+            return op
+        ca = _cse(op.a)
+        cb = _cse(op.b)
+        key = (op.kind,
+               ("op", id(ca)) if isinstance(ca, Op) else (type(ca), ca),
+               ("op", id(cb)) if isinstance(cb, Op) else (type(cb), cb))
+        hit = cse_table.get(key)
+        if hit is not None:
+            return hit
+        node = Op(op.kind, ca, cb) if (ca is not op.a or cb is not op.b) else op
+        cse_table[key] = node
+        return node
+
+    reg_ops = [(flat, _cse(op), b0) for flat, op, b0 in reg_ops]
+
     return _holds_one(Design(
         name=name, width=width, frac=frac, streams=ports,
         consts=dict(consts), regs=reg_ops, sdelay=sdelay, rdelay=rdelay,
