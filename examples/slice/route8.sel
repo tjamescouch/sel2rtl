@@ -13,12 +13,12 @@ pos  = linspace(0, L - 1, L)
 bend = linspace(B - 1, L - 1, 4)
 bidx = linspace(0, 3, 4)
 
-M[i, j]    = 1e9 ((pos[j] - pos[i]) > 0)                -- causal
+M[i, j]    = 1e9 ((pos[j] - pos[i]) > 0)
 Mf[i, j]   = 1e9 (((pos[j] - pos[i]) > 0) + ((pos[i] - pos[j]) >= W))
-Mc[i, b]   = 1e9 ((bend[b] - pos[i]) >= 0)              -- whole blocks only
+Mc[i, b]   = 1e9 ((bend[b] - pos[i]) >= 0)
 has_c[i]   = (pos[i] >= B)
 in_b[b, j] = ((pos[j] >= (bidx[b] * B)) * (pos[j] < ((bidx[b] + 1) * B)))
-Mw[b, j]   = 1e9 (1.0 - in_b[b, j])                     -- stay inside block b
+Mw[b, j]   = 1e9 (1.0 - in_b[b, j])
 
 rms(x) = x / sqrt(mean(x^2) + 1e-6)
 
