@@ -9,6 +9,27 @@ Verilog, held to the same bar as every other build in this repo: an
 independent reference, a bit-exact integer shadow, and named refusals
 where a proof cannot be had.
 
+## The problem
+
+Given generator outputs $g$, total load $D$, shift-factor line flows
+$H g + f_0$, and line limits $f$:
+
+$$\min_g \; \sum_i \left(a_i g_i^2 + b_i g_i\right) \quad \text{s.t.} \quad \mathbf{1}^\top g = D, \;\; |H g + f_0| \le f, \;\; 0 \le g \le g^{\max}$$
+
+With dual multiplier $\lambda$ on power balance $\mathbf{1}^\top g = D$
+and non-negative tolls $\mu^+, \mu^-$ on the upper and lower line limits
+$\pm(H g + f_0) \le f$, the locational marginal price vector across all
+buses is $\text{LMP} = \lambda \mathbf{1} - \text{PTDF}^\top (\mu^+ - \mu^-)$.
+
+Scope boundaries (what is not claimed):
+- **DC approximation only** — lossless real-power flow; no voltages or
+  reactive power.
+- **Modified congested test cases** — the unmodified linear-cost `pjm5`
+  case pins the published MATPOWER dispatch and LMPs; the dual-ascent
+  hardware builds use `pjm5q` (`pjm5` with `0.01 $/MW²h` quadratic cost
+  added to every generator) and `ieee14c` (`ieee14` with an imposed
+  `80 MW` limit on line 1–2, since the archive CDF has no line limits).
+
 ## Milestone 0 — the trusted prices (done)
 
 Every later check compares against a reference, so the reference comes
@@ -144,7 +165,7 @@ python3 sel2rtl/examples/grid/run_dispatch.py
 
 `lmp5.sel` / `lmp14.sel` run the full projected dual ascent: the energy
 price and both line-multiplier vectors as Q8.16 registers, every
-projection a relu, 58 (resp. 37) multiplier sites. Icarus runs 2000
+projection a relu, 56 (resp. 37) multiplier sites. Icarus runs 2000
 (resp. 1001) steps bit-exact. The runner reads the market off the
 registers and holds it to the certified references:
 

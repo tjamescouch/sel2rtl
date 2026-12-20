@@ -227,6 +227,7 @@ jobs:
           python3 sel2rtl/examples/grid/run_flow.py
           python3 sel2rtl/examples/grid/run_dispatch.py
           python3 sel2rtl/examples/grid/run_lmp.py
+          python3 sel2rtl/examples/grid/check_docs.py
           git -C sel2rtl diff --exit-code examples/grid/
 
       - name: the grid solvers at full width, three ways

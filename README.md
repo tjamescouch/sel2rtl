@@ -61,7 +61,7 @@ Stories, architecture notes, and training lessons for every rung live in [`NOTES
 | Rung | Highlights |
 |---|---|
 | **Constrained Box-QP / MPC** (`src/example_mpc.py`) | 4-actuator coupled SPD QP derived via `pgd(0.1875)` in 18-bit `Q4.14` (1 ECP5 DSP/mul), tracking 3 active-set disturbance regimes within `1.25e-4` of KKT, `z3`-proved overflow-free. |
-| **Power-Grid LMP Solvers** ([`examples/grid/`](examples/grid/README.md)) | Hardware DC power flow, economic dispatch, and congested locational marginal pricing (`pjm5` matches published MATPOWER `44.52 $/MWh`; tracks a `+50 MW` load step to `1.1e-4 $/MWh`). |
+| **Power-Grid LMP Solvers** ([`examples/grid/`](examples/grid/README.md)) | Hardware DC power flow, economic dispatch, and congested locational marginal pricing (`pjm5` reference matches published MATPOWER `10.00–39.94 $/MWh` LMPs; quadratic `pjm5q` prices line 4–5 congestion at `44.52 $/MWh` and tracks a `+50 MW` load step). |
 | **Derived On-Chip Learners** (`example_derived.py`, `example_mlp.py`) | Linear LMS and a 2-layer ReLU MLP derived from `@[...] E (...)`, learning and re-learning a mid-stream target flip in fixed-point integer hardware. |
 | **Attention & Router Maps** (`example_map.py`, `example_router.py`) | Single-head (`transformer.sel`), 2-head pre-norm (`stories.sel`, `mhattn4`), and top-$k$ router maps (`router.sel`) compiled from untouched `.sel` source. |
 | **Signal, Control & Finance** ([`examples/slice/`](examples/slice/README.md)) | Continuous-time LQR [pendulum](NOTES.md#controller-demo-the-riccati-equation-is-a-selection) (`pend.sel`), PLL, 8-tap FIR, state-space plant, Kelly bet-sizer, Kalman-matched EWMA, and pipelined/C-slow interleaved adaptive hedge. |
