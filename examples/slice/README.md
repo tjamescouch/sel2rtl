@@ -13,16 +13,16 @@ cannot, the report names the register and says why
 Run them:
 
 ```sh
-python3 sel2rtl/src/example_slice.py      # control + learning rungs
-python3 sel2rtl/src/example_finance.py    # the finance rungs
-python3 sel2rtl/src/example_formal.py     # the proved/refused boundary
+python3 src/example_slice.py      # control + learning rungs
+python3 src/example_finance.py    # the finance rungs
+python3 src/example_formal.py     # the proved/refused boundary
 ```
 
 `src/verify_slice.mjs` then runs every build through both simulators, after
 all the drivers CI lists have written theirs:
 
 ```sh
-owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/src/verify_slice.mjs
+../owaveform/tools/bench/node_modules/.bin/tsx src/verify_slice.mjs
 ```
 
 ## Control and learning
@@ -193,16 +193,19 @@ the register that closes it, and there are two honest answers:
 
 ## The proved/refused boundary
 
-`fir8` and `ewma` carry machine-checked no-overflow certificates --
-for every in-range stream, forever, by z3 induction (interval
-propagation guesses the invariant; when intervals lose dependencies,
-exact z3 checks candidate boxes). The learners' weights, the PLL's
-integrator and the kelly wealth product can truly drift under an
-adversarial in-range stream, and the state-space plant is stable only
-through correlations a box cannot carry -- those builds refuse by
-named register and keep the per-build float-shadow check as their
-guarantee. Separately, the emitter itself is proved on every sin-free
-build: yosys reads the emitted Verilog and z3 shows next-state
-equality with the op graph for ALL register states and input values
-(`src/example_equiv.py`). Both sides of every boundary are asserted
-in CI.
+Five builds in this folder — `fir8`, `ewma`, `root`, `ss2`, and
+`boxqp4` (alongside the four grid builds in `examples/grid/`) — carry
+machine-checked no-overflow certificates for every in-range stream,
+forever, by 1- and 2-tick z3 induction (interval propagation guesses
+the invariant; when intervals or a single tick lose contraction,
+2-tick exact z3 certifies the coupled state-space and projected-QP
+boxes). Unconstrained learners (`gd_learner`, `lms4`, `bhedge`), the
+PLL's integrator (`pll_loop`), and the `kelly` wealth product can
+truly drift under an adversarial in-range stream, and `softmax2` /
+`rms4` hit division or LUT bounds — those builds refuse by named
+register or primitive and keep the per-build float-shadow check as
+their guarantee. Separately, the emitter itself is proved on every
+LUT-free build: yosys reads the emitted Verilog and z3 shows
+next-state equality with the op graph for ALL register states and
+input values (`src/example_equiv.py`). Both sides of every boundary
+are asserted in CI.

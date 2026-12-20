@@ -72,8 +72,8 @@ What is checked, beyond the certificate:
   binds, and congestion separates the prices.
 
 ```sh
-python3 sel2rtl/examples/grid/reference.py             # both cases + JSON
-python3 sel2rtl/examples/grid/reference.py --selftest  # congested QP path
+python3 examples/grid/reference.py             # both cases + JSON
+python3 examples/grid/reference.py --selftest  # congested QP path
 ```
 
 The committed `*_reference.json` files are the reference prices later
@@ -112,7 +112,7 @@ retuned $\alpha = 25, \beta = 325$ in per-unit, i.e. $0.25, 3.25$ in
 $/MWh), and *not* converged by t = 40.
 
 ```sh
-python3 sel2rtl/examples/grid/run_dual.py
+python3 examples/grid/run_dual.py
 ```
 
 ## Milestone 2 — DC flow in RTL (done)
@@ -129,7 +129,7 @@ minus load) and reads the flows off the RTL trace: all six lines within
 on its 240 MW limit — congestion you can watch in a waveform.
 
 ```sh
-python3 sel2rtl/examples/grid/run_flow.py
+python3 examples/grid/run_flow.py
 ```
 
 ## Milestone 3 — the price is a register (done)
@@ -155,7 +155,7 @@ within 8.4e-5):
   40.1015 — off by 6.2e-5.
 
 ```sh
-python3 sel2rtl/examples/grid/run_dispatch.py
+python3 examples/grid/run_dispatch.py
 ```
 
 ## Milestone 4 — congested LMPs in hardware (done)
@@ -187,7 +187,7 @@ the reference's binding lines carry charge, on the certified side, at
 the certified price.
 
 ```sh
-python3 sel2rtl/examples/grid/run_lmp.py
+python3 examples/grid/run_lmp.py
 ```
 
 ## Formal range & no-overflow guarantees (done)
@@ -205,7 +205,7 @@ overflow-free for `lmp5` and `lmp14` (2-tick induction), so their shipped
 cap never binds on feasible optimal duals.
 
 ```sh
-python3 sel2rtl/examples/grid/check_formal.py
+python3 examples/grid/check_formal.py
 ```
 
 ## Derived updates (done)
@@ -221,7 +221,7 @@ out-of-scope primal problems (such as linear-cost `pjm5` or coupled
 Hessians) refuse by name.
 
 ```sh
-python3 sel2rtl/examples/grid/check_derived.py
+python3 examples/grid/check_derived.py
 ```
 
 ## Emitter equivalence & ECP5 clock floors (done)
