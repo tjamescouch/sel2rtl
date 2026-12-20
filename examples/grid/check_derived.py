@@ -12,7 +12,8 @@ For all three dual-ascent grid builds (`dispatch14`, `lmp5`, `lmp14`),
 with primal constants (`c2`, `c1`, `pmax`, `onesg`, `D0`, and `Hm`, `f0`,
 `fmax`, `Dinv` on congested cases -- NO `c2inv` and NO `Ht` supplied!) --
 symbolically inverts KKT stationarity, transposes `Hm`, projects duals,
-and emits a standalone `.sel` recurrence.
+and emits a standalone `.sel` recurrence. The two congested cases are also
+told that the energy price stays above 0 (check_formal.py measures it).
 
 Asserted in CI:
   1. Emitted Verilog is character-for-character equal (modulo module name)
@@ -121,7 +122,8 @@ def _primal_lmp(case_name: str, alpha: float, beta: float,
 
 def _verify_one(build: str, sc_path: pathlib.Path, hand_sel_path: pathlib.Path,
                 selection: str, primal_consts: dict, dload: list[float],
-                wrong_selection: str, td: pathlib.Path) -> None:
+                wrong_selection: str, td: pathlib.Path,
+                floor: float | None = None) -> None:
     sidecar = json.loads(sc_path.read_text())
     hand_v_path = OUT / f"{build}.v"
     if not hand_v_path.exists():
@@ -133,7 +135,8 @@ def _verify_one(build: str, sc_path: pathlib.Path, hand_sel_path: pathlib.Path,
 
     dname = f"{build}_d"
     derived_src = derive.derive_sgd(
-        selection, ["dload"], len(dload), fn, constants=primal_consts
+        selection, ["dload"], len(dload), fn, constants=primal_consts,
+        price_floor=floor
     )
     dsel = td / f"{dname}.sel"
     dsel.write_text(derived_src)
@@ -167,7 +170,8 @@ def _verify_one(build: str, sc_path: pathlib.Path, hand_sel_path: pathlib.Path,
     # Wrong step size must NOT match Verilog or integer trace
     bname = f"{build}_bad"
     bad_src = derive.derive_sgd(
-        wrong_selection, ["dload"], len(dload), fn, constants=primal_consts
+        wrong_selection, ["dload"], len(dload), fn, constants=primal_consts,
+        price_floor=floor
     )
     bsel = td / f"{bname}.sel"
     bsel.write_text(bad_src)
@@ -233,7 +237,38 @@ def check_refusals(primal_5q: dict) -> None:
           "problems refused by name")
 
 
+def check_negative_price() -> None:
+    """The price of an equality can be negative: generators that gain by
+    running must be held back. A cap may not push that price up to zero."""
+    c = {"c2": [1.0, 2.0], "c1": [-5.0, -4.0], "pmax": [1.0, 1.0],
+         "ones": [1.0, 1.0], "D0": 1.2}
+    sel = ("opf = @[g: [2]] E (c2 . (g^2) + c1 . g) st g >= 0.0, g <= pmax, "
+           "g . ones = D0 + dload\nopf via dual_ascent(0.5) cap {}")
+
+    def price(cap, **kw):
+        src = derive.derive_sgd(sel.format(cap), ["dload"], 200, "f",
+                                constants=c, **kw)
+        d = sl.read_function(src, "f", ["dload"], {}, 24, 16, "p")
+        return sl.reference_run(d, {"dload": [0.0] * 200})["lam"][-1] / (1 << 16)
+
+    lam = price(20.0)
+    g = [min(max((lam - c1) / (2 * c2), 0.0), 1.0)
+         for c1, c2 in zip(c["c1"], c["c2"])]
+    assert abs(lam + 46 / 15) < 1e-3 and abs(sum(g) - c["D0"]) < 1e-3, (lam, g)
+    assert price(2.0) == -2.0                       # the cap holds below zero
+    assert abs(price(20.0, init={"lam": -19.0}) - lam) < 1e-3
+    for low in (-21.0, 20.0):
+        try:
+            derive.derive_sgd(sel.format(20.0), ["dload"], 200, "f",
+                              constants=c, price_floor=low)
+            raise SystemExit(f"not refused: price_floor={low}")
+        except sl.Refuse as e:
+            assert "price_floor" in str(e)
+    print(f"negative price: {lam:.3f} balances the load under a cap of 20")
+
+
 def main() -> None:
+    check_negative_price()
     with tempfile.TemporaryDirectory() as td_s:
         td = pathlib.Path(td_s)
 
@@ -250,7 +285,7 @@ def main() -> None:
         sel5_bad, _, _ = _primal_lmp(
             "pjm5q", cfg5["alpha"], 2.5, gen_dual.PRICE_CAP)
         _verify_one("lmp5", HERE / "lmp5.json", HERE / "lmp5.sel",
-                    sel5, pc5, dl5, sel5_bad, td)
+                    sel5, pc5, dl5, sel5_bad, td, floor=0.0)
 
         # Verify two-inequality spelling `flow <= fmax, -(flow) <= fmax`
         # emits identical Verilog to `abs(flow) <= fmax`
@@ -258,7 +293,8 @@ def main() -> None:
             "pjm5q", cfg5["alpha"], cfg5["beta"], gen_dual.PRICE_CAP,
             two_ineq=True)
         src_pair = derive.derive_sgd(
-            sel5_pair, ["dload"], len(dl5), "lmp5", constants=pc5)
+            sel5_pair, ["dload"], len(dl5), "lmp5", constants=pc5,
+            price_floor=0.0)
         d_pair = sl.read_function(src_pair, "lmp5", ["dload"], {}, 24, 15, "lmp5_pair")
         assert _same_verilog(sl.emit_verilog(d_pair),
                              (OUT / "lmp5.v").read_text(), "lmp5_pair", "lmp5")
@@ -270,7 +306,7 @@ def main() -> None:
         sel14c_bad, _, _ = _primal_lmp(
             "ieee14c", 0.375, cfg14c["beta"], gen_dual.PRICE_CAP)
         _verify_one("lmp14", HERE / "lmp14.json", HERE / "lmp14.sel",
-                    sel14c, pc14c, dl14c, sel14c_bad, td)
+                    sel14c, pc14c, dl14c, sel14c_bad, td, floor=0.0)
 
         # 4. Named refusals
         check_refusals(pc5)

@@ -289,6 +289,7 @@ def main():
                                             is_tokens=tok)
                             rows.append((f, fn.name,
                                          f"compiles (map): "
+                                         f"length {Lg}, "
                                          f"{len(dmap.regs)} register(s), "
                                          f"{sl.mul_count(dmap)} "
                                          "multiplier/table site(s); built, "
@@ -323,7 +324,8 @@ def main():
         "parameters guessed by usage (indexed -> stream, bare -> "
         "constant 0.5). **A `compiles` row is a build**: random weights and "
         "inputs at Q8.16, every output register within 0.01 of SEL's own "
-        "answer. A `lowers` row reaches the fixed-point op graph only. A refusal names "
+        "answer. A map row gives the length it was built at, which replaces the "
+        "file's own `L`. A `lowers` row reaches the fixed-point op graph only. A refusal names "
         "the first construct slice cannot vouch for -- sometimes that "
         "construct is the parameter guess, not the program.",
         "",

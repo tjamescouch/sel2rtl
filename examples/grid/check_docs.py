@@ -1,5 +1,12 @@
-"""Assert every figure quoted in README.md and examples/grid/README.md
-against the certified *_reference.json files and out/*_report.json builds.
+"""Hold these figures in README.md and examples/grid/README.md to the
+certified *_reference.json files and the out/*_report.json builds:
+
+  - pjm5's dispatch, its prices and their range; ieee14's price;
+  - the line tolls of pjm5q and ieee14c;
+  - the multiplier sites of lmp5 and lmp14.
+
+Every other figure in the two files (step counts, worst errors, clock rates,
+LUTs, registers) is not checked here.
 
     python3 sel2rtl/examples/grid/check_docs.py
 """

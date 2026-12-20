@@ -749,7 +749,8 @@ def _z3_headroom_bits(d, bounds_q, iv) -> int:
 def prove(sel_path, sidecar, consts, data_example=None):
     """Prove the no-overflow contract for one sidecar build. Returns a
     report dict with status 'proved' | 'unprovable' | 'unknown' | 'refused' |
-    'no-contract'. 'unknown' is z3 giving no answer, which is neither a
+    'no-contract'. 'unknown' is z3 giving no answer, or one that
+    leans on a sin, exp, log or sqrt value that cannot occur: neither a
     proof nor a rejection. An 'unprovable' that z3 decided carries its
     'counterexample' to induction, and 'from_reset', a run that breaks the
     contract from the reset state, when one was found."""
@@ -810,7 +811,7 @@ def prove(sel_path, sidecar, consts, data_example=None):
                 two, cex2 = _z3_two_step(d, bounds_q, iv)
                 if two == PROVED:
                     induction_ticks = 2
-                elif two == UNKNOWN:
+                elif two in (UNKNOWN, ABSTRACT):    # neither proved nor broken
                     return {"name": name, "status": "unknown",
                             "why": f"2-tick induction: {cex2}"}
                 else:

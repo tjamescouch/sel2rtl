@@ -319,8 +319,16 @@ jobs:
   # rate of every build and stops if one is missing.
   bit-exact:
     needs: [rules, build, corpus, agree, board, clocks]
+    if: always()        # a skipped job reads as a pass, so run and say no
     runs-on: ubuntu-latest
     steps:
+      - name: every job above is green
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for r in $RESULTS; do test "$r" = success || exit 1; done
+
       - uses: actions/checkout@v4
         with:
           path: sel2rtl

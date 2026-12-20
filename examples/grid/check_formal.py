@@ -65,7 +65,7 @@ def check_cap_noninterference() -> None:
         case = CASES[cname]
         base = case.base_mva
         D = float(np.sum(case.load))
-        max_lam, max_mu = 0.0, 0.0
+        max_lam, max_mu, min_lam = 0.0, 0.0, np.inf
         for dmw in np.linspace(lo_mw, hi_mw, 15):
             sc_case = dataclasses.replace(
                 case, name=f"{cname}_{dmw:g}",
@@ -74,13 +74,16 @@ def check_cap_noninterference() -> None:
             # Bus 0 is slack (PTDF column 0 is identically 0), so lmp[0] == lam
             max_lam = max(max_lam, abs(float(lmp_pu[0])) / base,
                           float(np.max(np.abs(lmp_pu))) / base)
+            min_lam = min(min_lam, float(lmp_pu[0]) / base)
             for v in bind.values():
                 max_mu = max(max_mu, abs(float(v)) / base)
         assert max_lam < cap - 20.0 and max_mu < cap - 20.0, (
             cname, max_lam, max_mu, cap)
+        # the energy price is clamped at 0 from below, so it must stay above
+        assert min_lam > 0.0, (cname, min_lam)
         print(f"cap check {cname} ([{lo_mw:g}, +{hi_mw:g}] MW): "
               f"max |lam*, lmp*|={max_lam:.2f}, max |mu*|={max_mu:.2f} $/MWh "
-              f"< cap {cap:g}")
+              f"< cap {cap:g}; min lam*={min_lam:.2f} > 0")
 
 
 def check_two_tick_and_falsifiability() -> None:

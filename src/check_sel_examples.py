@@ -3,7 +3,8 @@
 
 A build uses its file, but is rarely the whole of it. Each spec below is one
 of three kinds, counted by corpus_kinds() and printed at the end:
-  - a definition of the file, compiled as it stands;
+  - a definition of the file, at the length and constants its spec gives
+    (a constant there replaces the file's own);
   - an expression written here, over input streams, that uses the file's
     definitions or its solved values;
   - an expression written here with no input, so its output is a constant.

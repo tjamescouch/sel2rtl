@@ -153,6 +153,9 @@ def main():
     mh_data = {"xs": rng.uniform(-1.0, 1.0, (100, 16)).round(4).tolist()}
     mh_sc = json.loads((EX / "mhattn4.json").read_text())
     mh_rep = sl.build(EX / "mhattn4.sel", mh_sc, OUT, mh_data)
+    assert sl._replaced("L = 128\nk = 2\nv = [1, 2]\n",
+                        {"L": 12, "k": 2, "v": [1, 3], "W": 1.0}) \
+        == {"L": 128.0, "v": "an array"}
     print(f"mhattn4: 2-head pre-norm causal attention (q[h, i] = Wq[h] norm(xs[i])), "
           f"max error vs SEL {mh_rep['max_error_vs_sel']:.2g} "
           f"(bound {mh_rep['error_bound']}), "

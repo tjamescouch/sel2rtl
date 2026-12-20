@@ -710,7 +710,8 @@ def _emit_const_lines(constants: dict) -> list[str]:
 
 def _derive_dual_ascent(d, pick, mean, via, stream_names: list, steps: int,
                         fn_name: str, init: dict | None,
-                        constants: dict | None) -> str:
+                        constants: dict | None,
+                        price_floor: float | None = None) -> str:
     """Symbolically derive same-tick projected dual ascent from a separable
     strictly convex primal QP with box bounds, equality, and optional
     two-sided affine line/capacity limits."""
@@ -782,6 +783,13 @@ def _derive_dual_ascent(d, pick, mean, via, stream_names: list, steps: int,
                 "derived by dual_ascent; supported options are `cap <max>` "
                 f"and `start <{'|'.join(dual_shapes)}>: <value>`")
 
+    if price_floor is not None and (
+            cap_val is None or not -cap_val <= price_floor < cap_val):
+        raise Refuse(f"price_floor {price_floor} needs a `cap` above it, and "
+                     "cannot lie below -cap")
+    lam_lo = None if cap_val is None else \
+        -cap_val if price_floor is None else float(price_floor)
+
     for k, v in (init or {}).items():
         if k in start:
             raise Refuse(f"'{k}' is started twice, by the solver line and by init")
@@ -795,9 +803,10 @@ def _derive_dual_ascent(d, pick, mean, via, stream_names: list, steps: int,
         vals = v if isinstance(v, (list, tuple)) else [v]
         if k in ("mup", "mum") and any(float(x) < -1e-12 for x in vals):
             raise Refuse(f"the start of '{k}' cannot be negative")
+        low = lam_lo if k == "lam" else 0.0
         if cap_val is not None and any(
-                float(x) < -1e-12 or float(x) > cap_val + 1e-12 for x in vals):
-            raise Refuse(f"the start of '{k}' lies outside [0.0, {cap_val}]")
+                float(x) < low - 1e-12 or float(x) > cap_val + 1e-12 for x in vals):
+            raise Refuse(f"the start of '{k}' lies outside [{low}, {cap_val}]")
 
     stream_set = set(stream_names)
     taken = (set(consts) | stream_set
@@ -853,7 +862,8 @@ def _derive_dual_ascent(d, pick, mean, via, stream_names: list, steps: int,
 
     # Render dual updates
     lam_raw = f"lam[t-1] + {alpha!r} * ({d_str} - ({u_star} . {w_str}))"
-    lam_rhs = (f"clip({lam_raw}, 0.0, {cap_val!r})"
+    # the price of an equality takes either sign; only a limit's toll is >= 0
+    lam_rhs = (f"clip({lam_raw}, {lam_lo!r}, {cap_val!r})"
                if cap_val is not None else lam_raw)
 
     lines = [
@@ -1018,14 +1028,21 @@ def _dims(v):
 
 def derive_sgd(selection: str, stream_names: list, steps: int,
                fn_name: str, init: dict = None,
-               constants: dict = None) -> str:
+               constants: dict = None, price_floor: float = None) -> str:
     """Turn an objective (+ optional constraints) + solver line
-    (`sgd`, `pgd`, or `dual_ascent`) into the update recurrence as SEL."""
+    (`sgd`, `pgd`, or `dual_ascent`) into the update recurrence as SEL.
+
+    `cap C` holds a balance's price to [-C, C]: the price of an equality can
+    take either sign. Where it is known not to fall below some value, say so
+    with price_floor; nothing here checks it."""
     d_top, pick_top, mean_top, via_top = _parse_top_selection(selection)
     if via_top.solver.fn.id == "dual_ascent":
         return _derive_dual_ascent(d_top, pick_top, mean_top, via_top,
                                    stream_names, steps, fn_name,
-                                   init=init, constants=constants)
+                                   init=init, constants=constants,
+                                   price_floor=price_floor)
+    if price_floor is not None:
+        raise Refuse("price_floor is for dual_ascent, which has a price")
 
     expr, solver_kind, step, unknowns, start, boxes = _read_selection(
         selection, consts=constants)

@@ -36,7 +36,8 @@ transformer.json: $(SRCS)
 
 transformer_out.config: transformer.json icesugar-pro.lpf
 	$(NEXTPNR) --25k --package CABGA256 --speed 6 \
-	  --json $< --textcfg $@ --lpf icesugar-pro.lpf --freq 25
+	  --json $< --textcfg $@ --lpf icesugar-pro.lpf --freq 25 \
+	  || { rm -f $@; exit 1; }
 
 transformer.bit: transformer_out.config
 	$(ECPPACK) $< $@
