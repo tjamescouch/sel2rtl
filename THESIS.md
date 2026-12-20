@@ -180,8 +180,15 @@ subset of them.
 Pick one real execution technique. Cached decoding is the suggested
 one.
 
-- [ ] It is expressed in a schedule or sidecar, with the .sel model
+- [x] It is expressed in a schedule or sidecar, with the .sel model
   unchanged.
+  Status 2026-12-20: the technique is sharing units, not cached
+  decoding. `"schedule": {"multipliers": 2, "dividers": 2}` in the
+  sidecar builds the untouched attn4.sel on two multiplier blocks in
+  436 clocks a step. Same integers as the one-clock build in Icarus
+  and owaveform; equivalence proved clock by clock, except the exp
+  table's contents, a named gap; placed on the 25F at 65.8 MHz.
+  docs/schedules.md, example_map.py.
   Status 2026-12-19: OPEN; this box was ticked too early. decode.py
   re-implements the block by hand in numpy: it shows the cache is
   correct for this model, not that a schedule can express it.
@@ -195,9 +202,15 @@ one.
   is the model's, not the schedule's: the cache holds while the
   context GROWS; a sliding window re-positions every token under
   learned absolute positions, so there it is semantically void.
-- [ ] The number of compiler changes it needed is written down. Zero
+- [x] The number of compiler changes it needed is written down. Zero
   is a pass. More than zero is a finding: it means the schedule layer
   needs designing before more techniques are added.
+  Status 2026-12-20: four, so a finding. There was no schedule layer:
+  it needed a pass (schedule.py), an emitter, a start/done testbench
+  and a proof. The design is docs/schedules.md. Two hundred random
+  programs found two mistakes in that code and needed nothing added
+  to it. Its real test is block4
+  (C2.4): the count for that program is still to come.
   Status 2026-12-19: not yet known. The numpy replay never goes
   through a compiler, so its zero is vacuous. Having no schedule
   form that can say "cache k and v" is itself the finding.

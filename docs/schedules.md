@@ -1,6 +1,8 @@
 # Schedules: one op graph, N shared multipliers
 
-Design for C2.1. Nothing here is built yet; C2.2 builds it.
+The design (C2.1) and what its first version does (C2.2). The assignment is made
+in `src/sel2rtl/schedule.py`, the Verilog in `slice.emit_scheduled`, and the proof
+in `equiv.prove_scheduled`. `src/example_map.py` builds attn4 this way as `attn4_s`.
 
 ## Why
 
@@ -29,7 +31,7 @@ each operation a unit and a clock, and the emitter writes that machine:
   multiplier. Addition wraps, so the order of the terms cannot change the answer.
 - **Dividers, one table unit, one compare unit.** A divider takes one clock per
   bit instead of one very long clock.
-- **A block RAM for intermediate values**, copied once per read port, with one
+- **A memory for intermediate values**, in block RAM, copied once per read port, with one
   write per clock.
 - **A step counter and a ROM** holding the assignment. Timing never depends on
   the data.
@@ -39,10 +41,20 @@ registers change together on it, so one `start` is one SEL step and learners wor
 the same way as attention. block4 already works this way. Builds without a
 schedule keep their one-clock interface.
 
-## What it should cost
+## What it costs
 
-Clocks per step, from a scheduling model run on the real op graphs. It counts
-loading, pipeline delay and the single write port. It is an estimate, not a build.
+attn4 on two lanes and two dividers, built, then placed on the LFE5U-25F-6 with
+three seeds (yosys and nextpnr, `src/example_fmax.py`):
+
+| Multiplier blocks | Block RAMs | LUTs | Median clock | Clocks per step |
+|---|---|---|---|---|
+| 2 of 28 | 12 of 56 | 1,166 | 65.8 MHz | 436 |
+
+That is 6.6 us a step at 65.8 MHz and 17.4 us at the board's 25 MHz.
+
+The table below is the estimate the choice was made from: clocks per step, from a
+scheduling model run on the real op graphs before anything was built. It said 464
+for the build that takes 436.
 
 | Lanes | Dividers | attn4 | mhattn4 (two heads, with norm) |
 |---|---|---|---|
@@ -54,9 +66,7 @@ loading, pipeline delay and the single write port. It is an estimate, not a buil
 | 8 | 4 | 311 | 471 |
 
 **Dividers are the limit, not multipliers.** Past two lanes, more lanes buy almost
-nothing unless dividers are added too. That is why the field names both. attn4
-would start at two and two: 464 clocks is 19 us at the board's 25 MHz, if it meets
-that clock.
+nothing unless dividers are added too. That is why the field names both.
 
 ## How it is checked
 
@@ -67,20 +77,28 @@ that clock.
    solver.
 3. **The hardware follows the assignment.** For each clock, z3 gets one small
    question: if memory holds the values the assignment says, does it still after
-   this clock? Multiply, divide and table results are opaque symbols here, and each
-   unit is proved against its definition separately.
+   this clock? Every stored value is an opaque symbol. A result is tied to its
+   operands only in the clock that computes it.
 
-The exp table stays the named gap it already is in the unrolled attn4. Step 3 is
-the riskiest part of the design. If it does not finish, the build reports unknown
-and C2.2 names the gap.
+Step 3 was the riskiest part of the design, and it finishes: attn4 is 439 questions
+and takes a few seconds. One of them covers the divider for every operand: by
+induction over its quotient bits, the result is the truncated quotient. Every
+question also checks that its assumptions can hold together.
 
-Planted faults that must be caught: a swapped operand address, a read one clock
-too early, a dropped term, and a register that changes before `done`.
+Not covered by the proof: what the exp table contains (the proof takes the table as
+given and checks where it is read; simulation checks the contents), and inputs that
+change between `start` and `done`.
+
+`src/example_map.py` plants faults in the assignment and in the Verilog, among them
+another operand address, a read one clock too early, a dropped term, and a register
+that changes before `done`. Each must be caught. `src/check_compiler.py` schedules
+200 random programs and compares their integers, and proves ten of them as Verilog.
 
 ## Refused by name in the first version
 
 `schedule` together with `pipeline` or `interleave`; a count below one; sine, log,
-square root and unclamped exp; values that outgrow the RAM. mhattn4 needs square
+square root and unclamped exp; more than 1,024 values. Each value keeps its own
+word (attn4 uses 216), so nothing is ever overwritten within a step. mhattn4 needs square
 root, so it follows attn4.
 
 ## What this settles for T6

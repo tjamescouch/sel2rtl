@@ -302,3 +302,450 @@ def prove_emitter(name: str, verilog: str, d) -> dict:
                          "base value; the active edge (posedge clk) is "
                          "held on the text"}
     return {"name": name, "status": "FAILED", "verdict": verdict}
+
+
+# ------------------------------------------------------- scheduled builds
+class _Step:
+    """yosys's transition relation as plain expressions. In the export every
+    register is a function of an abstract state; here each is a constant, or
+    the value the question says it holds, and its next value is the
+    expression `_t` equates with it. The meaning is yosys's; only the
+    plumbing that hides it from z3's simplifier is gone."""
+
+    def __init__(self, smt2: str, top: str, ab: int):
+        self.top, self.ab = top, ab
+        relation = re.search(rf"^\(define-fun \|{top}_t\| .*?^\)\)",
+                             smt2, re.S | re.M).group(0)
+        self.next = {reg: after for after, reg in re.findall(
+            rf"^  \(= \(\|({top}#[\d#]+)\| state\) "
+            rf"\(\|({top}#[\d#]+)\| next_state\)\)", relation, re.M)}
+        assert len(self.next) == relation.count("next_state)"), \
+            "a line of yosys's transition relation was not understood"
+        self.model, self.sort, self.reg = [], {}, {}
+        for line in smt2[:smt2.index(relation)].splitlines():
+            m = re.match(rf"\(declare-fun \|({top}#[\d#]+)\| \(\|{top}_s\|\)"
+                         r" (.*)\) ; ", line)
+            if m:
+                self.sort[m[1]] = m[2]
+                line = (f"(define-fun |{m[1]}| ((state |{top}_s|)) {m[2]} "
+                        f"|now {m[1]}|)")
+            # a wire that is a declared value, or a slice of one: yosys may
+            # export several inputs or flags as a single word
+            m = re.match(rf"\(define-fun \|{top}_[nm] (\w+)\| \(\(state "
+                         rf"\|{top}_s\|\)\) (?:Bool|\(.*?\)) (?:\(= )?"
+                         rf"(?:\(\(_ extract (\d+) (\d+)\) )?"
+                         rf"\(\|({top}#[\d#]+)\| state\)\)?(?: #b1\))?\)$",
+                         line)
+            if m and m[4] in self.sort:
+                self.reg[m[1]] = (m[4], m[2] and (int(m[2]), int(m[3])))
+            self.model.append(line)
+        self.sorts = [x for x in self.model if x.startswith("(declare-sort")]
+        self.model = [x for x in self.model if not x.startswith(
+            ("(declare-sort", ";"))]
+
+    def _as(self, sort, val):
+        """A one-bit value where yosys kept a Bool."""
+        if sort != "Bool":
+            return val
+        return {"#b1": "true", "#b0": "false"}.get(val, f"(= {val} #b1)")
+
+    def question(self, symbols, given, facts, want) -> str:
+        """Two answers. sat: the registers in `given` can hold their values
+        while the definitions in `facts` are true, so the second answer is
+        about something. unsat: then every register in `want` gets its
+        value."""
+        now, words, slices = {}, [], {}
+        for reg, val in given:
+            if isinstance(reg, tuple):
+                words.append((reg[0], val))
+                continue
+            at, part = self.reg[reg]
+            if part:
+                slices.setdefault(at, {})[part] = val
+                continue
+            assert at not in now, reg
+            now[at] = self._as(self.sort[at], val)
+        out = list(self.sorts) + [f"(declare-const {n} {sort})"
+                                  for n, sort in symbols.items()]
+        for at, parts in slices.items():
+            top = int(re.match(r"\(_ BitVec (\d+)\)", self.sort[at])[1]) - 1
+            word = []
+            for (hi, lo), val in sorted(parts.items(), reverse=True):
+                assert hi <= top, "two wires share a bit"
+                if hi < top:
+                    out.append(f"(declare-const |rest {at} {top}| "
+                               f"(_ BitVec {top - hi}))")
+                    word.append(f"|rest {at} {top}|")
+                word.append(val)
+                top = lo - 1
+            if top >= 0:
+                out.append(f"(declare-const |rest {at} {top}| "
+                           f"(_ BitVec {top + 1}))")
+                word.append(f"|rest {at} {top}|")
+            assert at not in now
+            now[at] = word[0] if len(word) == 1 else f"(concat {' '.join(word)})"
+        if words:
+            at = self.reg["mem"][0]
+            out.append(f"(declare-const before {self.sort[at]})")
+            now[at] = "before"
+            for a, val in words:
+                now[at] = f"(store {now[at]} {_bv(a, self.ab)} {val})"
+        for at, sort in self.sort.items():
+            out.append(f"(define-fun |now {at}| () {sort} {now[at]})"
+                       if at in now else f"(declare-const |now {at}| {sort})")
+        out += self.model + [f"(declare-const s |{self.top}_s|)"]
+        goals = []
+        for reg, val in want:
+            at, part = self.reg["mem" if isinstance(reg, tuple) else reg]
+            after = f"(|{self.next[at]}| s)"
+            if isinstance(reg, tuple):
+                after = f"(select {after} {_bv(reg[0], self.ab)})"
+            if part:
+                after = "((_ extract {} {}) {})".format(*part, after)
+            else:
+                val = self._as(self.sort[at], val)
+            goals.append(f"(= {after} {val})")
+        return "\n".join(out + [f"(assert {x})" for x in facts] + [
+            "(check-sat)",
+            "(assert (not (and true " + " ".join(goals) + ")))",
+            "(check-sat)"])
+
+
+class _Clock:
+    """One clock of a scheduled build as a question for z3: where the
+    datapath holds what schedule.clock says before the edge, does it after?
+
+    Every value is a constant of its own, v<form>. What a unit makes during
+    this clock is tied to its operands by the operation's definition; every
+    other value stays opaque. A definition may be used in any clock because
+    one form has one meaning, so no clock has to look back at another."""
+
+    def __init__(self, p, top):
+        self.p, self.top = p, top
+        self.w, self.f = p.d.width, p.d.frac
+        self.names: dict[str, str] = {}
+
+    def sym(self, name, sort_bits):
+        self.names[name] = f"(_ BitVec {sort_bits})"
+        return name
+
+    def v(self, A, i):
+        c = A.value(i)
+        return _bv(c, self.w) if c is not None else self.sym(f"v{i}", self.w)
+
+    def prod(self, A, ab):
+        return self.sym("p{}_{}".format(*ab), 2 * self.w)
+
+    def index(self, i):
+        return self.sym(f"ix{i}", 12)
+
+    def div(self, A, a, b, j):
+        """The divider's registers j bits into a / b."""
+        w, n = self.w, self.p.div_clocks()
+        va, vb = self.v(A, a), self.v(A, b)
+        mag = lambda x: f"(ite (bvslt {x} {_bv(0, w)}) (bvneg {x}) {x})"  # noqa: E731
+        bit = f"((_ extract {w - 1} {w - 1}) (bvxor {va} {vb}))"
+        zero = f"(ite (= {vb} {_bv(0, w)}) #b1 #b0)"
+        return {"nq": self.sym(f"nq{a}_{b}_{j}", n),
+                "rem": self.sym(f"rem{a}_{b}_{j}", w),
+                "den": mag(vb), "neg": bit, "zero": zero,
+                "cnt": _bv(n - j, n.bit_length())}, mag(va)
+
+    def state(self, A, s) -> list[tuple]:
+        """The datapath registers that hold something, with their values. A
+        memory word is ((address,), value)."""
+        out, p = [], self.p
+        for k in range(p.lanes):
+            for reg, key in (("x", "x"), ("y", "y"), ("z", "y2"),
+                             ("acc", "acc")):
+                if s[key][k] is not None:
+                    out.append((f"{reg}{k}", self.v(A, s[key][k])))
+            if s["p"][k] is not None:
+                out.append((f"p{k}", self.prod(A, s["p"][k])))
+        for reg, key in (("g", "P"), ("h", "Q"), ("cmp", "cmp"),
+                         ("tab", "tab")):
+            if s[key] is not None and (key != "tab" or self.table):
+                out.append((reg, self.v(A, s[key])))
+        if s["ix"] is not None and self.table:
+            out.append(("ix", self.index(s["ix"])))
+        for i in range(p.dividers):
+            if s["div"][i]:
+                out += [(f"{reg}{i}", val) for reg, val in
+                        self.div(A, *s["div"][i])[0].items()]
+        out += [((a,), self.v(A, i)) for a, i in s["mem"].items()]
+        out += [(f"o{o}", self.v(A, i)) for o, i in s["o"].items()]
+        return out
+
+    def meaning(self, A, op, args, res) -> str | None:
+        """One operation as its definition, in the op graph's own terms."""
+        w, f, p = self.w, self.f, self.p
+        zero = _bv(0, w)
+        a = self.v(A, args[0]) if args else None
+        if op in ("add", "sub"):
+            e = f"(bv{op} {a} {self.v(A, args[1])})"
+        elif op == "mul":
+            if A.value(res) is not None:
+                return None
+            e = (f"((_ extract {w - 1} 0) (bvashr (bvadd "
+                 f"{self.prod(A, args)} {_bv(1 << (f - 1), 2 * w)}) "
+                 f"{_bv(f, 2 * w)}))")
+        elif op == "relu":
+            e = f"(ite (bvslt {a} {zero}) {zero} {a})"
+        elif op == "step":
+            e = f"(ite (bvsgt {a} {zero}) {_bv(1 << f, w)} {zero})"
+        elif op == "floor":
+            e = f"(bvand {a} {_bv(~((1 << f) - 1), w)})"
+        elif op == "zgate":
+            e = f"(ite (= {a} {zero}) {zero} {self.v(A, args[1])})"
+        elif op == "exp":
+            if not self.table:       # the model's table unit, not built here
+                return None
+            e = f"(select elut {self.index(args[0])})"
+        elif op == "div":
+            r, _ = self.div(A, *args, p.div_clocks())
+            q = f"((_ extract {w - 1} 0) {r['nq']})"
+            e = (f"(ite (= {r['zero']} #b1) {zero} (ite (= {r['neg']} #b1) "
+                 f"(bvneg {q}) {q}))")
+        else:
+            raise AssertionError(op)
+        return f"(= {self.v(A, res)} {e})"
+
+    def made(self, A, s, n) -> list[str]:
+        """What the edge makes that is not a value yet: products, table
+        indices and quotient bits, each from the registers before it."""
+        w, f, out, p = self.w, self.f, [], self.p
+        for k in range(p.lanes):
+            if n["p"][k] is not None:
+                a, b = (f"((_ sign_extend {w}) {self.v(A, i)})"
+                        for i in n["p"][k])
+                out.append(f"(= {self.prod(A, n['p'][k])} (bvmul {a} {b}))")
+        if n["ix"] is not None and self.table:
+            ew = 2 * w + 32
+            t = (f"(bvsub ((_ sign_extend {ew - w}) {self.v(A, n['ix'])}) "
+                 f"{_bv(sl._q(sl.EXPLO, f), ew)})")
+            i = (f"(bvashr (bvadd (bvmul {t} "
+                 f"{_bv(sl._q(sl.EXPN / -sl.EXPLO, f), ew)}) "
+                 f"{_bv(1 << (2 * f - 1), ew)}) {_bv(2 * f, ew)})")
+            top = _bv(sl.EXPN, ew)
+            out.append(f"(= {self.index(n['ix'])} (ite (bvslt {t} "
+                       f"{_bv(0, ew)}) {_bv(0, 12)} ((_ extract 11 0) "
+                       f"(ite (bvsgt {i} {top}) {top} {i}))))")
+        nb = p.div_clocks()
+        for d in n["div"]:
+            if d is None or d in s["div"]:
+                continue
+            a, b, j = d
+            r, mag = self.div(A, a, b, j)
+            if j == 0:
+                num = f"(concat {mag} {_bv(0, f)})" if f else mag
+                out += [f"(= {r['nq']} {num})", f"(= {r['rem']} {_bv(0, w)})"]
+            else:
+                q, _ = self.div(A, a, b, j - 1)
+                out += _quotient_bit(q["nq"], q["rem"], r["den"],
+                                     r["nq"], r["rem"], nb, w)
+        return out
+
+
+def _quotient_bit(nq, rem, den, nq2, rem2, nb, w):
+    """Bring down one bit of the dividend and try the divisor."""
+    m = f"(concat {rem} ((_ extract {nb - 1} {nb - 1}) {nq}))"
+    d = f"(concat #b0 {den})"
+    ge = f"(bvuge {m} {d})"
+    return [f"(= {rem2} ((_ extract {w - 1} 0) (ite {ge} (bvsub {m} {d}) "
+            f"{m})))",
+            f"(= {nq2} (concat ((_ extract {nb - 2} 0) {nq}) "
+            f"(ite {ge} #b1 #b0)))"]
+
+
+def _z3(text: str, seconds: int = 300) -> list[str]:
+    with tempfile.TemporaryDirectory() as td:
+        path = pathlib.Path(td) / "q.smt2"
+        path.write_text(text)
+        r = subprocess.run([_z3_bin(), f"-T:{seconds}", "-smt2", str(path)],
+                           capture_output=True, text=True)
+    return r.stdout.split("\n")[:-1] or [r.stderr[:200] or "no answer"]
+
+
+def prove_divider(w: int, f: int) -> str:
+    """w + f quotient bits are |a| << f over |b|, for every a and every
+    b != 0. By induction over the bits taken so far, N of them:
+    N = q * b + r with 0 <= r < b. One bit keeps that true over the
+    integers, the registers hold those integers without loss, and such a
+    q is the quotient. Returns z3's word: unsat proves it."""
+    nb = w + f
+    whole = """(declare-const N Int)(declare-const qb Int)(declare-const r Int)
+(declare-const b Int)(declare-const bit Int)
+(assert (and (= N (+ qb r)) (<= 0 r) (< r b) (<= 0 bit) (<= bit 1)))
+(define-fun m () Int (+ (* 2 r) bit))
+(define-fun r2 () Int (ite (>= m b) (- m b) m))
+(define-fun qb2 () Int (+ (* 2 qb) (ite (>= m b) b 0)))
+(assert (not (and (= (+ (* 2 N) bit) (+ qb2 r2)) (<= 0 r2) (< r2 b))))
+(check-sat)
+"""
+    eqs = " ".join(_quotient_bit("nq", "rem", "den", "nq2", "rem2", nb, w))
+    ext = lambda x: f"((_ zero_extend 2) {x})"  # noqa: E731
+    top = f"((_ zero_extend {w + 1}) ((_ extract {nb - 1} {nb - 1}) nq))"
+    m = f"(bvadd (bvshl {ext('rem')} {_bv(1, w + 2)}) {top})"
+    regs = f"""(declare-const nq (_ BitVec {nb}))(declare-const nq2 (_ BitVec {nb}))
+(declare-const rem (_ BitVec {w}))(declare-const rem2 (_ BitVec {w}))
+(declare-const den (_ BitVec {w}))
+(assert (and {eqs} (bvult rem den) (bvule den {_bv(1 << (w - 1), w)})))
+(assert (not (and (bvult rem2 den)
+  (= {ext('rem2')} (ite (bvuge {m} {ext('den')}) (bvsub {m} {ext('den')}) {m}))
+  (= ((_ extract 0 0) nq2) (ite (bvuge {m} {ext('den')}) #b1 #b0))
+  (= ((_ extract {nb - 1} 1) nq2) ((_ extract {nb - 2} 0) nq)))))
+(check-sat)
+"""
+    got = [_z3(q, 60)[-1] for q in (whole, regs)]
+    return "unsat" if got == ["unsat", "unsat"] else " / ".join(got)
+
+
+def prove_scheduled(name: str, verilog: str, p, jobs: int = 4) -> dict:
+    """Prove that the emitted Verilog of a scheduled build (as yosys reads
+    it) takes the registers from one program step to the next exactly as the
+    op graph does, for every register state and every input.
+
+    The rows are compared with the graph first (schedule.check, exact, no
+    solver). Then one z3 question per clock: the datapath follows the rows.
+    Status 'proved', 'FAILED', 'unknown' or 'skipped'; `gap` names what is
+    left outside. The inputs are assumed to hold from start to done."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from sel2rtl import schedule
+
+    edges = re.findall(r"always\s*@\s*\(\s*(\w+)\s+clk\s*\)", verilog)
+    if not edges or any(e != "posedge" for e in edges):
+        return {"name": name, "status": "FAILED",
+                "verdict": "clock edge: every clocked block must be "
+                           "@(posedge clk)"}
+    try:
+        schedule.check(p)
+    except AssertionError as e:
+        return {"name": name, "status": "FAILED", "verdict": str(e)}
+    if need("yosys", f"{name}: scheduled Verilog == op graph") is None:
+        return {"name": name, "status": "skipped", "why": "yosys not installed"}
+    with tempfile.TemporaryDirectory() as td:
+        (pathlib.Path(td) / "m.v").write_text(verilog)
+        r = subprocess.run(
+            ["yosys", "-q", "-p", f"read_verilog m.v; hierarchy -top {name}; "
+             "proc -norom; memory_collect; write_smt2 -wires m.smt2"],
+            cwd=td, capture_output=True, text=True)
+        if r.returncode:
+            raise RuntimeError(f"yosys failed on {name}:\n{r.stderr[-2000:]}")
+        model = (pathlib.Path(td) / "m.smt2").read_text()
+
+    class Logged(schedule.Syms):
+        """Canonical forms that remember which operations made them."""
+        log: list = []
+
+    def logged(op):
+        plain = getattr(schedule.Syms, op)
+
+        def go(self, *args):
+            res = plain(self, *args)
+            self.log.append((op, args, res))
+            return res
+        return go
+
+    for op in ("add", "sub", "mul", "relu", "step", "floor", "zgate", "exp",
+               "div"):
+        setattr(Logged, op, logged(op))
+
+    d, w, f = p.d, p.d.width, p.d.frac
+    A, q, hw = Logged(d), _Clock(p, name), _Step(model, name, p.ab)
+    q.table = any(sl._has_exp(op) for _, op, _ in d.regs)
+    if q.table:
+        q.names["elut"] = hw.sort[hw.reg["elut"][0]]
+    rb, pb = sum(b for _, b in p.layout), max(1, (len(p.rows) - 1).bit_length())
+    R = len(p.rows)
+    wire = {}
+    for s, dd in {**{s: 0 for s in d.streams}, **d.sdelay}.items():
+        for j in range(dd + 1):
+            wire[("in", s, j)] = f"d_{s}_{j}" if j else f"in_{s}"
+    for n, _, _ in d.regs:
+        for j in range(d.rdelay.get(n, 0) + 1):
+            wire[("reg", n, j)] = f"dr_{n}_{j}" if j else f"r_{n}"
+    val = {s: q.v(A, A.src(s)) for s in wire}
+    held = [s for s in wire if s[0] == "reg" or s[2]]     # registers
+    tab = [("elut", "elut")] if q.table else []
+    flag = lambda b: "#b1" if b else "#b0"  # noqa: E731
+
+    def control(busy, pc, row):
+        return [("busy", flag(busy)), ("pc", _bv(pc, pb)), ("u", _bv(row, rb))]
+
+    ready = [("rst", "#b0")] + [(wire[s], val[s]) for s in wire] + tab
+    kept = [(wire[s], val[s]) for s in held] + tab
+    quiet = [("done", "#b0")]
+    base_of = {n: _bv(sl._mask(sl._q(b, f), w), w) for n, _, b in d.regs}
+    stopped, begun = control(False, 0, 0), control(True, 0, 0)
+    run = [
+        ("reset", [("rst", "#b1")], [], stopped + quiet + [
+            (wire[s], base_of[s[1]] if s[0] == "reg" else _bv(0, w))
+            for s in held]),
+        ("waiting", ready + stopped + [("start", "#b0")], [],
+         stopped + quiet + kept),
+        ("start", ready + stopped + [("start", "#b1")], [],
+         begun + quiet + kept),
+        ("first", ready + begun, [],
+         control(R > 1, 1 % R, p.rows[0]) + quiet + kept)]
+    q.sym("go", 1)
+    s = schedule.idle(p)
+    for t, row in enumerate(p.rows):
+        A.log = []
+        n = schedule.clock(p, s, p.decode(row), A)
+        facts = q.made(A, s, n) + [
+            x for x in (q.meaning(A, *e) for e in A.log) if x]
+        # row t acts while pc already points at row t + 1
+        ahead = lambda i: control(i < R, i % R, p.rows[i - 1])  # noqa: E731
+        given = ready + ahead(t + 1) + q.state(A, s) + [("start", "go")]
+        want = q.state(A, n) + tab
+        if t + 1 < R:
+            want += ahead(t + 2) + quiet + kept
+        else:
+            # the step is over: every register takes its new value at once
+            want += [("done", "#b1"), ("busy", "go"), ("pc", _bv(0, pb)),
+                     ("u", _bv(0, rb))]
+            regs = [n_ for n_, _, _ in d.regs]
+            want += [(wire[x], val[(x[0], x[1], x[2] - 1)] if x[2]
+                      else q.v(A, n["o"][regs.index(x[1])])) for x in held]
+        run.append((f"row {t}", given, facts, want))
+        s = n
+
+    bad = []
+
+    def ask(c):
+        """One wrong clock settles it, and so do three that z3 cannot
+        decide; the questions still waiting are then not asked."""
+        if "sat" in bad or len(bad) >= 3:
+            return c[0], "not asked"
+        got = _z3(hw.question(q.names, *c[1:]), 30)
+        if got[0] == "unsat":
+            got = "its assumptions contradict each other"
+        elif got[0] != "sat" or len(got) != 2:
+            got = "no answer: " + " ".join(got)[:120]
+        else:
+            got = got[1]
+        if got != "unsat":
+            bad.append(got)
+        return c[0], got
+
+    with ThreadPoolExecutor(jobs) as pool:
+        answers = list(pool.map(ask, run))
+    if p.dividers:
+        answers.append(("the divider", prove_divider(w, f)))
+    out = {"name": name, "clocks": p.clocks, "questions": len(answers)}
+    wrong = [f"{c}: {a}" for c, a in answers if a == "sat"]
+    open_ = [f"{c}: {a}" for c, a in answers
+             if a not in ("sat", "unsat", "not asked")]
+    if wrong:
+        return {**out, "status": "FAILED", "verdict": "; ".join(wrong[:3])}
+    if open_:
+        return {**out, "status": "unknown", "verdict": "; ".join(open_[:3])}
+    if q.table:
+        out["gap"] = ("the exp table's contents: the proof takes the table "
+                      "as given and checks only where it is read")
+    return {**out, "status": "proved",
+            "claim": "for every register state and every input held from "
+                     "start to done, the emitted Verilog (as yosys reads it) "
+                     "gives every register the op graph's next value, all on "
+                     "the clock that raises done"}

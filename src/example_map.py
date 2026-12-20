@@ -7,9 +7,11 @@ Covers both `transformer.sel` (single-head `attn`) and `stories.sel` /
 `bigbabytalk` (multi-head pre-norm `attn(dm, dk, nh)` with 3D weight tensors
 `Wq[nh, dk, dm]`, 2-index positional families `q[h, i]`, and `norm(xs[i])`).
 """
+import dataclasses
 import importlib.util
 import json
 import pathlib
+import re
 import sys
 
 import numpy as np
@@ -20,7 +22,7 @@ OUT = HERE.parent / "out"
 sys.path.insert(0, str(HERE))
 
 from sel2rtl import slice as sl          # noqa: E402
-from sel2rtl import equiv, formal, tools # noqa: E402
+from sel2rtl import equiv, formal, schedule, tools  # noqa: E402
 
 SEL_EX = pathlib.Path(sl.sel.__file__).resolve().parents[2] \
     / "examples" / "files"
@@ -31,6 +33,102 @@ def _load(name):
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     return m
+
+
+SHARED = {"multipliers": 2, "dividers": 2}
+
+
+def scheduled(sc, data, fin):
+    """attn4 again on two multipliers and two dividers (THESIS.md T6): the
+    same integers, many clocks a step, and the proof that says so."""
+    name = "attn4_s"
+    rep = sl.build(EX / "attn4.sel", {**sc, "name": name, "schedule": SHARED},
+                   OUT, data)
+    fin.icarus(name, "RTL OK")
+    expected = [[ln for ln in (OUT / f"{n}_tb.v").read_text().splitlines()
+                 if re.match(r"\s*(initial|[es]_\w+\[)", ln)
+                 and "VERDICT" not in ln] for n in ("attn4", name)]
+    assert len(expected[0]) > 100 and expected[0] == expected[1], \
+        "the two builds were not held to the same numbers"
+    at = rep["schedule"]
+    print(f"attn4_s: the same 200 steps and the same integers as the one-clock "
+          f"build, on {at['multipliers']} multipliers and {at['dividers']} "
+          f"dividers, {at['clocks_per_step']} clocks a step")
+
+    d = sl.read_map_function((EX / "attn4.sel").read_text(), "gate",
+                             sc["map"], sc["constants"], 16, 10, name)
+    p = schedule.plan(d, SHARED)
+    v = (OUT / f"{name}.v").read_text()
+    assert v == sl.emit_scheduled(p)
+    r = equiv.prove_scheduled(name, v, p)
+    if tools.proof(r, "proved"):
+        assert "exp table" in r["gap"], r
+        print(f"attn4_s: proved, {r['questions']} questions: {r['claim']}")
+        print(f"attn4_s: named gap: {r['gap']}")
+
+    # ------------------------------ faults in the rows: no solver needed
+    def row(i, **new):
+        """The plan with some fields of row i replaced."""
+        u, v_, at_ = {**p.decode(p.rows[i]), **new}, 0, 0
+        for field, bits in p.layout:
+            v_ |= u[field] << at_
+            at_ += bits
+        return dataclasses.replace(p, rows=p.rows[:i] + [v_] + p.rows[i + 1:])
+
+    rows = [p.decode(x) for x in p.rows]
+    mul = next(i for i, u in enumerate(rows) if u["xa0"] and not
+               rows[i + 1]["kc0"] and not rows[i + 2]["pl0"])
+    more = next(i for i, u in enumerate(rows)       # a sum's second term
+                if i > mul and not u["fr0"] and u["sg0"] == 0
+                and rows[i - 1]["fr0"] and not u["pl0"])
+    write = next(i for i, u in enumerate(rows) if u["we"] and u["ws"] == 0)
+    last = len(rows) - 1
+    faults = {
+        "another operand address": row(mul, xa0=rows[mul]["xa0"] ^ 1),
+        "a term dropped from a sum": row(more, fr0=1),
+        "a term subtracted, not added": row(more, sg0=1),
+        "a result taken from the wrong unit":
+            row(write, ws=p.sel("lane", 1)),
+        "registers that change early": row(last - 1, cm=1)}
+    early = None                       # an operand read before it is written
+    for i in range(1, last):
+        a = rows[i]["wa"]
+        if rows[i]["we"] and rows[i + 1]["xa0"] == a != 0:
+            early = dataclasses.replace(row(i, xa0=a))
+            early = dataclasses.replace(early, rows=[
+                *early.rows[:i + 1],
+                *row(i + 1, xa0=0).rows[i + 1:]])
+            break
+    assert early, "no operand is read the clock after its write"
+    faults["an operand read one clock too early"] = early
+    for what, bad in faults.items():
+        try:
+            schedule.check(bad)
+        except AssertionError as e:
+            print(f"planted in the rows: {what}: {str(e)[:60]}")
+        else:
+            raise SystemExit(f"a planted fault passed: {what}")
+
+    # ------------------------- faults in the Verilog: the proof must fail
+    faults = {
+        "another operand address": ("mem[u_xa0]", "mem[u_xa0 ^ 1]"),
+        "a product rounded down": ("p1 + 32'sd512", "p1 + 32'sd0"),
+        "a term dropped from a sum": ("(a0 + t0)", "a0"),
+        "a register that changes before done":
+            ("if (u_cm) begin", "if (u_cm | u_oe) begin"),
+        "a quotient bit": ("dm1 >= {1'b0, den1}", "dm1 > {1'b0, den1}"),
+        "a write that start can block": ("if (u_we)", "if (u_we & ~start)"),
+        "a reset value": ("r_y__3 <= 16'sd0", "r_y__3 <= 16'sd1")}
+    for what, (old, new) in faults.items():
+        assert v.count(old) >= 1, old
+        r = equiv.prove_scheduled(name, v.replace(old, new, 1), p)
+        if tools.proof(r, "FAILED"):
+            print(f"planted in the Verilog: {what}: {r['verdict'][:60]}")
+    tools.planted(name, OUT, "if (u_cm) begin", "if (u_cm | u_oe) begin")
+    tools.planted(name, OUT, "(a0 + t0)", "a0")
+    elut = sl._exp_lut(10)               # the named gap: simulation sees it
+    tools.planted(name, OUT, f"elut[{sl.EXPN}]={elut[sl.EXPN]};",
+                  f"elut[{sl.EXPN}]={elut[sl.EXPN] + 1};")
 
 
 def main():
@@ -48,6 +146,8 @@ def main():
           f"{rep['max_error_vs_sel']:.2g} (bound {rep['error_bound']}), "
           f"{rep['multipliers_or_tables']} mul/table sites")
     fin.icarus("attn4", "RTL OK")
+
+    scheduled(sc, data, fin)
 
     # ------------------------------------ multi-head pre-norm map build (T1)
     mh_data = {"xs": rng.uniform(-1.0, 1.0, (100, 16)).round(4).tolist()}

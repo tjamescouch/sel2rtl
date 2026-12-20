@@ -12,13 +12,14 @@ import pathlib
 import random
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from sel2rtl import derive, tools          # noqa: E402
+from sel2rtl import derive, equiv, schedule, tools  # noqa: E402
 from sel2rtl import slice as sl            # noqa: E402
 
 W, F = 24, 16
@@ -149,6 +150,92 @@ def pipelining(rng, out):
     print(f"pipelining: {same} random programs arrive exactly one clock "
           f"late, {no} that would not are refused; a pulse on each input "
           "arrives when the report says")
+
+
+# --------------------------------------------------------------- schedules
+def schedules(rng, out):
+    """Any program on shared units gives the integers of its op graph: by the
+    rows alone for every program, and for some as Verilog, in Icarus and by
+    proof."""
+    extra = [
+        "a[t-1] / (b[t-2]*b[t-2] + 0.5)", "0.2 * exp(a[t-1] - z[t-1])",
+        "0.1 * (b[t-1] > y[t-1])", "clip(a[t-2], -0.4, 0.4) * z[t-1]",
+        "0.1 * max(a[t-1], z[t-1]) / (1 + abs(y[t-1]))"]
+    kinds, hardware = set(), []
+    for i in range(200):
+        body = random_program(rng).split("\n")
+        for k in (2, 3):                 # the lines of y and z
+            body[k - 1] += "".join(f" + {t}" for t in
+                                   rng.sample(extra, rng.randint(0, 2)))
+        d = read("\n".join(body), ["a", "b"], *rng.choice([(24, 16), (16, 10),
+                                                           (18, 12)]))
+        spec = {"multipliers": rng.randint(1, 4), "dividers": rng.randint(1, 3)}
+        p = schedule.plan(d, spec)
+        schedule.check(p)
+        kinds |= {u for u in p.busy}
+        T = 8
+        data = {s: samples(rng, T, 0) for s in "ab"}
+        want = sl.reference_run(d, data)
+        q = lambda v: sl._mask(sl._q(v, d.frac), d.width)  # noqa: E731
+        ins = {s: [q(v) for v in data[s]] for s in "ab"}
+        base = {n: q(b) for n, _, b in d.regs}
+        for t in range(T):
+            at = {}
+            for kind, s, j in p.sources:
+                k = t - j
+                at[(kind, s, j)] = (
+                    (ins[s][k] if k >= 0 else 0) if kind == "in"
+                    else want[s][k - 1] if k > 0 else base[s])
+            got = schedule.step_ints(p, at)
+            assert got == [want[n][t] for n, _, _ in d.regs], (i, t, d.src)
+        if i % 20 == 0:
+            hardware.append((p, emit_bench(out, f"s{i}", p, want, data, T)))
+    assert kinds == {"multipliers", "dividers"}, kinds
+
+    def judge(job):
+        p, v = job
+        tools.icarus(p.d.name, out)
+        return equiv.prove_scheduled(p.d.name, v, p)
+    with ThreadPoolExecutor(5) as pool:
+        for r in pool.map(judge, hardware):
+            tools.proof(r, "proved")
+    print(f"schedules: 200 random programs on 1-4 lanes and 1-3 dividers "
+          f"equal their op graph; {len(hardware)} of them as Verilog too")
+
+    d = read("f(x) = y\n  where y[t: 0..9] = 0.5*y[t-1] + {}\n"
+             "        y[0] = 0\n".format("sin(x[t-1])"), ["x"])
+    ok = {"multipliers": 1, "dividers": 1}
+    refused(lambda: schedule.plan(d, ok), "no unit for", "sin")
+    d = read("f(x) = y\n  where y[t: 0..9] = 0.5*y[t-1] + x[t-1]\n"
+             "        y[0] = 0\n", ["x"])
+    for bad in (0, -1, 1.5, True, "2"):
+        refused(lambda: schedule.plan(d, {**ok, "multipliers": bad}),
+                "multipliers is", "whole number")
+    refused(lambda: schedule.plan(d, {"multipliers": 1}), "exactly")
+    refused(lambda: schedule.plan(d, {**ok, "adders": 1}), "exactly")
+    wide = " + ".join(f"exp(x[t-1]*{k / 1000 + 0.001:.3f})" for k in range(600))
+    big = read(f"f(x) = y\n  where y[t: 0..9] = 0*y[t-1] + {wide}\n"
+               "        y[0] = 0\n", ["x"])
+    refused(lambda: schedule.plan(big, ok), "memory holds 1024")
+    src = ("N = 3\nf(x) = y\n  where y[t: 0..N] = 0*y[t-1] + 0.5*x[t-1]\n"
+           "        y[0] = 0\n")
+    x = {"x": [0.1, 0.2, 0.3, 0.0]}
+    for other in ({"pipeline": {"stages": 2}}, {"interleave": 2}):
+        refused(lambda: build(src, x, out, schedule=ok, **other),
+                "schedule and", "cannot be combined")
+    build(src, x, out, schedule=ok)
+    tools.icarus("probe", out)
+    print("schedules: sine, a full memory, bad counts, pipeline and "
+          "interleave are refused by name")
+
+
+def emit_bench(out, name, p, want, data, steps):
+    p.d.name = name
+    v = sl.emit_scheduled(p)
+    (out / f"{name}.v").write_text(v)
+    (out / f"{name}_tb.v").write_text(
+        sl.emit_tb(p.d, want, data, steps, p.clocks))
+    return v
 
 
 # ----------------------------------------------------------- the arithmetic
@@ -549,6 +636,7 @@ def main():
         out = pathlib.Path(td)
         interleaving(rng)
         pipelining(rng, out)
+        schedules(random.Random(20261220), out)
         arithmetic(out)
         own_names(out)
         gradients()
