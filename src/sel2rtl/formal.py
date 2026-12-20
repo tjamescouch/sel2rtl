@@ -57,6 +57,22 @@ ABSTRACT = "abstract"
 
 
 # ------------------------------------------------------------- intervals
+def _is_select(op) -> bool:
+    """Whether an add is _lang.select_scalar's two-way select,
+    zgate(c, a) + zgate(1 - [c != 0], b): exactly one gate is open, so the
+    sum is a or b and its interval is their hull, not their sum. Without it
+    a chain of selects (top over 65 logits) doubles its bound at each link."""
+    ga, gb = op.a, op.b
+    if ga.kind != "zgate" or gb.kind != "zgate":
+        return False
+    z = gb.a
+    if not (z.kind == "sub" and z.a.kind == "const" and z.a.a == 1.0):
+        return False
+    nz, c = z.b, ga.a
+    return (nz.kind == "add" and nz.a.kind == "step" and nz.b.kind == "step"
+            and nz.a.a is c and nz.b.a.kind == "neg" and nz.b.a.a is c)
+
+
 def _ival_ev(d, bounds_q, iv, clamp_sqrt=False):
     """An evaluator: op -> its integer interval, for registers in iv."""
     w, f = d.width, d.frac
@@ -84,6 +100,9 @@ def _ival_ev(d, bounds_q, iv, clamp_sqrt=False):
             return iv[op.a]
         if op.kind == "add":
             (a, b), (c, e) = ev(op.a), ev(op.b)
+            if _is_select(op):           # one branch passes, never both
+                (a, b), (c, e) = ev(op.a.b), ev(op.b.b)
+                return (min(a, c), max(b, e))
             return (a + c, b + e)
         if op.kind == "sub":
             (a, b), (c, e) = ev(op.a), ev(op.b)
@@ -172,6 +191,27 @@ def _ival_max_abs(d, bounds_q, iv) -> int:
     for _, op, _ in d.regs:
         walk(op)
     return hi_abs
+
+
+def _ival_fits(d, bounds_q, iv) -> bool:
+    """Whether every wire's interval, registers' next values included, fits
+    the word. Then no step wraps, so the unwrapped intervals are the
+    machine's, and iv (a fixpoint of _ival_prop) is inductive."""
+    lim = 1 << (d.width - 1)
+    try:
+        ev = _ival_ev(d, bounds_q, iv)
+        seen: set = set()
+
+        def walk(op):
+            if not isinstance(op, sl.Op) or id(op) in seen:
+                return True
+            seen.add(id(op))
+            lo, hi = ev(op)
+            return -lim <= lo and hi < lim and walk(op.a) and walk(op.b)
+
+        return all(walk(op) for _, op, _ in d.regs)
+    except (sl.Refuse, AssertionError):  # a domain or an op intervals don't bound:
+        return False                      # z3 decides
 
 
 def _ival_prop(d, bounds_q, max_iters=256):
@@ -801,6 +841,17 @@ def prove(sel_path, sidecar, consts, data_example=None):
         return {"name": name, "status": "unprovable", "why": str(e)}
 
     induction_ticks = 1
+    if iv is not None and inv_q is None and _ival_fits(d, bounds_q, iv):
+        # every wire's interval fits the word, so none wraps and the
+        # intervals are the machine's own: no solver is needed
+        return {"name": name, "status": "proved", "induction_ticks": 1,
+                "claim": "for every stream within the declared bounds, at "
+                         "every step, no intermediate exceeds the word: the "
+                         "mask never changes a value (interval bounds, no "
+                         "solver needed)",
+                "invariant": {n: [lo, hi] for n, (lo, hi) in iv.items()},
+                "headroom_bits": (d.width - 1)
+                - _ival_max_abs(d, bounds_q, iv).bit_length()}
     if iv is not None:
         one, cex = _z3_step(d, bounds_q, iv)
         if one != PROVED:
