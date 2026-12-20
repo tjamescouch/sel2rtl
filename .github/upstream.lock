@@ -2,5 +2,5 @@
 # The nightly "drift" job ignores these and runs at HEAD -- a red
 # nightly means upstream moved, a red push means this repo broke.
 # Bump by editing these lines (CI prints the SHAs it used).
-SEL_SHA=280cb1e787e4a09dd46da20040531927d0eebdff
-OWAVEFORM_SHA=7551708532c100b401702432508f0974642de8b9
+SEL_SHA=b123412527aa5a23992d0f8f43fbd41aa9831b47
+OWAVEFORM_SHA=e63afecdf8e901c62354cd28f7f7c66faa9ff7f7
