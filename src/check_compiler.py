@@ -12,6 +12,7 @@ import pathlib
 import random
 import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -19,7 +20,7 @@ import numpy as np
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from sel2rtl import derive, equiv, schedule, tools  # noqa: E402
+from sel2rtl import derive, equiv, formal, schedule, tools  # noqa: E402
 from sel2rtl import slice as sl            # noqa: E402
 
 W, F = 24, 16
@@ -663,6 +664,64 @@ def check_milestone2_constructs():
     print("milestone 2 constructs OK (PLL readout, map RNN, Rosetta head, coupled AD recurrence, 1D/2D Chebyshev witnesses, solved Module pipeline)")
 
 
+def scopes_and_slopes(out):
+    """The nearest definition of a name is the one meant; a function smooth at
+    0 has its slope there; and exp fills the word, in the proof as built."""
+    def run(src, xs, w=16, f=10, **kw):
+        d = sl.read_function(src, "f", ["x"], {}, w, f, "probe", **kw)
+        got = sl.reference_run(d, {"x": list(xs)})
+        return {k: [v / (1 << f) for v in vs] for k, vs in got.items()}
+
+    body = ("f(x) = y\n  where y[0] = 0\n        z[0] = 0\n"
+            "        y[t] = 0.5*y[t-1] + x[t-1] + 0*z[t-1]\n"
+            "        z[t] = {} + 0*z[t-1]\n")
+    xs = [1.0, 0.5, 0.25]
+    for what, defs, term, k in (
+            ("a parameter named t", "g(t) = 2*t\n", "g(x[t-1])", 2),
+            ("a where name t", "g(a) = t where t = 2*a\n", "g(x[t-1])", 2),
+            ("a constant named t", "t = 7\ng(a) = t*a\n", "g(x[t-1])", 7),
+            ("a where constant over a top-level one",
+             "k = 2\ng(a) = k*a where k = 5\n", "g(x[t-1])", 5),
+            ("the same, through a function argument",
+             "k = 2\nap(h, a) = h(a)\ng(a) = ap(\\u. k*u, a) where k = 5\n",
+             "g(x[t-1])", 5)):
+        assert run(defs + body.format(term), xs)["z"] == [k * x for x in xs], what
+    assert run(body.format("t*x[t-1]"), xs)["z"] == [1.0, 1.0, 0.75]
+
+    at0 = {"tanh(s)": 1.0, "sigmoid(s)": 0.25, "softplus(s)": 0.5,
+           "erf(s)": 1.12838, "atan2(s, 1.0)": 1.0, "atan2(1.0, s)": -1.0}
+    for expr, want in at0.items():
+        got = run(f"u(s) = {expr}\nf(x) = y\n  where y[0] = 0\n"
+                  "        y[t] = 0*y[t-1] + u'(x[t-1])\n", [0.0], 24, 16)
+        assert abs(got["y"][0] - want) < 1e-3, (expr, got)
+
+    grow = ("f(x) = y\n  where y[0] = 0\n"
+            "        y[t] = 0.5*y[t-1] + exp(x[t-1])\n")
+    top = [3.0, 3.2, 3.4]
+    got = run(grow.replace("0.5*", "0*"), top, full_exp=True)["y"]
+    assert all(abs(g - np.exp(x)) < 0.05 for g, x in zip(got, top)), got
+    path = out / "grow.sel"
+    path.write_text(grow)
+    sc = {"name": "grow", "function": "f", "streams": ["x"],
+          "format": {"width": 16, "fraction": 10}, "full_exp": True,
+          "float_check": {"call": "f(x)", "register": "y", "max_error": 0.1}}
+    sl.build(path, sc, out, {"x": [2.0, 2.5, 2.7, -1.0, -9.0]})
+    tools.icarus("grow", out)
+    for hi, status in ((2.0, "proved"), (8.0, "unprovable")):
+        r = formal.prove(path, {**sc, "formal": {"bounds": {"x": [0.0, hi]}}}, {})
+        assert r["status"] == status, r
+
+    deep = "norm(norm(x[t-1] + 0.1*y[t-1]))"
+    start = time.perf_counter()
+    sl.read_function(f"f(x) = y\n  where y[0] = zeros(16)\n"
+                     f"        z[0] = zeros(16)\n        y[t] = {deep}\n"
+                     f"        z[t] = {deep}\n",
+                     "f", [{"name": "x", "size": 16}], {}, 24, 16, "probe")
+    assert time.perf_counter() - start < 5, "sharing walks every path again"
+    print("names keep their scope, slopes at 0 are right, full-range exp fills "
+          "the word and is proved as built")
+
+
 def main():
     check_milestone2_constructs()
     rng = random.Random(20261219)
@@ -670,6 +729,7 @@ def main():
         out = pathlib.Path(td)
         interleaving(rng)
         pipelining(rng, out)
+        scopes_and_slopes(out)
         root_unit()
         schedules(random.Random(20261220), out)
         arithmetic(out)
