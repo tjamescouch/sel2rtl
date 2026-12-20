@@ -48,10 +48,8 @@ HARNESSES = {
 # hand-written emitters that predate slice: each is to be deleted, or
 # kept only as an independent cross-check of a slice build (T3).
 # THIS LIST MAY ONLY SHRINK.
-BURN_DOWN = {
-    "src/example_block.py",
-    "src/sel2rtl/block_seq.py",
-}
+# It has been empty since 2026-12-20: keep it so.
+BURN_DOWN = set()
 
 
 def emitters(root):
@@ -99,8 +97,7 @@ def main():
         print("\n".join(errors))
         raise SystemExit(1)
     print(f"closed-language check: {THE_COMPILER} is the one compiler; "
-          f"{n} hand-written emitter(s) remain on the burn-down list "
-          f"(THESIS.md T3)")
+          f"{n or 'no'} hand-written emitters remain (THESIS.md T3)")
 
 
 if __name__ == "__main__":

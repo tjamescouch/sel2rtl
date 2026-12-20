@@ -6,5 +6,4 @@
 - sel2rtl.schedule -- the same program on shared units, over many clocks
 - sel2rtl.equiv  -- proofs that the emitted Verilog is the op graph
 - sel2rtl.derive -- a learner's update, derived from its objective
-- sel2rtl.block_seq -- the time-shared transformer-block engine
 """

@@ -81,19 +81,13 @@ jobs:
           python3 sel2rtl/src/primitives_layernorm.py
           cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/src/verify_layernorm.mjs
 
-      - name: Transformer block (end to end)
-        run: |
-          python3 sel2rtl/src/example_block.py
-          cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/src/verify_block.mjs
+      - name: "Transformer block: training, and an integer model by hand"
+        run: python3 sel2rtl/src/example_block.py
 
       - name: the same block compiled from SEL source (THESIS.md T1)
         run: python3 sel2rtl/src/example_block_sel.py
         env:
           SEL2RTL_REQUIRE_ICARUS: "1"
-
-      - name: transformer block, sequential engine (owaveform kernel + Icarus)
-        run: |
-          cd owaveform/tools/bench && node_modules/.bin/tsx ../../../sel2rtl/src/verify_block_seq.mjs
 
       - name: Transformer on the board (iCESugar-Pro top, both simulators)
         run: cd sel2rtl/boards/icesugar-pro && make sim
@@ -205,6 +199,9 @@ jobs:
   agree:
     needs: build
     runs-on: ubuntu-latest
+    env:
+      # owaveform keeps every signal at every time unit: block4_s takes over 2 GB
+      NODE_OPTIONS: --max-old-space-size=4096
     steps:
       - uses: actions/checkout@v4
         with:

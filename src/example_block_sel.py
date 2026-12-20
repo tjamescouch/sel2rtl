@@ -1,7 +1,7 @@
 """The transformer block from SEL source, against the one written by hand
 (THESIS.md T1).
 
-    python3 sel2rtl/src/example_block.py       # first: trains and writes block4
+    python3 sel2rtl/src/example_block.py       # first: trains the weights
     python3 sel2rtl/src/example_block_sel.py
 
 examples/slice/block4.sel composes attention, layer norm, a relu MLP and a
@@ -23,7 +23,7 @@ EX = HERE.parent / "examples" / "slice"
 OUT = HERE.parent / "out"
 sys.path.insert(0, str(HERE))
 
-from sel2rtl import equiv, tools           # noqa: E402
+from sel2rtl import equiv, formal, tools           # noqa: E402
 from sel2rtl import slice as sl            # noqa: E402
 
 NAME = "block4_sel"
@@ -50,7 +50,9 @@ def scheduled(sc, data, want):
         "frac": d.frac,
         "packets": [{"in": [sl._q(v, d.frac) for v in x],
                      "out": [int(v) for v in y]}
-                    for x, y in zip(data["xs"][:2], want[:2])]}))
+                    for x, y in zip(data["xs"][:2], want[:2])],
+        # the last six sequences, for render_block.py
+        "tests": want[-6:].tolist()}))
     r = equiv.prove_build(EX / "block4.sel", sc, OUT)
     if tools.proof(r, "proved"):
         assert "exp table" in r["gap"], r
@@ -100,12 +102,12 @@ def main():
 
     def held(got, what):
         gap = float(np.abs(got - hand).max())
-        assert gap <= bound, f"{what}: {gap:.3g} from block4, bound {bound}"
+        assert gap <= bound, f"{what}: {gap:.3g} from int_block, bound {bound}"
         return gap
 
     gap = held(mine, NAME)
-    print(f"{NAME}: {gap:.2g} from the hand-written block4's integers on the "
-          f"same sequences (bound {bound}); block4 itself is "
+    print(f"{NAME}: {gap:.2g} from the hand-written integer model on the "
+          f"same sequences (bound {bound}); that model is "
           f"{np.abs(hand - numpy_float).max():.2g} from its float answer")
     # SEL's program and example_block.py's numpy are the same function
     same = float(np.abs(answers(d, sl.float_run) - numpy_float).max())
@@ -137,9 +139,17 @@ def main():
     if tools.proof(r, "gap"):
         assert "exp" in r["why"], r
         print(f"{NAME}: equivalence gap named, not silent: {r['why'][:58]}...")
+    # int_block's sums are proved to fit; this build's are not, and say why
+    over = formal.prove(EX / "block4.sel", {
+        **sc, "formal": {"bounds": {"xs": [-1.0, 1.0]}}}, sc["constants"])
+    assert over["status"] == "unprovable", over
+    assert "division by a signal" in over["why"], over
+    print(f"{NAME}: no-overflow is not proved: {over['why'][:62]}...")
+
     scheduled(sc, data, ints)
     tools.closing("the transformer block compiles from source; SEL and the "
-                  "hand-written block4 both agree with it")
+                  "hand-written integer model both agree "
+                  "with it")
 
 
 if __name__ == "__main__":

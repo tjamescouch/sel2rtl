@@ -1,8 +1,9 @@
 """The README's proof card: a real transformer-block check run, rendered.
 
-Runs the actual pipeline (example_block.py, then verify_block.mjs with its
-Icarus cross-check) and renders the captured stdout as docs/proof.png. If
-either command fails, nothing is rendered: the image can only exist for a
+Runs the actual pipeline (example_block.py trains, example_block_sel.py
+compiles and proves, then both simulators run the board's serial design) and
+renders the captured stdout as docs/proof.png. If
+any command fails, nothing is rendered: the image can only exist for a
 run that passed, so the card at the top of the README is evidence, not
 decoration. The footer records the commit and date of the run it shows.
 """
@@ -33,7 +34,9 @@ def run(cmd, cwd, env=None):
 # rendering a green "skipping" line (review F54)
 env = dict(os.environ, SEL2RTL_REQUIRE_ICARUS="1")
 solve = run([sys.executable, str(ROOT / "src" / "example_block.py")], ROOT, env)
-verify = run(["node_modules/.bin/tsx", str(ROOT / "src" / "verify_block.mjs")], BENCH, env)
+build = run([sys.executable, str(ROOT / "src" / "example_block_sel.py")], ROOT, env)
+verify = run(["make", "-s", "sim", f"TSX={BENCH / 'node_modules' / '.bin' / 'tsx'}"],
+             ROOT / "boards" / "icesugar-pro", env)
 commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT,
                         capture_output=True, text=True).stdout.strip()
 dirty = subprocess.run(["git", "status", "--porcelain", "--", "src"], cwd=ROOT,
@@ -41,15 +44,15 @@ dirty = subprocess.run(["git", "status", "--porcelain", "--", "src"], cwd=ROOT,
 if dirty:
     commit += " (modified)"     # the card must not claim a clean commit (F54)
 
-# the lines a cautious reader needs: the training/overflow summary, the
-# bit-exact verdict, and the second simulator's agreement
-keep_solve = [ln for ln in solve.splitlines()
-              if any(k in ln for k in ("overflow proof", "fixed vs float", "Wrote"))]
-keep_verify = [ln for ln in verify.splitlines()
-               if ln.startswith("SUCCESS") or ln.startswith("[icarus]")]
-assert any("SUCCESS" in ln for ln in keep_verify), "no bit-exact verdict in output"
-assert any("[icarus]" in ln and "skipping" not in ln for ln in keep_verify), \
-    "no Icarus cross-check in output"
+# the lines a cautious reader needs: how far from float, what was proved and
+# what was not, and the serial answer from each simulator
+keep_solve = [ln for ln in solve.splitlines() if "fixed vs float" in ln]
+keep_build = [ln for ln in build.splitlines()
+              if any(k in ln for k in ("max error vs SEL", "the same integers",
+                                       ": proved", "not proved"))]
+keep_verify = [ln for ln in verify.splitlines() if ln.startswith("board top OK")]
+assert len(keep_build) == 4, keep_build
+assert [k in " ".join(keep_verify) for k in ("Icarus", "owaveform")] == [True] * 2
 
 
 def wrap(line, width=86, indent="  "):
@@ -69,10 +72,13 @@ rows.append(("$ python3 sel2rtl/src/example_block.py", "#8b949e"))
 for ln in keep_solve:
     ln = ln.replace(str(ROOT), "sel2rtl")
     rows += [(w, "#c9d1d9") for w in wrap(ln)]
-rows.append(("$ tsx sel2rtl/src/verify_block.mjs      # owaveform + Icarus Verilog", "#8b949e"))
-for ln in keep_verify:
-    col = "#3fb950" if ln.startswith(("SUCCESS", "[icarus]")) else "#c9d1d9"
+rows.append(("$ python3 sel2rtl/src/example_block_sel.py", "#8b949e"))
+for ln in keep_build:
+    col = "#3fb950" if ": proved" in ln else "#c9d1d9"
     rows += [(w, col) for w in wrap(ln)]
+rows.append(("$ make -C sel2rtl/boards/icesugar-pro sim", "#8b949e"))
+for ln in keep_verify:
+    rows += [(w, "#3fb950") for w in wrap(ln)]
 
 H = 0.62 + 0.21 * len(rows) + 0.30
 fig = plt.figure(figsize=(9.6, H), facecolor="#0d1117")

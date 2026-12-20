@@ -66,9 +66,9 @@ owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/src/verify_layernorm.mjs
 
 ## A transformer block, end to end
 
-![One transformer block in Q5.11 RTL: the measured error budget, the attention matrix with partners boxed, and 24 bit-exact outputs against the task](docs/block.png)
+![One transformer block compiled to RTL: the measured error budget, the attention matrix with partners boxed, and 24 bit-exact outputs against the task](docs/block.png)
 
-`example_block.py` assembles every primitive this repo built into one Q5.11 module: attention (runtime QK^T, 4-channel values, all 16 divisions through one shared divider) -> residual -> layernorm (on `z >> 2`; layernorm is scale-invariant, and the pre-shift is what makes the variance accumulation provably fit 32 bits) -> relu MLP -> residual -> readout. The task composes retrieval with computation -- each token outputs (partner value)^2 - 1/2 -- and training is staged: the attention head first (anchored to the exact algebraic solution, hinge-capped to Q5.11), then the value path, MLP and readout through layernorm and both residuals, every weight hinge-capped.
+`example_block.py` trains the block in SEL, and `example_block_sel.py` compiles it from `examples/slice/block4.sel`: attention -> residual -> layernorm -> relu MLP -> residual -> readout, in Q7.13. The task composes retrieval with computation -- each token outputs (partner value)^2 - 1/2 -- and training is staged: the attention head first (anchored to the exact algebraic solution, hinge-capped to Q5.11), then the value path, MLP and readout through layernorm and both residuals, every weight hinge-capped.
 
 The README's favorite table, every row asserted in the example:
 
@@ -79,18 +79,18 @@ The README's favorite table, every row asserted in the example:
 | **the trained block** | **0.191** |
 | same architecture, oracle one-hot attention | 0.009 |
 
-The MLP is near-exact (0.014); essentially all remaining error is attention softness -- the sharpness the Q5.11 score cap bought. That is the fixed-point/accuracy trade measured end to end, not argued. The fixed-point datapath tracks the float block to 0.0063, every accumulator carries an emit-time interval proof (worst headroom 2.8x), and all 24 outputs verify bit-for-bit in owaveform.
+The MLP is near-exact (0.014); essentially all remaining error is attention softness -- the sharpness the score cap bought. That is the fixed-point/accuracy trade measured end to end, not argued. The compiled block stays within 0.001 of SEL on 206 sequences and within 0.0071 of `int_block`, an integer model written by hand that shares no code with slice. The build is proved equal to its op graph, except the exp table's contents. What is not proved is that nothing overflows: the prover refuses a division by a signal, and `example_block_sel.py` prints that refusal. (`int_block`'s own sums are proved to fit in 32 bits.)
 
 ```sh
 python3 sel2rtl/src/example_block.py
-owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/src/verify_block.mjs
+python3 sel2rtl/src/example_block_sel.py
 ```
 
 ## The block on a board
 
 [`boards/icesugar-pro/`](boards/icesugar-pro/) wraps the transformer
 block behind a UART on an iCESugar-Pro (Lattice ECP5, 25 MHz): 64 bytes
-in -- sixteen Q5.11 inputs, little-endian -- and 16 bytes of logits back,
+in -- sixteen Q7.13 inputs, little-endian -- and 16 bytes of logits back,
 with the RGB LED walking receive/compute/sent. The testbench is
 generated from the solve's own artifacts (stimulus from the emitted
 testbench, expected logits from the float reference), never hardcoded,
@@ -108,19 +108,19 @@ placed-and-routed bitstream is the honest ceiling.
 
 ## The hand-written emitters, one by one
 
-THESIS.md T3 wants one compiler. Seven files wrote their own Verilog;
-`src/check_closed.py` lets that list only shrink. What each would take, from
-feeding its arithmetic to slice (2026-12-19), easiest first:
+THESIS.md T3 wants one compiler. Seven files wrote their own Verilog. Since
+2026-12-20 none does, and `src/check_closed.py` fails on a new one. What became
+of each:
 
-| file | lines | slice today | what is missing |
+| file | lines | status | what replaced it |
 |---|---|---|---|
 | `example_pendulum.py` | 192 | **done** | now `pend.sel`; two of its checks became stricter and none was dropped |
 | `primitives_layernorm.py` | 195 | **done** | now `examples/slice/ln4.sel` (`norm(x[t-1])`) in Q14.26 (40-bit), max error `3.34e-4` vs SEL across 2500 vectors + 6 degenerates, 2506 steps bit-exact. `ln_int` stays as an independent cross-check for `example_sqrt.py` |
 | `sel2rtl/mlp.py` | 402 | **deleted** | now `xor.sel`, at one clock an answer and, with a schedule, on one shared multiplier. The overflow proof is `formal.prove` on the build |
 | `example_pairs.py` | 312 | **done** | now `pairs.sel` on one multiplier and one divider. `int_forward` stays as an independent cross-check |
 | `example_attention.py` | 248 | **done** | now `head.sel` on one multiplier and one divider. `int_forward` stays as an independent cross-check |
-| `example_block.py` | 547 | **compiles** (`block4.sel`, `example_block_sel.py`) | nothing in the datapath. It still trains the weights and writes the reference the new build is held to |
-| `sel2rtl/block_seq.py` | 531 | **replaced** | nothing. `block4.sel` on a schedule (`block4_s`) is what the board runs; this file can now be deleted |
+| `example_block.py` | 547 | **done** | now `block4.sel` (`example_block_sel.py`). It still trains the weights, and `int_block` stays as an independent cross-check |
+| `sel2rtl/block_seq.py` | 531 | **deleted** | now `block4.sel` on a schedule of two multipliers and two dividers, which is what the board runs |
 
 Line counts are from before each change.
 

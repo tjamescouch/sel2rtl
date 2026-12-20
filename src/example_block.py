@@ -1,5 +1,9 @@
-"""A transformer block in Q5.11 RTL: attention -> residual -> layernorm ->
-relu MLP -> residual -> readout, trained in SEL, verified bit-for-bit.
+"""A transformer block trained in SEL: attention -> residual -> layernorm ->
+relu MLP -> residual -> readout, and an integer model of it written by hand.
+
+It writes no Verilog. example_block_sel.py compiles the block from
+examples/slice/block4.sel with these weights, and holds it to int_block
+below, which shares no code with slice.
 
 Task: tokens come in +/-p pairs; each token must output (partner value)^2
 - 1/2 -- retrieval composed with computation. Attention retrieves, the MLP
@@ -16,12 +20,11 @@ one-hot attention reaches rmse ~0.007. The MLP is essentially perfect --
 the entire remaining error is attention softness, i.e. the Q5.11 score
 cap. The fixed-point datapath tracks the float block to within 0.007.
 
-RTL notes: the 16 attention divisions (4 rows x 4 value channels) share
-one restoring divider; layernorm reuses the ln4 algorithm (exact 4x - sum
-centering, exact Q26 variance, rsqrt LUT + Newton) on z >> 2 -- layernorm
-is scale-invariant, and the pre-shift is what makes the variance
-accumulation provably fit in 32 bits (sum c2^2 <= 64 * zs_bound^2 < 2^31,
-checked at emit time from the quantized weights).
+int_block is in Q5.11. Its layernorm reuses the ln4 algorithm (exact
+4x - sum centering, exact Q26 variance, rsqrt LUT + Newton) on z >> 2 --
+layernorm is scale-invariant, and the pre-shift is what keeps the variance
+inside 32 bits (sum c2^2 <= 64 * zs_bound^2 < 2^31, checked below from the
+quantized weights).
 """
 import json
 import pathlib
@@ -201,7 +204,7 @@ assert max(int(np.abs(U1Q[:, u]).sum()) for u in range(H)) * lnb < LIM
 mb = max(int(np.abs(U2Q[:, c]).sum()) * hb >> FRAC for c in range(NF)) + 1
 assert max(int(np.abs(U2Q[:, cc]).sum()) for cc in range(NF)) * hb < LIM
 assert int(np.abs(WRQ).sum()) * (zb + mb) < LIM
-print(f"overflow proof: every accumulator bounded below 2^31 "
+print(f"int_block: every accumulator bounded below 2^31 "
       f"(worst headroom {LIM / max(DH * qb * kb, 64 * zsb * zsb, int(np.abs(WRQ).sum()) * (zb + mb)):.1f}x)")
 
 
@@ -264,287 +267,19 @@ qgap = float(np.abs(fx - float_block(Fg)).max())
 print(f"fixed vs float on 200 sequences: max gap {qgap:.4f}")
 assert qgap < 0.02
 
+# example_block_sel.py holds the compiled block to these: the sweep, then
+# the six sequences docs/block.png draws
 T_TESTS = 6
-tests_q = np.rint(make(123, T_TESTS)[0] * SC).astype(np.int64)
-refs = [{"sample": i, "outs": int_block(seq)} for i, seq in enumerate(tests_q)]
-
-# ------------------------------------------------------------ emit Verilog
-def fmt(v: int) -> str:
-    v = int(v)
-    return f"-32'sd{-v}" if v < 0 else f"32'sd{v}"
-
-
-ports_in = ",\n".join(f"  input signed [31:0] x{i}_{f}"
-                      for i in range(S) for f in range(NF))
-out_ports = ",\n".join(f"  output reg signed [31:0] pred{i}" for i in range(S))
-wires = []
-for i in range(S):
-    for d in range(DH):
-        t = " + ".join(f"{fmt(UQS[f, d])} * x{i}_{f}" for f in range(NF))
-        wires.append(f"  wire signed [31:0] q{i}_{d} = (({t}) >>> {FRAC});")
-for j in range(S):
-    for d in range(DH):
-        t = " + ".join(f"{fmt(WKQ[d, f])} * x{j}_{f}" for f in range(NF))
-        wires.append(f"  wire signed [31:0] k{j}_{d} = (({t}) >>> {FRAC});")
-for j in range(S):
-    for cc in range(NF):
-        t = " + ".join(f"{fmt(UVQ[f, cc])} * x{j}_{f}" for f in range(NF))
-        wires.append(f"  wire signed [31:0] xv{j}_{cc} = (({t}) >>> {FRAC});")
-for i in range(S):
-    for j in range(S):
-        t = " + ".join(f"q{i}_{d} * k{j}_{d}" for d in range(DH))
-        wires.append(f"  wire signed [31:0] s{i}_{j} = (({t}) >>> {FRAC});")
-
-row_mux = []
-for j in range(S):
-    msel = " : ".join([f"(row == {i}) ? s{i}_{j}" for i in range(S - 1)]
-                      + [f"s{S - 1}_{j}"])
-    row_mux.append(f"  wire signed [31:0] rs{j} = {msel};")
-m01 = "((rs0 > rs1) ? rs0 : rs1)"
-m23 = "((rs2 > rs3) ? rs2 : rs3)"
-tok_s = " : ".join([f"(tok == {j}) ? rs{j}" for j in range(S - 1)] + [f"rs{S - 1}"])
-xvt = []
-for cc in range(NF):
-    msel = " : ".join([f"(tok == {j}) ? xv{j}_{cc}" for j in range(S - 1)]
-                      + [f"xv{S - 1}_{cc}"])
-    xvt.append(f"  wire signed [31:0] xvt{cc} = {msel};")
-num_sel = " : ".join([f"(ch == {cc}) ? num{cc}" for cc in range(NF - 1)]
-                     + [f"num{NF - 1}"])
-
-att_store = []
-for i in range(S):
-    inner = "\n".join(f"          2'd{cc}: att{i}_{cc} <= res;" for cc in range(NF))
-    att_store.append(f"""        2'd{i}: case (ch[1:0])
-{inner}
-        endcase""")
-
-zw = []
-for i in range(S):
-    for cc in range(NF):
-        zw.append(f"  wire signed [31:0] z{i}_{cc} = x{i}_{cc} + att{i}_{cc};")
-        zw.append(f"  wire signed [31:0] zs{i}_{cc} = z{i}_{cc} >>> {ZSHIFT};")
-for i in range(S):
-    t = " + ".join(f"zs{i}_{cc}" for cc in range(NF))
-    zw.append(f"  wire signed [31:0] zsum{i} = {t};")
-    for cc in range(NF):
-        zw.append(f"  wire signed [31:0] c2_{i}_{cc} = (zs{i}_{cc} <<< 2) - zsum{i};")
-    t = " + ".join(f"c2_{i}_{cc} * c2_{i}_{cc}" for cc in range(NF))
-    zw.append(f"  wire signed [31:0] var{i} = (({t}) >>> 2) + 32'sd1;")
-var_mux = " : ".join([f"(tok == {i}) ? var{i}" for i in range(S - 1)]
-                     + [f"var{S - 1}"])
-c2t, zt = [], []
-for cc in range(NF):
-    msel = " : ".join([f"(tok == {i}) ? c2_{i}_{cc}" for i in range(S - 1)]
-                      + [f"c2_{S - 1}_{cc}"])
-    c2t.append(f"  wire signed [31:0] c2t{cc} = {msel};")
-    msel = " : ".join([f"(tok == {i}) ? z{i}_{cc}" for i in range(S - 1)]
-                      + [f"z{S - 1}_{cc}"])
-    zt.append(f"  wire signed [31:0] zt{cc} = {msel};")
-mlp = []
-for cc in range(NF):
-    mlp.append(f"""  wire signed [31:0] L{cc} = (sh >= 0)
-    ? ((c2t{cc} * y1) >>> sh) : ((c2t{cc} * y1) <<< (0 - sh));""")
-for u in range(H):
-    t = " + ".join(f"{fmt(U1Q[cc, u])} * L{cc}" for cc in range(NF))
-    mlp.append(f"  wire signed [31:0] hraw{u} = (({t}) >>> {FRAC});")
-    mlp.append(f"  wire signed [31:0] h{u} = (hraw{u} < 0) ? 32'sd0 : hraw{u};")
-for cc in range(NF):
-    t = " + ".join(f"{fmt(U2Q[u, cc])} * h{u}" for u in range(H))
-    mlp.append(f"  wire signed [31:0] mo{cc} = (({t}) >>> {FRAC});")
-    mlp.append(f"  wire signed [31:0] o{cc} = zt{cc} + mo{cc};")
-t = " + ".join(f"{fmt(WRQ[cc])} * o{cc}" for cc in range(NF))
-mlp.append(f"  wire signed [31:0] predw = (({t}) >>> {FRAC});")
-pred_store = "\n".join(f"          2'd{i}: pred{i} <= predw;" for i in range(S))
-elut_lines = "\n".join(f"    elut[{i}] = {fmt(v)};" for i, v in enumerate(ELUT))
-rlut_lines = "\n".join(f"    rlut[{i}] = {fmt(v)};" for i, v in enumerate(RLUT))
-att_regs = "\n".join(
-    f"  reg signed [31:0] att{i}_{cc};" for i in range(S) for cc in range(NF))
-num_accum = "\n".join(
-    f"        num{cc} <= num{cc} + ev * xvt{cc};" for cc in range(NF))
-num_zero = " ".join(f"num{cc} <= 0;" for cc in range(NF))
-num_regs = ", ".join(f"num{cc}" for cc in range(NF))
-
-design = f"""// Auto-generated by sel2rtl: one transformer block, Q5.11.
-// Attention (runtime QK^T, 4-channel values, one shared divider for all
-// 16 divisions) -> residual -> layernorm (scale-invariant >> {ZSHIFT},
-// exact Q26 variance, rsqrt LUT + Newton) -> relu MLP -> residual ->
-// readout. See example_block.py for the error budget and overflow proof.
-module block4(
-  input clk,
-  input rst,
-  input start,
-{ports_in},
-{out_ports},
-  output reg done
-);
-  reg signed [31:0] elut [0:{LUT_N - 1}];
-  reg signed [31:0] rlut [0:{LUT_N - 1}];
-{chr(10).join(wires)}
-
-  reg [2:0] state;  // 0 idle, 1 accum, 2 divide, 3 row-next, 4 ln-load,
-                    // 5 ln-reduce, 6 token-out, 7 done-hold
-  reg [31:0] row, tok, ch, bit_i;
-  reg signed [31:0] esum, {num_regs};
-  reg [31:0] quo, rem, numa;
-  reg signed [31:0] m;
-  reg signed [31:0] kk;
-{att_regs}
-
-{chr(10).join(row_mux)}
-  wire signed [31:0] rmax = ({m01} > {m23}) ? {m01} : {m23};
-  wire signed [31:0] st = {tok_s};
-{chr(10).join(xvt)}
-  wire signed [31:0] dd = st - rmax;
-  wire [31:0] eidx_raw = (dd - {fmt(ELO)}) >>> 5;
-  wire [31:0] eidx = (eidx_raw > {LUT_N - 1}) ? {LUT_N - 1} : eidx_raw;
-  wire signed [31:0] ev = (dd <= {fmt(ELO)}) ? 32'sd0 : elut[eidx];
-  wire signed [31:0] numsel = {num_sel};
-  wire signed [31:0] res = (numsel < 0) ? (~quo + 1) : quo;
-  wire [31:0] rem_next = {{rem[30:0], numa[31]}};
-  wire ge = (rem_next >= esum);
-
-{chr(10).join(zw)}
-  wire signed [31:0] varm = {var_mux};
-{chr(10).join(c2t)}
-{chr(10).join(zt)}
-  wire signed [31:0] m11 = m >>> 15;
-  wire signed [31:0] y0 = rlut[m11 >>> 3];
-  wire signed [31:0] tnw = (((m11 * y0) >>> {FRAC}) * y0) >>> {FRAC};
-  wire signed [31:0] y1 = (y0 * ({fmt(3 * SC)} - tnw)) >>> {FRAC + 1};
-  wire signed [31:0] sh = 32'sd13 + kk;
-{chr(10).join(mlp)}
-
-  always @(posedge clk) begin
-    if (rst) begin
-      state <= 0; done <= 1'b0;
-    end else case (state)
-      3'd0: if (start) begin
-        row <= 0; tok <= 0; ch <= 0; esum <= 0; {num_zero}
-        done <= 1'b0; state <= 3'd1;
-      end
-      3'd1: begin
-        esum <= esum + ev;
-{num_accum}
-        if (tok == {S - 1}) begin
-          state <= 3'd2; ch <= 0; bit_i <= 0; quo <= 0; rem <= 0;
-        end else tok <= tok + 1;
-      end
-      3'd2: begin
-        if (bit_i == 0)
-          numa <= (numsel < 0) ? -numsel : numsel;
-        else if (bit_i <= 32) begin
-          rem <= ge ? (rem_next - esum) : rem_next;
-          quo <= {{quo[30:0], ge}};
-          numa <= {{numa[30:0], 1'b0}};
-        end
-        if (bit_i == 33) begin
-          case (row[1:0])
-{chr(10).join(att_store)}
-          endcase
-          if (ch == {NF - 1}) state <= 3'd3;
-          else begin ch <= ch + 1; bit_i <= 0; quo <= 0; rem <= 0; end
-        end else bit_i <= bit_i + 1;
-      end
-      3'd3: begin
-        if (row == {S - 1}) begin tok <= 0; state <= 3'd4; end
-        else begin
-          row <= row + 1; tok <= 0; esum <= 0; {num_zero}
-          state <= 3'd1;
-        end
-      end
-      3'd4: begin m <= varm; kk <= 0; state <= 3'd5; end
-      3'd5: begin
-        if (m >= {fmt(Q26 << 2)}) begin m <= m >>> 2; kk <= kk + 1; end
-        else if (m < {fmt(Q26)}) begin m <= m <<< 2; kk <= kk - 1; end
-        else state <= 3'd6;
-      end
-      3'd6: begin
-        case (tok[1:0])
-{pred_store}
-        endcase
-        if (tok == {S - 1}) state <= 3'd7;
-        else begin tok <= tok + 1; state <= 3'd4; end
-      end
-      3'd7: begin done <= 1'b1; state <= 3'd0; end
-    endcase
-  end
-
-  initial begin
-{elut_lines}
-{rlut_lines}
-  end
-endmodule
-"""
-
-cycles = S * (S + NF * 36 + 4) + S * 24 + 16
-wait = 2 * cycles
-tb_lines = []
-for i, seq in enumerate(tests_q):
-    sets = " ".join(f"x{t}_{f} = {fmt(int(seq[t, f]))};"
-                    for t in range(S) for f in range(NF))
-    tb_lines.append(f"    {sets} start = 1;")
-    tb_lines.append("    #2 start = 0;")
-    tb_lines.append(f'    #{wait} $display("SAMPLE %0d: o0=%0d o1=%0d o2=%0d '
-                    f'o3=%0d done=%0d", sample, pred0, pred1, pred2, pred3, '
-                    f"done);")
-    tb_lines.append("    sample = sample + 1;")
-tb_regs = "\n".join(f"  reg signed [31:0] x{t}_{f};"
-                    for t in range(S) for f in range(NF))
-tb_conn = ",\n".join(f"    .x{t}_{f}(x{t}_{f})"
-                     for t in range(S) for f in range(NF))
-tb_outs = "\n".join(f"  wire signed [31:0] pred{i};" for i in range(S))
-tb_conn_o = ",\n".join(f"    .pred{i}(pred{i})" for i in range(S))
-tb_zero = " ".join(f"x{t}_{f} = 0;" for t in range(S) for f in range(NF))
-tb = f"""module tb;
-  reg clk, rst, start;
-{tb_regs}
-{tb_outs}
-  wire done;
-  reg [31:0] sample;
-
-  block4 dut(.clk(clk), .rst(rst), .start(start),
-{tb_conn},
-{tb_conn_o},
-    .done(done));
-
-  always #1 clk = ~clk;
-
-  initial begin
-    clk = 0; rst = 1; start = 0; sample = 0;
-    {tb_zero}
-    #2 rst = 0;
-{chr(10).join(tb_lines)}
-    #2 $finish;
-  end
-endmodule
-"""
-
-(out_dir / "block4.v").write_text(design)
-(out_dir / "block4_tb.v").write_text(tb)
+Ft, Yt, Pt = make(123, T_TESTS)
+Fa = np.concatenate([Fg, Ft])
+outs = [int_block(x) for x in np.rint(Fa * SC).astype(np.int64)]
 (out_dir / "block4_ref.json").write_text(json.dumps(
     {"frac": FRAC, "rmse": rmse, "baseline": base, "blend_floor": blend_floor,
-     "oracle": oracle, "hit": hit, "pweight": pw, "qgap": qgap, "refs": refs,
+     "oracle": oracle, "hit": hit, "pweight": pw, "qgap": qgap,
      "weights": {"Uq": Uq.tolist(), "Wk": Wk.tolist(), "Uv": Uv.tolist(),
                  "U1": U1.tolist(), "U2": U2.tolist(), "wr": wr.tolist()},
-     "test_targets": make(123, T_TESTS)[1].tolist(),
-     "test_partners": make(123, T_TESTS)[2].tolist(),
-     "test_features": make(123, T_TESTS)[0].tolist(),
-     # the 200-sequence sweep above, for example_block_sel.py to be held to
-     "sweep": {"features": Fg.tolist(), "outs": (fx * SC).astype(int).tolist(),
-               "float": float_block(Fg).tolist()}}))
-print(f"Wrote {out_dir / 'block4.v'} and {out_dir / 'block4_tb.v'}")
-
-# ---------------------------------------------- the sequential engine (v2)
-# One shared multiplier instead of 256: the micro-op engine for the board.
-# block_seq traces int_block onto a schedule, proves the schedule replays
-# int_block exactly on every test and the 200-sample sweep, and emits the
-# engine with the same ports as block4.
-from sel2rtl import block_seq
-
-P = dict(S=S, NF=NF, DH=DH, H=H, FRAC=FRAC, ZSHIFT=ZSHIFT, Q26=Q26, SC=SC,
-         ELO=ELO, ELUT=ELUT, RLUT=RLUT)
-W = {"UQS": UQS, "WKQ": WKQ, "UVQ": UVQ, "U1Q": U1Q, "U2Q": U2Q,
-     "WRQ": WRQ}
-nops, nwords = block_seq.build(int_block, W, P, tests_q, Fgq, out_dir)
-print(f"Wrote {out_dir / 'block4_seq.v'}: {nops} micro-ops, "
-      f"{nwords} scratch words, one multiplier")
+     "tests": {"features": Ft.tolist(), "targets": Yt.tolist(),
+               "partners": Pt.tolist()},
+     "sweep": {"features": Fa.tolist(), "outs": outs,
+               "float": float_block(Fa).tolist()}}))
+print(f"Wrote {out_dir / 'block4_ref.json'}; next: example_block_sel.py")
