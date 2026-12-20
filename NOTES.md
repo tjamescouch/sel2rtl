@@ -122,7 +122,7 @@ feeding its arithmetic to slice (2026-12-19), easiest first:
 | `example_pairs.py` | 312 | the attention core compiles (`attn4`) | a readout after the map, and scores to -16 where slice's exp table stops at -8 |
 | `example_attention.py` | 248 | the same core | one query over many positions: a map whose answer is a single row; the same exp range |
 | `example_block.py` | 547 | its parts, separately | composing attention, layernorm and MLP in one map; it also inherits the two rows above |
-| `sel2rtl/block_seq.py` | 531 | no | a schedule. One multiplier run by a micro-program is THESIS.md T6, not a datapath slice can describe. The board build depends on it |
+| `sel2rtl/block_seq.py` | 531 | no | a schedule. One multiplier run by a micro-program is THESIS.md T6; slice now writes such machines (docs/schedules.md), but not yet for block4, which waits for C2.3. The board build depends on it |
 
 The middle rows are read off the code and slice's own refusals; only the first
 three were built or lowered here. Line counts are from before the change.

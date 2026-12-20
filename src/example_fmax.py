@@ -46,11 +46,12 @@ HERE = pathlib.Path(__file__).resolve().parent
 OUT = HERE.parent / "out"
 
 # the slice-survey and grid corpus (example_slice.py + examples/grid/);
-# combinational attention maps are out of scope (not loop-clock bound)
+# one-clock attention maps are out of scope (not loop-clock bound); attn4_s
+# is attn4 on a schedule, whose clock is a loop clock
 BUILDS = ["fir8", "ss2", "lms4", "gd_learner",
           "kelly", "ewma", "bhedge", "bhedge18", "bhedge_p",
           "lms4_p", "fir8_p", "bhedge_i2", "bhedge_i4", "ratio",
-          "softmax2", "pll_loop",
+          "softmax2", "pll_loop", "attn4_s",
           "dcflow5", "dispatch14", "lmp5", "lmp14"]
 
 # a retimed build must at least DOUBLE its original's clock; asserted
@@ -78,7 +79,7 @@ FLOORS = {
     "bhedge_i2": (30, "25F-6"), "bhedge_i4": (50, "25F-6"),
     "ewma": (50, "25F-6"), "bhedge": (22, "25F-6"),
     "pll_loop": (23, "25F-6"), "ratio": (6, "25F-6"),
-    "softmax2": (13, "25F-6"),
+    "softmax2": (13, "25F-6"), "attn4_s": (50, "25F-6"),
     "dcflow5": (50, "85F-8"), "dispatch14": (19, "25F-6"),
     "lmp5": (13, "85F-8"), "lmp14": (12, "85F-8"),
 }
@@ -96,7 +97,7 @@ GROUPS = {
     "lmp5-logic": ([], ["lmp5"]),
     "lmp14-logic": ([], ["lmp14", "dispatch14"]),
     "builds1": (["bhedge", "bhedge_p", "lms4", "lms4_p", "lmp5", "softmax2",
-                 "dispatch14", "ss2"], []),
+                 "dispatch14", "ss2", "attn4_s"], []),
     "builds2": (["ratio", "gd_learner", "pll_loop", "dcflow5", "lmp14",
                  "bhedge_i2", "fir8", "bhedge_i4", "kelly", "fir8_p",
                  "bhedge18", "ewma"], []),
@@ -132,13 +133,17 @@ def harness(verilog: str, top: str) -> str:
          "  reg rst_r; always @(posedge clk) rst_r <= rst_pin;"]
     prev = "din"
     conns = [".clk(clk)", ".rst(rst_r)"]
+    wires = []
+    if "input start" in verilog:             # a scheduled build's handshake
+        L += ["  reg go; always @(posedge clk) go <= din;", "  wire w_done;"]
+        conns += [".start(go)", ".done(w_done)"]
+        wires.append("w_done")
     for i, p in enumerate(ins):
         L.append(f"  reg [{w - 1}:0] sr_{i};")
         L.append(f"  always @(posedge clk) "
                  f"sr_{i} <= {{sr_{i}[{w - 2}:0], {prev}}};")
         prev = f"sr_{i}[{w - 1}]"
         conns.append(f".{p}(sr_{i})")
-    wires = []
     for o in outs:
         L.append(f"  wire signed [{w - 1}:0] w_{o};")
         conns.append(f".{o}(w_{o})")
@@ -160,7 +165,7 @@ def _util(log: str) -> dict:
     """Cell counts from nextpnr's device-utilisation block (printed
     after packing, so available even when placement then fails)."""
     u = {}
-    for cell in ("MULT18X18D", "TRELLIS_COMB", "TRELLIS_FF"):
+    for cell in ("MULT18X18D", "DP16KD", "TRELLIS_COMB", "TRELLIS_FF"):
         m = re.search(rf"{cell}:\s+(\d+)/\s*(\d+)", log)
         if m:
             u[cell] = (int(m.group(1)), int(m.group(2)))
@@ -222,6 +227,7 @@ def pnr(build: str, seeds: list[int], logic: bool = False) -> dict:
                 mhz.append(float(m[-1]))
             entry: dict = {
                 "mult18": util.get("MULT18X18D", (0, 0))[0],
+                "block_rams": util.get("DP16KD", (0, 0))[0],
                 "luts": util.get("TRELLIS_COMB", (0, 0))[0],
                 "ffs": util.get("TRELLIS_FF", (0, 0))[0],
             }
@@ -293,6 +299,7 @@ def main() -> None:
                 print(f"{build:14s} {label}: {e['median_mhz']:7.2f} MHz "
                       f"(seeds {e['mhz_per_seed']}, spread "
                       f"{spread:.1f}), {e['mult18']} MULT18X18D, "
+                      f"{e['block_rams']} DP16KD, "
                       f"{e['luts']} LUT, {e['ffs']} FF")
             else:
                 # a build that does not fit is REPORTED, never skipped

@@ -32,7 +32,7 @@ const CORE = {
   // example_softmax.py, example_sqrt.py, primitives_layernorm.py
   softmax2: 601, ratio: 601, root: 32768, rms4: 601, ln4: 2506,
   // example_map.py, example_router.py
-  attn4: 200, mhattn4: 100, route8: 200, pool8: 200,
+  attn4: 200, attn4_s: 200, mhattn4: 100, route8: 200, pool8: 200,
 };
 const GRID = { dcflow5: 65, dispatch14: 256, lmp5: 2000, lmp14: 1001 };
 const ELSEWHERE = {
@@ -62,8 +62,10 @@ const checked = [];
 for (const [name, steps] of builds) {
   const sources = [read(`${name}.v`), read(`${name}_tb.v`)];
   const t0 = Date.now();
+  // a scheduled build takes many clocks over each step
+  const clocks = Number(/clocks per step: (\d+)/.exec(sources[1])?.[1] ?? 1);
   // the testbench ends itself; the cap only bounds a run that never would
-  const sim = simulate(elaborate(parse(sources.join('\n'))), { maxTime: 20 * steps + 1000 });
+  const sim = simulate(elaborate(parse(sources.join('\n'))), { maxTime: 20 * steps * clocks + 1000 });
   if (sim.warnings.length) throw new Error(`${name}: ${sim.warnings.join('; ')}`);
   const want = `RTL OK: ${steps} steps bit-exact`;
   if (!sim.output.some((l) => l.trim() === want)) {
