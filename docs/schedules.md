@@ -103,7 +103,8 @@ that changes before `done`. Each must be caught. `src/check_compiler.py` schedul
 and unclamped exp; more than 1,024 values. Each value keeps its own
 word (attn4 uses 216), so nothing is ever overwritten within a step. Square root was on
 this list until 2026-12-20. With it, the whole transformer block (`block4.sel`) is
-630 clocks on two lanes and two dividers, and proves.
+632 clocks on two lanes and two dividers, proves, and is the core the board
+build uses (`boards/icesugar-pro`).
 
 ## What this settles for T6
 

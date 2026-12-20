@@ -271,6 +271,9 @@ jobs:
       - name: "grid prices on the board: the serial design, both simulators"
         run: make -C sel2rtl/boards/icesugar-pro/prices -j3 sim
 
+      - name: "the transformer on the board: the bitstream, at 25 MHz or no build"
+        run: make -C sel2rtl/boards/icesugar-pro bit YOSYS=yowasp-yosys
+
       - name: "grid prices on the board: three bitstreams, 15% clock margin"
         run: make -C sel2rtl/boards/icesugar-pro/prices -j3 bit YOSYS=yowasp-yosys
 

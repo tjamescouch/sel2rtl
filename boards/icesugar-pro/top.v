@@ -1,10 +1,11 @@
-// iCESugar-Pro top for the sel2rtl transformer block (block4): UART in,
-// UART out, one inference per packet.
+// iCESugar-Pro top for the transformer block slice compiles from
+// examples/slice/block4.sel (out/block4_s.v): UART in, UART out, one
+// inference per packet.
 //
 // Protocol over the iCELink CDC serial port, 115200 8N1:
-//   host -> fpga: 64 bytes = 16 little-endian int32 Q5.11 words
+//   host -> fpga: 64 bytes = 16 little-endian int32 words, Q7.13
 //                 (x0_0 x0_1 x0_2 x0_3 x1_0 ... x3_3)
-//   fpga -> host: 16 bytes = 4 little-endian int32 Q5.11 words
+//   fpga -> host: 16 bytes = 4 little-endian int32 words, Q7.13
 //                 (pred0 pred1 pred2 pred3)
 //
 // LEDs (active low): blue = computing, green = answer sent, red = receiving.
@@ -37,15 +38,16 @@ module top(
   reg signed [31:0] x2_0, x2_1, x2_2, x2_3;
   reg signed [31:0] x3_0, x3_1, x3_2, x3_3;
   reg start;
-  wire signed [31:0] pred0, pred1, pred2, pred3;
+  wire signed [19:0] p0, p1, p2, p3;
+  wire signed [31:0] pred0 = p0, pred1 = p1, pred2 = p2, pred3 = p3;
   wire done;
-  block4 core(.clk(clk25), .rst(rst), .start(start),
-    .x0_0(x0_0), .x0_1(x0_1), .x0_2(x0_2), .x0_3(x0_3),
-    .x1_0(x1_0), .x1_1(x1_1), .x1_2(x1_2), .x1_3(x1_3),
-    .x2_0(x2_0), .x2_1(x2_1), .x2_2(x2_2), .x2_3(x2_3),
-    .x3_0(x3_0), .x3_1(x3_1), .x3_2(x3_2), .x3_3(x3_3),
-    .pred0(pred0), .pred1(pred1), .pred2(pred2), .pred3(pred3),
-    .done(done));
+  // the x registers hold still until done: they load only in state 0
+  block4_s core(.clk(clk25), .rst(rst), .start(start), .done(done),
+    .in_xs__0(x0_0[19:0]), .in_xs__1(x0_1[19:0]), .in_xs__2(x0_2[19:0]), .in_xs__3(x0_3[19:0]),
+    .in_xs__4(x1_0[19:0]), .in_xs__5(x1_1[19:0]), .in_xs__6(x1_2[19:0]), .in_xs__7(x1_3[19:0]),
+    .in_xs__8(x2_0[19:0]), .in_xs__9(x2_1[19:0]), .in_xs__10(x2_2[19:0]), .in_xs__11(x2_3[19:0]),
+    .in_xs__12(x3_0[19:0]), .in_xs__13(x3_1[19:0]), .in_xs__14(x3_2[19:0]), .in_xs__15(x3_3[19:0]),
+    .r_y__0(p0), .r_y__1(p1), .r_y__2(p2), .r_y__3(p3));
 
   reg [2:0] state;      // 0 receive, 1 run, 2 wait done, 3 send, 4 sent
   reg [1:0] lane;       // byte lane within the assembling word
@@ -100,7 +102,7 @@ module top(
         start <= 1;
         state <= 2;
       end else if (state == 2) begin
-        start <= 0;  // one-cycle pulse; done clears when block4 sees it
+        start <= 0;  // a one-clock pulse; so is done
         if (done && !start) begin
           state <= 3;
           widx <= 0; olane <= 0;

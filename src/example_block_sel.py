@@ -8,6 +8,9 @@ examples/slice/block4.sel composes attention, layer norm, a relu MLP and a
 readout. slice builds it with the weights example_block.py trained, and the
 answers are held to SEL's and to the hand-written block4's, both within the
 one bound in the sidecar.
+
+It builds the same program a second time on shared units (THESIS.md T6): the
+same integers on two multipliers and two dividers, small enough for the board.
 """
 import json
 import pathlib
@@ -24,6 +27,41 @@ from sel2rtl import equiv, tools           # noqa: E402
 from sel2rtl import slice as sl            # noqa: E402
 
 NAME = "block4_sel"
+SHARED = {"multipliers": 2, "dividers": 2}
+
+
+def scheduled(sc, data, want):
+    """The same block on shared units, held to the one-clock build's
+    integers, in Icarus and by proof."""
+    name = "block4_s"
+    sc = {**sc, "name": name, "schedule": SHARED}
+    rep = sl.build(EX / "block4.sel", sc, OUT, data)
+    at = rep["schedule"]
+    d = sl.read_design((EX / "block4.sel").read_text(), sc)
+    got = sl.reference_run(d, sl._flatten_streams(sc["streams"], data))
+    assert (np.array([got[n] for n, _, _ in d.regs]).T == want).all()
+    tools.icarus(name, OUT)
+    print(f"{name}: the same integers as the one-clock build, on "
+          f"{at['multipliers']} multipliers, {at['dividers']} dividers and "
+          f"{at['square_root_units']} square root unit, "
+          f"{at['clocks_per_step']} clocks a step")
+    # what the board is asked and must answer, in its own integers
+    (OUT / f"{name}_ref.json").write_text(json.dumps({
+        "frac": d.frac,
+        "packets": [{"in": [sl._q(v, d.frac) for v in x],
+                     "out": [int(v) for v in y]}
+                    for x, y in zip(data["xs"][:2], want[:2])]}))
+    r = equiv.prove_build(EX / "block4.sel", sc, OUT)
+    if tools.proof(r, "proved"):
+        assert "exp table" in r["gap"], r
+        print(f"{name}: proved, {r['questions']} questions; "
+              f"named gap: {r['gap']}")
+    tools.planted(name, OUT, "(a0 + t0)", "a0")
+    tools.planted(name, OUT, "rm >= rt", "rm > rt")
+    tools.planted(name, OUT, "if (u_cm) begin", "if (u_cm | u_oe) begin")
+    one = sl._exp_lut(d.frac)[sl.EXPN]       # the named gap: simulation sees it
+    tools.planted(name, OUT, f"elut[{sl.EXPN}]={one};",
+                  f"elut[{sl.EXPN}]={one + 1};")
 
 
 def main():
@@ -55,7 +93,8 @@ def main():
         got = run(design, sl._flatten_streams(sc["streams"], data))
         return np.array([got[n] for n, _, _ in design.regs]).T
 
-    mine = answers(d, sl.reference_run) / (1 << f)
+    ints = answers(d, sl.reference_run)
+    mine = ints / (1 << f)
     hand = np.array(ref["sweep"]["outs"]) / (1 << ref["frac"])
     numpy_float = np.array(ref["sweep"]["float"])
 
@@ -98,6 +137,7 @@ def main():
     if tools.proof(r, "gap"):
         assert "exp" in r["why"], r
         print(f"{NAME}: equivalence gap named, not silent: {r['why'][:58]}...")
+    scheduled(sc, data, ints)
     tools.closing("the transformer block compiles from source; SEL and the "
                   "hand-written block4 both agree with it")
 

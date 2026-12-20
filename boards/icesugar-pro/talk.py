@@ -3,9 +3,9 @@
 
     python3 talk.py [/dev/tty.usbmodem*]
 
-Sends block4 reference sample 0 (16 Q5.11 words) over the iCELink CDC
+Sends reference sample 0 (16 Q7.13 words) over the iCELink CDC
 serial port and prints the four logits the FPGA answers. Inputs and
-expected logits are read from out/block4_ref.json -- the solve is
+expected logits are read from out/block4_s_ref.json -- the solve is
 re-run per machine and the quantized integers differ between hosts, so
 nothing is hardcoded here (review finding F32).
 """
@@ -19,9 +19,9 @@ import time
 from serial_port import find_port, open_port
 
 _ref = json.load((pathlib.Path(__file__).resolve().parents[2] / "out"
-                  / "block4_ref.json").open())
-XS = [round(v * 2048) for row in _ref["test_features"][0] for v in row]
-EXPECTED = _ref["refs"][0]["outs"]
+                  / "block4_s_ref.json").open())
+XS = _ref["packets"][0]["in"]
+EXPECTED = _ref["packets"][0]["out"]
 
 
 def main() -> None:
@@ -30,7 +30,7 @@ def main() -> None:
     else:
         path = find_port()
     fd = open_port(path)
-    print(f"port {path}: sending sample 0 ({len(XS)} Q5.11 words)")
+    print(f"port {path}: sending sample 0 ({len(XS)} Q7.13 words)")
     os.write(fd, struct.pack("<16i", *XS))
     deadline = time.time() + 5.0
     buf = b""

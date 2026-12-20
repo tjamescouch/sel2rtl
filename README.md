@@ -49,7 +49,7 @@ A missing tool never passes silently (`SEL2RTL_REQUIRE_TOOLS=1` in CI, verified 
 | Referee | Script | What It Proves |
 |---|---|---|
 | **SEL float & KKT** | `slice.build`, `example_mpc.py` | Every hardware register tracks SEL's float64 evaluation within its sidecar error bound; constrained QPs satisfy KKT complementary slackness. |
-| **3-way bit-exact RTL** | `verify_slice.mjs` | Python integer reference == Icarus Verilog == `owaveform` across all 42 slice and grid builds at production bit width. |
+| **3-way bit-exact RTL** | `verify_slice.mjs` | Python integer reference == Icarus Verilog == `owaveform` across all 43 slice and grid builds at production bit width. |
 | **Emitter equivalence** | `example_equiv.py` | `yosys` parses the emitted `.v` to SMT2 and `z3` proves next-state + reset equality against the op graph for **all** register states and inputs (21 builds proved; sine/exp LUTs are named gaps). A scheduled build is proved clock by clock (`equiv.prove_scheduled`, run by `example_map.py`). |
 | **Infinite-horizon no-overflow** | `example_formal.py` | 1- and 2-tick `z3` inductive invariant proof over all streams within `formal.bounds`: 9 builds (`fir8`, `ewma`, `root`, `ss2`, `boxqp4`, `dcflow5`, `dispatch14`, `lmp5`, `lmp14`) prove overflow-free; unconstrained learners refuse by named register. |
 | **Planted-bug falsifiability** | `tools.planted` | Nudging a constant, LUT entry, reset literal, or clock edge by 1 LSB must turn the check red. |
@@ -65,7 +65,7 @@ Stories, architecture notes, and training lessons for every rung live in [`NOTES
 | **Derived On-Chip Learners** (`example_derived.py`, `example_mlp.py`) | Linear LMS and a 2-layer ReLU MLP derived from `@[...] E (...)`, learning and re-learning a mid-stream target flip in fixed-point integer hardware. |
 | **Attention & Router Maps** (`example_map.py`, `example_router.py`) | Single-head (`transformer.sel`), 2-head pre-norm (`stories.sel`, `mhattn4`), and top-$k$ router maps (`router.sel`) compiled from untouched `.sel` source. `block4.sel` is a whole transformer block (`example_block_sel.py`), held to the hand-written `block4`. `attn4_s` is `attn4` with a `schedule` in its sidecar: 2 multipliers, 436 clocks a step ([docs/schedules.md](docs/schedules.md)). |
 | **Signal, Control & Finance** ([`examples/slice/`](examples/slice/README.md)) | Continuous-time LQR [pendulum](NOTES.md#controller-demo-the-riccati-equation-is-a-selection) (`pend.sel`), PLL, 8-tap FIR, state-space plant, Kelly bet-sizer, Kalman-matched EWMA, and pipelined/C-slow interleaved adaptive hedge. |
-| **Sequential Block & ECP5 Board** ([`boards/icesugar-pro/`](boards/icesugar-pro/README.md)) | End-to-end [transformer block](NOTES.md#a-transformer-block-end-to-end) (`Q5.11`) and micro-coded sequential engine (`3` `MULT18X18D`, `47 MHz` placed-and-routed on Lattice LFE5U-25F behind UART). |
+| **Transformer on an ECP5 Board** ([`boards/icesugar-pro/`](boards/icesugar-pro/README.md)) | End-to-end [transformer block](NOTES.md#a-transformer-block-end-to-end) compiled from `block4.sel` onto two shared multipliers (`6` `MULT18X18D`, `56 MHz` placed-and-routed on LFE5U-25F). |
 
 ## Repository Guides
 

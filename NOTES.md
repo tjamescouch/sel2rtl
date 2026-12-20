@@ -7,7 +7,7 @@ written down where they were learned. Every number here is asserted in CI.
 
 ## Compiler internals: slice, derive, and the formal boundary
 
-- **Combinational vs. sequential engines**: `emit_verilog` unrolls a net or recurrence into combinational datapaths (one clock per step; fastest to simulate and lowest latency), whereas a `schedule` in the sidecar runs the same graph on a few shared units over many clocks ([docs/schedules.md](docs/schedules.md)). The board's transformer block still uses the older hand-written engine, `block_seq.py` (`3` `MULT18X18D` on LFE5U-25F at `47 MHz`). Both share exact rounding and shift semantics.
+- **Combinational vs. sequential engines**: `emit_verilog` unrolls a net or recurrence into combinational datapaths (one clock per step; fastest to simulate and lowest latency), whereas a `schedule` in the sidecar runs the same graph on a few shared units over many clocks ([docs/schedules.md](docs/schedules.md)). The board's transformer block is built that way. Both share exact rounding and shift semantics.
 - **Lowering recurrences and maps in `slice.py`**:
   - A SEL recurrence `ph[t] = ph[t-1] + ...` lowers directly to registers (`ph[t-1]`) and combinational logic between clock edges.
   - Value-level vectors (`w[t-1]` as `[4]`) and whole-matrix state (`W1[t-1]`) flatten to per-element registers at compile time; 1D/2D/3D constant weight tensors (`constv`, `constm`, `const3`), dot products, broadcasts, balanced `+[i: lo..hi]` adder trees, `relu`, `(u > 0)` step gates, `clip`/`min`/`max`/`abs` (via exact `relu` algebra), `sqrt` (restoring bit-exact rounded-to-nearest), signal division `(a << F) / b` (0-guarded), `mean`, `norm` (LayerNorm), `sin` (1024-entry LUT), and `exp` (4097-entry LUT over `[-16, 0]`) lower through one shared op graph.
@@ -98,12 +98,10 @@ because the trained weights are not bit-identical across platforms.
 `make sim` gates on Icarus and the owaveform kernel printing the same
 logits as the reference, and CI re-runs the whole chain -- solve,
 emit, both simulators -- on every push. `make bit` runs yosys,
-nextpnr-ecp5 and ecppack and completes: the unrolled block4 could
-never be placed (256 hardware multipliers against the LFE5U-25F's 28),
-so the build targets the sequential micro-op engine (`block_seq.py`),
-which runs the same computation through one shared multiplier -- 3
-MULT18X18D, 14% logic -- and closed timing at 47 MHz on the first real
-attempt. The numbers and the engine's story live in the
+nextpnr-ecp5 and ecppack: `block4.sel` on a schedule of two multipliers
+and two dividers takes 6 MULT18X18D and 7% of the logic, and closes at
+56 MHz. CI builds that bitstream too, from the Verilog the simulators
+ran. The numbers live in the
 [board README](boards/icesugar-pro/README.md). No logits have come off
 a physical board yet; until they do, two agreeing simulators plus a
 placed-and-routed bitstream is the honest ceiling.
@@ -122,7 +120,7 @@ feeding its arithmetic to slice (2026-12-19), easiest first:
 | `example_pairs.py` | 312 | **done** | now `pairs.sel` on one multiplier and one divider. `int_forward` stays as an independent cross-check |
 | `example_attention.py` | 248 | **done** | now `head.sel` on one multiplier and one divider. `int_forward` stays as an independent cross-check |
 | `example_block.py` | 547 | **compiles** (`block4.sel`, `example_block_sel.py`) | nothing in the datapath. It still trains the weights and writes the reference the new build is held to |
-| `sel2rtl/block_seq.py` | 531 | no | a schedule. One multiplier run by a micro-program is THESIS.md T6; slice now writes such machines (docs/schedules.md), but not yet for block4: it takes square roots, and the schedule has no unit for them. The board build depends on it |
+| `sel2rtl/block_seq.py` | 531 | **replaced** | nothing. `block4.sel` on a schedule (`block4_s`) is what the board runs; this file can now be deleted |
 
 Line counts are from before each change.
 

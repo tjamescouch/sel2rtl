@@ -11,7 +11,7 @@ exp = [int(x) for x in exp]
 if got != exp:
     print(f"got      {got}")
     print(f"expected {exp}")
-    sys.exit("board top: Icarus serial answer differs from the block4 reference")
+    sys.exit("board top: Icarus serial answer differs from the reference")
 words = []
 for i in range(0, len(got), 4):
     v = got[i] | got[i + 1] << 8 | got[i + 2] << 16 | got[i + 3] << 24

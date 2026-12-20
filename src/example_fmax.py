@@ -51,7 +51,7 @@ OUT = HERE.parent / "out"
 BUILDS = ["fir8", "ss2", "lms4", "gd_learner",
           "kelly", "ewma", "bhedge", "bhedge18", "bhedge_p",
           "lms4_p", "fir8_p", "bhedge_i2", "bhedge_i4", "ratio",
-          "softmax2", "pll_loop", "attn4_s",
+          "softmax2", "pll_loop", "attn4_s", "block4_s",
           "dcflow5", "dispatch14", "lmp5", "lmp14"]
 
 # a retimed build must at least DOUBLE its original's clock; asserted
@@ -80,6 +80,7 @@ FLOORS = {
     "ewma": (50, "25F-6"), "bhedge": (22, "25F-6"),
     "pll_loop": (23, "25F-6"), "ratio": (6, "25F-6"),
     "softmax2": (13, "25F-6"), "attn4_s": (50, "25F-6"),
+    "block4_s": (45, "25F-6"),
     "dcflow5": (50, "85F-8"), "dispatch14": (19, "25F-6"),
     "lmp5": (13, "85F-8"), "lmp14": (12, "85F-8"),
 }
@@ -97,7 +98,7 @@ GROUPS = {
     "lmp5-logic": ([], ["lmp5"]),
     "lmp14-logic": ([], ["lmp14", "dispatch14"]),
     "builds1": (["bhedge", "bhedge_p", "lms4", "lms4_p", "lmp5", "softmax2",
-                 "dispatch14", "ss2", "attn4_s"], []),
+                 "dispatch14", "ss2", "attn4_s", "block4_s"], []),
     "builds2": (["ratio", "gd_learner", "pll_loop", "dcflow5", "lmp14",
                  "bhedge_i2", "fir8", "bhedge_i4", "kelly", "fir8_p",
                  "bhedge18", "ewma"], []),
