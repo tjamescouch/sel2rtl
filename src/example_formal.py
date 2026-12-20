@@ -18,6 +18,7 @@ from concurrent.futures import ProcessPoolExecutor
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
 EX = ROOT / "examples" / "slice"
+GRID = ROOT / "examples" / "grid"
 OUT = ROOT / "out"
 
 sys.path.insert(0, str(HERE))
@@ -36,20 +37,26 @@ BUILDS = [
     ("root.json", "root.sel", "root"),
     ("rms4.json", "rms4.sel", "rms4"),
     ("boxqp.json", "boxqp.sel", "boxqp4"),
+    ("flow5.json", "flow5.sel", "dcflow5"),
+    ("dispatch14.json", "dispatch14.sel", "dispatch14"),
+    ("lmp5.json", "lmp5.sel", "lmp5"),
+    ("lmp14.json", "lmp14.sel", "lmp14"),
 ]
 
-# the honest split, asserted: feedforward datapaths and contractions
-# prove; state that can drift (a learner's weights, an integrator, a
-# compounding product) or that needs a correlation-carrying invariant
-# refuses by name
-EXPECT_PROVED = {"fir8", "ewma", "root", "boxqp4"}
-EXPECT_UNPROVABLE = {"ss2", "lms4", "gd_learner", "pll_loop",
+# the honest split, asserted: feedforward datapaths, 1- and 2-tick
+# contractions, and range-capped dual-ascent grid solvers prove; state
+# that can drift (a learner's weights, an integrator, a compounding
+# product) or that needs a non-linear invariant refuses by name
+EXPECT_PROVED = {"fir8", "ss2", "ewma", "root", "boxqp4",
+                 "dcflow5", "dispatch14", "lmp5", "lmp14"}
+EXPECT_UNPROVABLE = {"lms4", "gd_learner", "pll_loop",
                      "kelly", "bhedge", "softmax2", "rms4"}
 
 
 def prove_build(entry):
     sc_name, sel_name, build = entry
-    sidecar = json.loads((EX / sc_name).read_text())
+    base = EX if (EX / sc_name).exists() else GRID
+    sidecar = json.loads((base / sc_name).read_text())
     consts = dict(sidecar.get("constants", {}))
     rep_path = OUT / f"{build}_report.json"
     if rep_path.exists():
@@ -57,7 +64,7 @@ def prove_build(entry):
     elif "solve" in sidecar:
         raise SystemExit(f"{build}: run example_slice.py first (the "
                          "proof wants the shipped constants)")
-    return build, formal.prove(EX / sel_name, sidecar, consts)
+    return build, formal.prove(base / sel_name, sidecar, consts)
 
 
 def main():

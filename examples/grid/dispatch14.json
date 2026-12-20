@@ -1,0 +1,62 @@
+{
+ "name": "dispatch14",
+ "function": "price",
+ "streams": [
+  "dload"
+ ],
+ "constants": {
+  "alpha": 1.125,
+  "D0": 2.59,
+  "pmax": [
+   3.324,
+   1.4,
+   1.0,
+   1.0,
+   1.0
+  ],
+  "c1": [
+   20.0,
+   20.0,
+   40.0,
+   40.0,
+   40.0
+  ],
+  "c2inv": [
+   0.116199999991,
+   0.02,
+   0.5,
+   0.5,
+   0.5
+  ],
+  "onesg": [
+   1.0,
+   1.0,
+   1.0,
+   1.0,
+   1.0
+  ]
+ },
+ "format": {
+  "width": 24,
+  "fraction": 16
+ },
+ "float_check": {
+  "call": "price(dload, {alpha}, {D0}, {pmax}, {c1}, {c2inv}, {onesg})",
+  "register": "lam",
+  "max_error": 0.02
+ },
+ "formal": {
+  "bounds": {
+   "dload": [
+    -1.0,
+    1.0
+   ]
+  },
+  "invariant": {
+   "lam": [
+    0.0,
+    44.0
+   ]
+  }
+ }
+}

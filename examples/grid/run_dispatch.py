@@ -1,19 +1,4 @@
-"""Milestone 3: uncongested dispatch in RTL -- the price is a register.
-
-dispatch14.sel compiles the no-delay dual-ascent dispatch for the IEEE
-14-bus case: one Q8.16 price register in $/MWh, five generators bidding
-their marginal curves against it in the same tick, the balance residual
-driving the update. slice's referees hold (integer reference, Icarus
-bit-exact, SEL float). This runner then verifies:
-
-- L = lambda_max(A^{1/2} M Q^{-1} M^T A^{1/2}) < 2 (global settling);
-- held at base load, the price register settles on 39.0162 $/MWh and
-  recovered dispatch matches generator-by-generator;
-- +30 MW at step 128 with NO reset walks the price to a fresh certified
-  reference solve of the stepped case;
-- 40 random starting prices in [0, 100] $/MWh all settle on the compiled
-  fixed-point circuit to within 0.01 $/MWh of the reference.
-"""
+"""Milestone 3: uncongested dispatch in RTL -- the price is a register."""
 from __future__ import annotations
 
 import dataclasses
@@ -35,8 +20,6 @@ import gen_dual  # noqa: E402
 import reference  # noqa: E402
 from cases import CASES  # noqa: E402
 
-WIDTH, FRAC = 24, 16
-ALPHA = 1.125    # exact 9/8: no-delay L = 1.841 < 2 (global contraction)
 STEP_AT = 128
 STEP_MW = 30.0
 N_STARTS = 40
@@ -52,60 +35,40 @@ def main():
     src = gen_dual.render_dispatch("ieee14", n_steps)
     assert src == (HERE / fname).read_text(), (
         f"{fname} drifted from gen_dual.py + cases.py; re-run gen_dual.py")
+    sidecar = json.loads((HERE / "dispatch14.json").read_text())
+    assert sidecar == gen_dual.sidecar_dispatch("ieee14"), (
+        "dispatch14.json drifted from gen_dual.py; re-run gen_dual.py")
 
-    L = gen_dual.dual_lipschitz("ieee14", ALPHA)
+    consts = sidecar["constants"]
+    L = gen_dual.dual_lipschitz("ieee14", consts["alpha"])
     assert L < 2.0, f"ieee14: L = {L:.4f} >= 2.0"
 
     ref = json.loads((HERE / "ieee14_reference.json").read_text())
     base = ref["base_mva"]
     lmp_ref = np.array(ref["lmp_usd_per_mwh"])
-    assert float(np.ptp(lmp_ref)) == 0.0, (
-        "milestone 3 is the uncongested case: the reference LMP vector "
-        "must be uniform")
+    assert float(np.ptp(lmp_ref)) == 0.0
     lam_ref = float(lmp_ref[0])
 
-    # load deviation stream: at rest, then a +30 MW step, then the one
-    # zero sample slice's cyclic-index rule needs
     dload = [0.0] * STEP_AT + [STEP_MW / base] * (n_steps - 1 - STEP_AT)
     dload += [0.0]
 
-    pmax_arr = case.gen_pmax
-    c1_arr = case.gen_c1 / base
-    c2inv_arr = base / (2.0 * case.gen_c2)
-    consts = {
-        "alpha": ALPHA,
-        "D0": float(np.sum(case.load)),
-        "pmax": [float(v) for v in pmax_arr],
-        "c1": [float(v) for v in c1_arr],
-        "c2inv": [float(v) for v in c2inv_arr],
-        "onesg": [1.0] * case.n_gen,
-    }
-    sidecar = {
-        "name": "dispatch14",
-        "function": "price",
-        "streams": ["dload"],
-        "constants": consts,
-        "format": {"width": WIDTH, "fraction": FRAC},
-        "float_check": {
-            "call": "price(dload, {alpha}, {D0}, {pmax}, {c1}, {c2inv}, "
-                    "{onesg})",
-            "register": "lam", "max_error": 0.02},
-        "formal": {"bounds": {"dload": [-1.0, 1.0]}},
-    }
     rep = sl.build(HERE / fname, sidecar, OUT, {"dload": dload})
     print(f"dispatch14 (L={L:.3f} < 2): {rep['steps']} steps, "
           f"{rep['multipliers_or_tables']} multiplier sites, max error vs "
           f"SEL {rep['max_error_vs_sel']:.2g} (bound 0.02)")
     icarus("dispatch14")
 
+    w = sidecar["format"]["width"]
+    f = sidecar["format"]["fraction"]
     d = sl.read_function(src, "price", sidecar["streams"], consts,
-                         WIDTH, FRAC, "dispatch14")
+                         w, f, "dispatch14")
     tr = sl.reference_run(d, {"dload": dload})
-    S = float(1 << FRAC)
+    S = float(1 << f)
     lam = np.array(tr["lam"], dtype=float) / S
 
-    # at rest: the register sits on the milestone-0 price, and the
-    # same-tick dispatch matches the milestone-0 dispatch
+    pmax_arr = case.gen_pmax
+    c1_arr = case.gen_c1 / base
+    c2inv_arr = base / (2.0 * case.gen_c2)
     lam_rest = float(lam[STEP_AT - 1])
     err_rest = abs(lam_rest - lam_ref)
     assert err_rest < 0.01, (lam_rest, lam_ref)
@@ -114,7 +77,6 @@ def main():
     err_g = float(np.max(np.abs(g_rest - g_ref))) * base
     assert err_g < 1.0, (g_rest * base, ref["dispatch_mw"])
 
-    # after the step: a fresh certified reference of the stepped case
     stepped = dataclasses.replace(
         case, name="ieee14_step",
         load=case.load * (1.0 + (STEP_MW / base) / float(np.sum(case.load))))
@@ -123,7 +85,6 @@ def main():
     err_step = abs(float(lam[-2]) - lam2)
     assert err_step < 0.01, (lam[-2], lam2)
 
-    # 40 random starts on the compiled fixed-point graph
     rng = np.random.default_rng(14)
     zeros = {"dload": [0.0] * STEP_AT}
     worst_start = 0.0

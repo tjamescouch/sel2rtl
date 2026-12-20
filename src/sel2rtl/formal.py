@@ -8,42 +8,33 @@ This pass proves, or honestly refuses to prove, the universal claim:
     -- so the mask in the reference and the truncation in the RTL
     never change a value.
 
-Method: interval propagation guesses a per-register invariant; z3
-verifies it INDUCTIVELY on the symbolic op graph -- base case inside
-the invariant, and one symbolic step (registers anywhere in their
-invariant, stream samples anywhere in their declared bounds, every sin
-LUT read anywhere in the table's actual range) keeps every
-intermediate inside the word and every next-state inside the
-invariant. Induction, not bounded unrolling: a proof holds for all
-stream lengths.
+Method:
+  1. Interval propagation guesses a per-register invariant box (or uses
+     an explicit `formal.invariant` box declared in the sidecar, falling
+     back to candidate symmetric `[-m, m]` and non-negative `[0, m]`
+     boxes when interval arithmetic loses register self-cancellation).
+  2. z3 verifies the invariant INDUCTIVELY on the exact integer semantics
+     of the lowered op graph -- trying 1-tick induction first, and
+     2-tick induction when 1-tick induction loses cross-register coupling
+     (e.g. a delayed feedback loop where step t+1 ties generation back to
+     step t's price). Induction, not bounded unrolling: a proof holds for
+     all stream lengths.
 
-What cannot be proved is REPORTED, not papered over: a gradient
-learner's weights or a PLL's frequency integrator can drift without
-bound under an adversarial in-range stream, so their intervals never
-close and the honest guarantee remains the per-build float-shadow
-check on the build's own stream. The report names the register that
-diverges.
-
-Soundness notes:
-  - ops are evaluated in a bitvector wide enough that the true value
-    never wraps (word products need 2w bits; sums add ceil(log2(n))
-    bits); "fits" is checked against the w-bit two's-complement range;
-  - sin reads are abstracted by a fresh symbol bounded by the LUT's
-    min/max -- any refinement only shrinks the reachable set;
-  - stream bounds are part of the sidecar ("formal": {"bounds":
-    {"x": [-1, 1]}}): the contract is declared next to the format it
-    protects, and a build without bounds is not attempted.
+Exact integer encoding (QF_LIA when multiplies have at least one constant):
+  - Every rounded fixed-point product `(a * b + 2^(f-1)) >> f` is encoded
+    by the exact floor-division linear inequalities
+        2^f * y <= a * b + 2^(f-1) <= 2^f * y + (2^f - 1),
+    which pin `y` to the unique two's-complement arithmetic-shift integer
+    for all positive, zero, and negative operands without 64-bit SAT
+    multiplier bit-blasting.
 """
 from __future__ import annotations
 
-
 import z3
-
-
 
 from sel2rtl import slice as sl  # noqa: E402
 
-WIDE = 64        # evaluation width: wide enough that 24-bit words never wrap
+Z3_TIMEOUT_MS = 10000
 
 
 # ------------------------------------------------------------- intervals
@@ -83,7 +74,6 @@ def _ival_ev(d, bounds_q, iv, clamp_sqrt=False):
             ps = [a * c, a * e, b * c, b * e]
             if op.a is op.b:             # a square is never negative
                 ps = [a * a, b * b] + ([0] if a <= 0 <= b else [])
-            # round to nearest, matching reference and RTL
             h = 1 << (f - 1)
             return ((min(ps) + h) >> f, (max(ps) + h) >> f)
         if op.kind == "neg":
@@ -96,11 +86,11 @@ def _ival_ev(d, bounds_q, iv, clamp_sqrt=False):
             ev(op.a)
             return (0, sl._q(1.0, f))
         if op.kind == "sin":
-            ev(op.a)                       # the argument must still be walked
+            ev(op.a)
             return (smin, smax)
         if op.kind == "exp":
             ev(op.a)
-            return (emin, emax)            # the table's own range
+            return (emin, emax)
         if op.kind == "div":
             raise sl.Refuse(
                 "no-overflow for a division by a signal is not proved: "
@@ -113,16 +103,36 @@ def _ival_ev(d, bounds_q, iv, clamp_sqrt=False):
                 raise sl.Refuse(
                     "a sqrt's argument is not proved non-negative: its "
                     f"interval reaches {a / (1 << f):.6g}")
-            return (sl._sqrt_q(a, f), sl._sqrt_q(b, f))    # monotone
+            return (sl._sqrt_q(max(a, 0), f), sl._sqrt_q(max(b, 0), f))
         raise AssertionError(op.kind)
 
     return ev
 
 
+def _ival_max_abs(d, bounds_q, iv) -> int:
+    """Conservative upper bound on max |value| across all ops and iv."""
+    ev = _ival_ev(d, bounds_q, iv, clamp_sqrt=True)
+    seen: set = set()
+    hi_abs = max((max(abs(lo), abs(hi)) for lo, hi in iv.values()), default=0)
+
+    def walk(op):
+        nonlocal hi_abs
+        if not isinstance(op, sl.Op) or id(op) in seen:
+            return
+        seen.add(id(op))
+        lo, hi = ev(op)
+        hi_abs = max(hi_abs, abs(lo), abs(hi))
+        walk(op.a)
+        walk(op.b)
+
+    for _, op, _ in d.regs:
+        walk(op)
+    return hi_abs
+
+
 def _ival_prop(d, bounds_q, max_iters=256):
     """Propagate per-register integer intervals through the op graph to a
-    fixpoint. Returns {reg: (lo, hi)} or None when a register diverges
-    (its interval leaves the word before the iteration closes)."""
+    fixpoint. Returns ({reg: (lo, hi)}, None) or (None, offender_reg)."""
     w, f = d.width, d.frac
     lim = 1 << (w - 1)
     iv = {n: (sl._mask(sl._q(b, f), w),) * 2 for n, _, b in d.regs}
@@ -133,7 +143,7 @@ def _ival_prop(d, bounds_q, max_iters=256):
         for n, op, _ in d.regs:
             lo, hi = ev(op)
             if lo < -lim or hi >= lim:
-                return None, n             # diverged: name the register
+                return None, n
             plo, phi = iv[n]
             nxt[n] = (min(lo, plo), max(hi, phi))
         if nxt == iv:
@@ -147,7 +157,7 @@ def _ival_prop(d, bounds_q, max_iters=256):
 def _graph_consts(d):
     """Every const op value in the lowered graph, in Q ticks, with the
     source value -- shared DAG nodes visited once."""
-    w, f = d.width, d.frac
+    f = d.frac
     seen, out = set(), []
 
     def walk(op):
@@ -166,23 +176,27 @@ def _graph_consts(d):
     return out
 
 
-def _ill_posed(d, bounds_q):
+def _ill_posed(d, bounds_q, inv_q=None):
     """A contract about values the word cannot hold proves nothing about
-    the program (F106): the proof would silently cover the WRAPPED
-    constants and bounds, not the ones in the equations. Name the first
-    offender, or return None."""
+    the program (F106/F116). Name the first offender, or return None."""
     w, f = d.width, d.frac
     lim = 1 << (w - 1)
     for nm, (lo, hi) in bounds_q.items():
         if lo > hi:
-            # an empty input range makes every obligation vacuously true:
-            # the proof would hold for ANY program (F116)
             return (f"the declared bound of '{nm}' is empty: its lower "
                     f"bound exceeds its upper bound")
         if lo < -lim or hi >= lim:
             return (f"the declared bound of '{nm}' does not fit "
                     f"Q{w - f}.{f}: the word holds [{-lim / (1 << f)}, "
                     f"{(lim - 1) / (1 << f)}]")
+    if inv_q is not None:
+        for nm, (lo, hi) in inv_q.items():
+            if lo > hi:
+                return (f"the declared invariant of '{nm}' is empty: "
+                        f"its lower bound exceeds its upper bound")
+            if lo < -lim or hi >= lim:
+                return (f"the declared invariant of '{nm}' does not fit "
+                        f"Q{w - f}.{f}")
     for n, _, b in d.regs:
         q = sl._q(b, f)
         if q < -lim or q >= lim:
@@ -195,44 +209,45 @@ def _ill_posed(d, bounds_q):
     return None
 
 
+def _parse_invariant(d, inv_decl: dict) -> dict[str, tuple[int, int]]:
+    """Expand sidecar formal.invariant ({reg_or_vec: [lo, hi]}) to flat regs."""
+    f = d.frac
+    reg_names = [n for n, _, _ in d.regs]
+    iv: dict[str, tuple[int, int]] = {}
+    for key, pair in inv_decl.items():
+        lo_q, hi_q = sl._q(float(pair[0]), f), sl._q(float(pair[1]), f)
+        if key in reg_names:
+            iv[key] = (lo_q, hi_q)
+        else:
+            matched = [r for r in reg_names if r.startswith(f"{key}__")]
+            if not matched:
+                raise sl.Refuse(f"formal.invariant names '{key}', which is "
+                                f"not a register of '{d.name}'")
+            for r in matched:
+                iv[r] = (lo_q, hi_q)
+    missing = [r for r in reg_names if r not in iv]
+    if missing:
+        raise sl.Refuse(f"formal.invariant omits register(s): {missing}")
+    return iv
+
+
 # ------------------------------------------------------------- z3 check
-def _z3_system(d, bounds_q, iv):
-    """The one-symbolic-step system: registers anywhere in iv, streams
-    anywhere in bounds. Returns (solver, obligations, nxt) -- every
-    obligation value must fit the word, every next-state must stay
-    inside iv."""
+def _eval_step_int(s, d, regs_sym, rhist_sym, ins_sym, iv_for_sqrt,
+                   bounds_q, tag: str):
+    """Encode one exact integer step of Design `d` into solver `s`.
+    Returns (obligations, nxt) where obligations are [(label, int|ArithRef)]
+    and nxt maps each flat register name to int|ArithRef."""
     w, f = d.width, d.frac
+    M, H = 1 << f, 1 << (f - 1)
     lut = sl._sin_lut(f)
     smin, smax = min(lut), max(lut)
     elut = sl._exp_lut(f)
     emin, emax = min(elut), max(elut)
-    s = z3.Solver()
-    regs = {n: z3.BitVec(f"r_{n}", WIDE) for n, _, _ in d.regs}
-    for n, (lo, hi) in iv.items():
-        s.add(regs[n] >= lo, regs[n] <= hi)
-    ins = {p: z3.BitVec(f"in_{p}", WIDE) for p in d.streams}
-    for p, (lo, hi) in bounds_q.items():
-        s.add(ins[p] >= lo, ins[p] <= hi)
-    # histories hold past in-range values: same bounds, fresh symbols
-    for p, dd in d.sdelay.items():
-        for j in range(1, dd + 1):
-            v = z3.BitVec(f"d_{p}_{j}", WIDE)
-            lo, hi = bounds_q[p]
-            s.add(v >= min(lo, 0), v <= max(hi, 0))   # history starts at 0
-            ins[(p, j)] = v
-    rhist = {}
-    for n, dd in d.rdelay.items():
-        for j in range(1, dd + 1):
-            v = z3.BitVec(f"dr_{n}_{j}", WIDE)
-            lo, hi = iv[n]
-            s.add(v >= lo, v <= hi)
-            rhist[(n, j)] = v
+    ival = _ival_ev(d, bounds_q, iv_for_sqrt, clamp_sqrt=True)
 
-    obligations = []     # (label, value) -- each must fit the word
-    fresh = [0]
-
+    obligations = []
     zmemo: dict = {}
-    ival = _ival_ev(d, bounds_q, iv, clamp_sqrt=True)
+    fresh = [0]
 
     def ev(op):
         key = id(op)
@@ -243,75 +258,149 @@ def _z3_system(d, bounds_q, iv):
 
     def _ev(op):
         if op.kind == "const":
-            return z3.BitVecVal(sl._mask(sl._q(op.a, f), w), WIDE)
+            return sl._mask(sl._q(op.a, f), w)
         if op.kind == "in":
-            return ins[op.a] if not op.b else ins[(op.a, op.b)]
+            return ins_sym[op.a] if not op.b else ins_sym[(op.a, op.b)]
         if op.kind == "reg":
-            return regs[op.a] if not op.b else rhist[(op.a, op.b)]
+            return regs_sym[op.a] if not op.b else rhist_sym[(op.a, op.b)]
         if op.kind == "div":
             raise sl.Refuse(
                 "no-overflow for a division by a signal is not proved")
+        fresh[0] += 1
+        k = fresh[0]
         if op.kind == "step":
             a = ev(op.a)
-            v = z3.If(a > 0, z3.BitVecVal(sl._q(1.0, f), WIDE),
-                      z3.BitVecVal(0, WIDE))
+            one = sl._q(1.0, f)
+            if isinstance(a, int):
+                v = one if a > 0 else 0
+            else:
+                v = z3.Int(f"st_{tag}_{k}")
+                s.add(v == z3.If(a > 0, one, 0))
             obligations.append((op.kind, v))
             return v
         if op.kind == "sqrt":
             a = ev(op.a)
-            # a negative argument counts as a violation of the word
-            obligations.append(("sqrt argument", z3.If(
-                a < 0, z3.BitVecVal(1 << (w - 1), WIDE),
-                z3.BitVecVal(0, WIDE))))
-            lo, hi = ival(op)
-            fresh[0] += 1
-            v = z3.BitVec(f"sqrt_{fresh[0]}", WIDE)
-            s.add(v >= lo, v <= hi)
+            if isinstance(a, int):
+                obligations.append(("sqrt argument",
+                                    (1 << (w - 1)) if a < 0 else 0))
+                v = sl._sqrt_q(max(a, 0), f)
+            else:
+                obligations.append(("sqrt argument", z3.If(
+                    a < 0, z3.IntVal(1 << (w - 1)), z3.IntVal(0))))
+                lo, hi = ival(op)
+                v = z3.Int(f"sq_{tag}_{k}")
+                s.add(v >= lo, v <= hi)
             obligations.append((op.kind, v))
             return v
-        if op.kind in ("add", "sub", "mul", "neg", "relu", "sin", "exp"):
-            if op.kind == "add":
-                v = ev(op.a) + ev(op.b)
-            elif op.kind == "sub":
-                v = ev(op.a) - ev(op.b)
-            elif op.kind == "mul":
-                v = (ev(op.a) * ev(op.b)
-                     + z3.BitVecVal(1 << (f - 1), WIDE)) >> f
-            elif op.kind == "neg":
-                v = -ev(op.a)
-            elif op.kind == "relu":
-                a = ev(op.a)
-                v = z3.If(a > 0, a, z3.BitVecVal(0, WIDE))
-            elif op.kind == "sin":          # LUT output, bounded
-                ev(op.a)                    # argument indexes mod table size
-                fresh[0] += 1
-                v = z3.BitVec(f"sin_{fresh[0]}", WIDE)
-                s.add(v >= smin, v <= smax)
-            else:                           # exp: LUT output, bounded
-                ev(op.a)
-                fresh[0] += 1
-                v = z3.BitVec(f"exp_{fresh[0]}", WIDE)
-                s.add(v >= emin, v <= emax)
-            obligations.append((op.kind, v))
-            return v
-        raise AssertionError(op.kind)
+        if op.kind == "add":
+            v = ev(op.a) + ev(op.b)
+        elif op.kind == "sub":
+            v = ev(op.a) - ev(op.b)
+        elif op.kind == "neg":
+            v = -ev(op.a)
+        elif op.kind == "mul":
+            a, b = ev(op.a), ev(op.b)
+            if isinstance(a, int) and isinstance(b, int):
+                v = (a * b + H) >> f
+            else:
+                y = z3.Int(f"m_{tag}_{k}")
+                num = a * b + H
+                s.add(M * y <= num, num <= M * y + (M - 1))
+                v = y
+        elif op.kind == "relu":
+            a = ev(op.a)
+            if isinstance(a, int):
+                v = a if a > 0 else 0
+            else:
+                y = z3.Int(f"rl_{tag}_{k}")
+                s.add(y == z3.If(a > 0, a, 0))
+                v = y
+        elif op.kind == "sin":
+            ev(op.a)
+            y = z3.Int(f"sn_{tag}_{k}")
+            s.add(y >= smin, y <= smax)
+            v = y
+        elif op.kind == "exp":
+            ev(op.a)
+            y = z3.Int(f"ex_{tag}_{k}")
+            s.add(y >= emin, y <= emax)
+            v = y
+        else:
+            raise AssertionError(op.kind)
+        obligations.append((op.kind, v))
+        return v
 
     nxt = {n: ev(op) for n, op, _ in d.regs}
+    return obligations, nxt
+
+
+def _z3_system(d, bounds_q, iv):
+    """One symbolic step from `iv` under `bounds_q`."""
+    s = z3.Solver()
+    s.set("timeout", Z3_TIMEOUT_MS)
+    regs = {n: z3.Int(f"r_{n}") for n, _, _ in d.regs}
+    for n, (lo, hi) in iv.items():
+        s.add(regs[n] >= lo, regs[n] <= hi)
+    ins = {p: z3.Int(f"in_{p}") for p in d.streams}
+    for p, (lo, hi) in bounds_q.items():
+        s.add(ins[p] >= lo, ins[p] <= hi)
+    for p, dd in d.sdelay.items():
+        lo, hi = bounds_q[p]
+        for j in range(1, dd + 1):
+            v = z3.Int(f"d_{p}_{j}")
+            s.add(v >= min(lo, 0), v <= max(hi, 0))
+            ins[(p, j)] = v
+    rhist = {}
+    for n, dd in d.rdelay.items():
+        lo, hi = iv[n]
+        for j in range(1, dd + 1):
+            v = z3.Int(f"dr_{n}_{j}")
+            s.add(v >= lo, v <= hi)
+            rhist[(n, j)] = v
+    obligations, nxt = _eval_step_int(s, d, regs, rhist, ins, iv, bounds_q, "s0")
     return s, obligations, nxt
 
 
-def _z3_step(d, bounds_q, iv):
-    """One symbolic step. Returns (ok, where) -- ok=True means z3 PROVED
-    that every intermediate fits the word and every next-state stays
-    inside iv."""
-    lim = 1 << (d.width - 1)
-    s, obligations, nxt = _z3_system(d, bounds_q, iv)
-    bad = []
-    for label, v in obligations:
-        bad.append(z3.Or(v < -lim, v >= lim))
+def _bad_clauses(lim: int, obligations, nxt, iv):
+    """Return (immediate_fail: bool, z3_clauses: list)."""
+    clauses = []
+    for _, v in obligations:
+        if isinstance(v, int):
+            if v < -lim or v >= lim:
+                return True, []
+        else:
+            clauses.append(z3.Or(v < -lim, v >= lim))
     for n, v in nxt.items():
         lo, hi = iv[n]
-        bad.append(z3.Or(v < lo, v > hi))
+        if isinstance(v, int):
+            if v < lo or v > hi:
+                return True, []
+        else:
+            clauses.append(z3.Or(v < lo, v > hi))
+    return False, clauses
+
+
+def _base_in_iv(d, iv) -> bool:
+    w, f = d.width, d.frac
+    for n, _, b in d.regs:
+        q = sl._mask(sl._q(b, f), w)
+        lo, hi = iv[n]
+        if not (lo <= q <= hi):
+            return False
+    return True
+
+
+def _z3_step(d, bounds_q, iv):
+    """1-tick induction: base in iv, and x_t in iv => wires fit & x_{t+1} in iv."""
+    if not _base_in_iv(d, iv):
+        return False, "base case outside invariant"
+    lim = 1 << (d.width - 1)
+    s, obligations, nxt = _z3_system(d, bounds_q, iv)
+    imm, bad = _bad_clauses(lim, obligations, nxt, iv)
+    if imm:
+        return False, "constant overflow or out-of-invariant next state"
+    if not bad:
+        return True, None
     s.add(z3.Or(*bad))
     r = s.check()
     if r == z3.unsat:
@@ -319,38 +408,149 @@ def _z3_step(d, bounds_q, iv):
     return False, s.model() if r == z3.sat else "(unknown)"
 
 
-def _z3_max_abs(d, bounds_q, iv):
-    """The exact reachable max |value| over EVERY intermediate and
-    next-state in one step from the invariant (F106: headroom taken
-    over the registers alone overstated it -- a product can graze the
-    word while every register sits low). Binary search on a bound B:
-    'can any value reach B?' is one z3 query."""
-    lim = 1 << (d.width - 1)
-    s, obligations, nxt = _z3_system(d, bounds_q, iv)
-    vals = [v for _, v in obligations] + list(nxt.values())
-    vals += [z3.BitVecVal(max(abs(lo), abs(hi)), WIDE)
-             for lo, hi in iv.values()]
+def _z3_two_step(d, bounds_q, iv):
+    """2-tick induction on the lowered op graph:
+      (1) Base cases: reset state x_0 in iv, and for all u_0 in bounds,
+          step 0 fits the word and x_1 = F(x_0, u_0) in iv.
+      (2) Inductive step: for all x_t in iv and u_t, u_{t+1} in bounds,
+          if step t fits the word and x_{t+1} = F(x_t, u_t) in iv, then
+          step t+1 fits the word and x_{t+2} = F(x_{t+1}, u_{t+1}) in iv.
+    By induction on t >= 0, every reachable state stays in iv and no
+    intermediate wire overflows at any tick of any infinite stream.
+    """
+    if not _base_in_iv(d, iv):
+        return False, "base case outside invariant"
+    w, f = d.width, d.frac
+    lim = 1 << (w - 1)
 
-    def reachable(b):          # some |value| >= b?
+    # (1) Base transition t = 0 from exact reset state and silent pre-history
+    sb = z3.Solver()
+    sb.set("timeout", Z3_TIMEOUT_MS)
+    r_reset = {n: sl._mask(sl._q(b, f), w) for n, _, b in d.regs}
+    rh_reset = {(n, j): r_reset[n]
+                for n, dd in d.rdelay.items() for j in range(1, dd + 1)}
+    ins_b0 = {p: z3.Int(f"ub0_{p}") for p in d.streams}
+    for p, (lo, hi) in bounds_q.items():
+        sb.add(ins_b0[p] >= lo, ins_b0[p] <= hi)
+    for p, dd in d.sdelay.items():
+        for j in range(1, dd + 1):
+            ins_b0[(p, j)] = 0
+    obs_b, r_b1 = _eval_step_int(
+        sb, d, r_reset, rh_reset, ins_b0, iv, bounds_q, "b0"
+    )
+    imm_b, bad_b = _bad_clauses(lim, obs_b, r_b1, iv)
+    if imm_b:
+        return False, "base step overflow"
+    if bad_b:
+        sb.add(z3.Or(*bad_b))
+        rb = sb.check()
+        if rb != z3.unsat:
+            return False, sb.model() if rb == z3.sat else "(unknown)"
+
+    # (2) 2-tick inductive transition: t -> t+1 -> t+2
+    si = z3.Solver()
+    si.set("timeout", Z3_TIMEOUT_MS)
+    r0 = {n: z3.Int(f"r0_{n}") for n, _, _ in d.regs}
+    for n, (lo, hi) in iv.items():
+        si.add(r0[n] >= lo, r0[n] <= hi)
+    rh0 = {}
+    for n, dd in d.rdelay.items():
+        lo, hi = iv[n]
+        for j in range(1, dd + 1):
+            v = z3.Int(f"dr0_{n}_{j}")
+            si.add(v >= lo, v <= hi)
+            rh0[(n, j)] = v
+    ins0 = {p: z3.Int(f"u0_{p}") for p in d.streams}
+    ins1 = {p: z3.Int(f"u1_{p}") for p in d.streams}
+    for p, (lo, hi) in bounds_q.items():
+        si.add(ins0[p] >= lo, ins0[p] <= hi)
+        si.add(ins1[p] >= lo, ins1[p] <= hi)
+    for p, dd in d.sdelay.items():
+        lo, hi = bounds_q[p]
+        for j in range(1, dd + 1):
+            v = z3.Int(f"du0_{p}_{j}")
+            si.add(v >= min(lo, 0), v <= max(hi, 0))
+            ins0[(p, j)] = v
+        ins1[(p, 1)] = ins0[p]
+        for j in range(2, dd + 1):
+            ins1[(p, j)] = ins0[(p, j - 1)]
+
+    obs0, r1 = _eval_step_int(si, d, r0, rh0, ins0, iv, bounds_q, "t0")
+    for _, v in obs0:
+        if isinstance(v, int):
+            if v < -lim or v >= lim:
+                return False, "step t constant overflow"
+        else:
+            si.add(v >= -lim, v < lim)
+    for n, v in r1.items():
+        lo, hi = iv[n]
+        if isinstance(v, int):
+            if v < lo or v > hi:
+                return False, f"step t constant leaves {n}"
+        else:
+            si.add(v >= lo, v <= hi)
+
+    rh1 = {}
+    for n, dd in d.rdelay.items():
+        rh1[(n, 1)] = r0[n]
+        for j in range(2, dd + 1):
+            rh1[(n, j)] = rh0[(n, j - 1)]
+
+    # Use tightened interval bounds of r1 where available for sqrt monotonicity
+    obs1, r2 = _eval_step_int(si, d, r1, rh1, ins1, iv, bounds_q, "t1")
+    imm1, bad1 = _bad_clauses(lim, obs1, r2, iv)
+    if imm1:
+        return False, "step t+1 constant overflow"
+    if not bad1:
+        return True, None
+    si.add(z3.Or(*bad1))
+    ri = si.check()
+    if ri == z3.unsat:
+        return True, None
+    return False, si.model() if ri == z3.sat else "(unknown)"
+
+
+def _z3_headroom_bits(d, bounds_q, iv) -> int:
+    """Exact headroom bits `(w - 1) - max_abs.bit_length()` across all
+    intermediates and next-states in one step from `iv`. Tests bit
+    thresholds `2^(k-1)` downward from the interval upper bound, requiring
+    only 1-3 solver queries instead of a full w-bit binary search."""
+    w = d.width
+    lim = 1 << (w - 1)
+    upper = min(lim - 1, _ival_max_abs(d, bounds_q, iv))
+    if upper == 0:
+        return w - 1
+    s, obligations, nxt = _z3_system(d, bounds_q, iv)
+    const_max = max(
+        [max(abs(lo), abs(hi)) for lo, hi in iv.values()]
+        + [abs(v) for _, v in obligations if isinstance(v, int)]
+        + [abs(v) for v in nxt.values() if isinstance(v, int)],
+        default=0,
+    )
+    sym_vals = [v for _, v in obligations if not isinstance(v, int)] + [
+        v for v in nxt.values() if not isinstance(v, int)
+    ]
+
+    def reachable(thresh: int) -> bool:
+        if const_max >= thresh:
+            return True
+        if not sym_vals:
+            return False
         s.push()
-        s.add(z3.Or(*[z3.Or(v >= b, v <= -b) for v in vals]))
+        s.add(z3.Or(*[z3.Or(v >= thresh, v <= -thresh) for v in sym_vals]))
         r = s.check()
         s.pop()
-        return r == z3.sat
+        return r != z3.unsat    # conservative if timeout/unknown
 
-    lo, hi = 0, lim            # invariant: max abs in [lo, hi)
-    while lo + 1 < hi:
-        mid = (lo + hi) // 2
-        if reachable(mid):
-            lo = mid           # some value reaches mid: max >= mid
-        else:
-            hi = mid           # nothing reaches mid: max < mid
-    return lo
+    for k in range(upper.bit_length(), 0, -1):
+        if reachable(1 << (k - 1)):
+            return (w - 1) - k
+    return w - 1
 
 
 def prove(sel_path, sidecar, consts, data_example=None):
     """Prove the no-overflow contract for one sidecar build. Returns a
-    report dict with status 'proved' | 'unprovable' | 'no-contract'."""
+    report dict with status 'proved' | 'unprovable' | 'refused' | 'no-contract'."""
     fb = sidecar.get("formal")
     name = sidecar["name"]
     if not fb or "bounds" not in fb:
@@ -376,35 +576,82 @@ def prove(sel_path, sidecar, consts, data_example=None):
             for e in range(size):
                 bounds_q[sl._elem(nm, e)] = qb
 
-    bad = _ill_posed(d, bounds_q)
+    inv_q = None
+    if "invariant" in fb:
+        try:
+            inv_q = _parse_invariant(d, fb["invariant"])
+        except sl.Refuse as e:
+            return {"name": name, "status": "refused", "why": str(e)}
+
+    bad = _ill_posed(d, bounds_q, inv_q)
     if bad is not None:
         return {"name": name, "status": "refused",
                 "why": bad + " -- the proof would cover the wrapped "
                        "values, not the program (F106)"}
 
+    # Ensure div/sqrt static refusals trigger consistently even with explicit invariant
     try:
-        iv, diverged = _ival_prop(d, bounds_q)
+        if inv_q is not None:
+            _ev0 = _ival_ev(d, bounds_q, inv_q)
+            for _, op, _ in d.regs:
+                _ev0(op)
+            iv, diverged = inv_q, None
+        else:
+            iv, diverged = _ival_prop(d, bounds_q)
     except sl.Refuse as e:
         return {"name": name, "status": "unprovable", "why": str(e)}
-    if iv is None:
-        # interval arithmetic loses dependencies (m + a*(p - m) reads m
-        # twice and the width grows by 1+a per pass even though the true
-        # map is a contraction). z3 reasons exactly, so try candidate
-        # boxes and let it check inductiveness directly: hull of the
-        # base cases, 0 and the stream bounds, doubled k times.
-        M = max(max(abs(lo), abs(hi)) for lo, hi in bounds_q.values())
+
+    induction_ticks = 1
+    if iv is not None:
+        ok, cex = _z3_step(d, bounds_q, iv)
+        if not ok:
+            ok2, cex2 = _z3_two_step(d, bounds_q, iv)
+            if ok2:
+                ok, induction_ticks = True, 2
+            else:
+                return {"name": name, "status": "unprovable",
+                        "why": "z3 found counterexamples to 1-tick and "
+                               f"2-tick induction on the invariant: {cex2}"}
+    else:
+        seen_mul: set = set()
+
+        def _var_mul(op) -> bool:
+            if not isinstance(op, sl.Op) or id(op) in seen_mul:
+                return False
+            seen_mul.add(id(op))
+            if (op.kind == "mul"
+                    and getattr(op.a, "kind", None) != "const"
+                    and getattr(op.b, "kind", None) != "const"):
+                return True
+            return _var_mul(op.a) or _var_mul(op.b)
+
+        has_var_mul = any(_var_mul(op) for _, op, _ in d.regs)
+        # Candidate boxes when interval arithmetic loses dependencies:
+        # try both non-negative [0, m] (prices, magnitudes) and symmetric
+        # [-m, m] boxes under 1-tick, then 2-tick QF_LIA induction.
+        M = max(max(abs(lo), abs(hi), 1 << f) for lo, hi in bounds_q.values())
         bases = {n: sl._mask(sl._q(b, f), w) for n, _, b in d.regs}
         lim = 1 << (w - 1)
-        for k in range(7):
+        for k in range(0 if has_var_mul else 8):
             m = M << k
             if m >= lim:
                 break
-            cand = {n: (min(bases[n], -m), max(bases[n], m))
-                    for n in bases}
-            ok, _ = _z3_step(d, bounds_q, cand)
-            if ok:
-                iv = cand
+            cands = [
+                {n: (min(bases[n], 0), max(bases[n], m)) for n in bases},
+                {n: (min(bases[n], -m), max(bases[n], m)) for n in bases},
+            ]
+            for cand in cands:
+                ok, _ = _z3_step(d, bounds_q, cand)
+                if ok:
+                    iv, induction_ticks = cand, 1
+                    break
+                ok2, _ = _z3_two_step(d, bounds_q, cand)
+                if ok2:
+                    iv, induction_ticks = cand, 2
+                    break
+            if iv is not None:
                 break
+
     if iv is None:
         return {"name": name, "status": "unprovable",
                 "why": f"the interval of '{diverged}' never closes under "
@@ -416,17 +663,13 @@ def prove(sel_path, sidecar, consts, data_example=None):
                        "which intervals cannot; either way the honest "
                        "guarantee stays the float-shadow check on the "
                        "build's own stream"}
-    ok, cex = _z3_step(d, bounds_q, iv)
-    if not ok:
-        return {"name": name, "status": "unprovable",
-                "why": f"z3 found a one-step counterexample to the "
-                       f"interval invariant: {cex}"}
-    # headroom over EVERY reachable intermediate, not the registers
-    # alone (F106): z3 binary-searches the exact one-step maximum
-    head = _z3_max_abs(d, bounds_q, iv)
+
+    hbits = _z3_headroom_bits(d, bounds_q, iv)
     return {"name": name, "status": "proved",
+            "induction_ticks": induction_ticks,
             "claim": "for every stream within the declared bounds, at "
                      "every step, no intermediate exceeds the word: the "
-                     "mask never changes a value",
+                     f"mask never changes a value ({induction_ticks}-tick "
+                     "z3 induction)",
             "invariant": {n: [lo, hi] for n, (lo, hi) in iv.items()},
-            "headroom_bits": (w - 1) - (head.bit_length() if head else 0)}
+            "headroom_bits": hbits}

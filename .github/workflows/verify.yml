@@ -178,8 +178,24 @@ jobs:
         env:
           SEL2RTL_REQUIRE_ICARUS: "1"
 
+      # grid builds + formal range checks run before verify_slice, fmax,
+      # formal, equiv, and survey so all four grid artifacts sit in out/
+      - name: grid reference prices, builds, docs, and formal range checks
+        run: |
+          python3 sel2rtl/examples/grid/reference.py
+          python3 sel2rtl/examples/grid/reference.py --selftest
+          python3 sel2rtl/examples/grid/run_dual.py
+          python3 sel2rtl/examples/grid/run_flow.py
+          python3 sel2rtl/examples/grid/run_dispatch.py
+          python3 sel2rtl/examples/grid/run_lmp.py
+          python3 sel2rtl/examples/grid/check_docs.py
+          python3 sel2rtl/examples/grid/check_formal.py
+          git -C sel2rtl diff --exit-code examples/grid/
+
       - name: every slice build at full width, three ways (reference, Icarus, owaveform)
-        run: owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/src/verify_slice.mjs
+        run: |
+          owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/src/verify_slice.mjs
+          owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/src/verify_slice.mjs grid
 
       # everything above ran on the pinned checkout's TypeScript; a reader's
       # copy runs on built packages, in plain node. These are packed from the
@@ -198,6 +214,7 @@ jobs:
             echo "== $f"
             node "$f" | cut -c1-200
           done
+          node src/verify_slice.mjs grid | cut -c1-200
 
       - name: clock rate per build (yowasp synth_ecp5 + nextpnr-ecp5, 3 seeds, floors held)
         run: python3 sel2rtl/src/example_fmax.py
@@ -215,20 +232,3 @@ jobs:
         run: |
           python3 sel2rtl/src/survey.py
           ! grep -q "an internal error" sel2rtl/docs/slice_survey.md
-
-      # grid milestone 0: the reference prices are pinned -- pjm5 must
-      # land the published MATPOWER answer, the congested-QP path must
-      # match SLSQP, and the committed JSONs must not drift
-      - name: grid reference prices (pjm5 published answer + QP selftest)
-        run: |
-          python3 sel2rtl/examples/grid/reference.py
-          python3 sel2rtl/examples/grid/reference.py --selftest
-          python3 sel2rtl/examples/grid/run_dual.py
-          python3 sel2rtl/examples/grid/run_flow.py
-          python3 sel2rtl/examples/grid/run_dispatch.py
-          python3 sel2rtl/examples/grid/run_lmp.py
-          python3 sel2rtl/examples/grid/check_docs.py
-          git -C sel2rtl diff --exit-code examples/grid/
-
-      - name: the grid solvers at full width, three ways
-        run: owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/src/verify_slice.mjs grid

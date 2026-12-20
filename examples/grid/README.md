@@ -99,8 +99,8 @@ $$L = \lambda_{\max}\!\left(A^{1/2} M Q^{-1} M^\top A^{1/2}\right) < 2.$$
 
 ```
 g*(y)  = pmax − relu(pmax − relu(c2inv ⊙ (lmp_at_gen(y) − c1)))
-lam[t] = lam[t−1] + α (D − Σ g*(y[t−1]))
-mu±[t] = relu(mu±[t−1] ± β (flow(g*(y[t−1])) ∓ fmax))
+lam[t] = clip(lam[t−1] + α (D − Σ g*(y[t−1])), 0, cap)
+mu±[t] = clip(mu±[t−1] ± β (flow(g*(y[t−1])) ∓ fmax), 0, cap)
 lmp[t] = lam[t]·1 − PTDFᵀ(mu⁺[t] − mu⁻[t])
 ```
 
@@ -135,16 +135,18 @@ python3 sel2rtl/examples/grid/run_flow.py
 ## Milestone 3 — the price is a register (done)
 
 `dispatch14.sel` compiles the no-delay uncongested dual ascent for the
-IEEE 14-bus case: one Q8.16 register holding the price in $/MWh, five
-generators bidding their marginal curves in the same tick, the balance
-residual driving the update ($\alpha = 1.125$, $L = 1.841 < 2$). The
-input stream is the **load deviation**, so a zero stream is the market
-at rest and a step is a tracking problem. Checked, after slice's own
-referees (integer reference, Icarus 256 steps bit-exact, SEL float
+IEEE 14-bus case: one unclamped Q8.16 register holding the price in
+$/MWh, five generators bidding their marginal curves in the same tick,
+the balance residual driving the update ($\alpha = 1.125$, $L = 1.841 < 2$).
+The input stream is the **load deviation**, so a zero stream is the
+market at rest and a step is a tracking problem. Checked, after slice's
+own referees (integer reference, Icarus 256 steps bit-exact, SEL float
 within 8.4e-5):
 
-- $L < 2$ asserted, and **40 random starts** in $[0, 100]\,\$/\text{MWh}$
-  all settle on the compiled fixed-point circuit within `5.5e-5 $/MWh`;
+- $L < 2$ asserted, **proved overflow-free** on $[0, 44]\,\$/\text{MWh}$
+  across all $\pm 100\,\text{MW}$ load streams (without a clamp), and
+  **40 random starts** in $[0, 100]\,\$/\text{MWh}$ all settle on the
+  compiled fixed-point circuit within `5.5e-5 $/MWh`;
 - at rest the register reads `39.0161 $/MWh` against the milestone-0
   reference 39.0162 $/MWh (uniform across all 14 buses), with recovered
   dispatch within 0.01 MW of the reference;
@@ -159,23 +161,25 @@ python3 sel2rtl/examples/grid/run_dispatch.py
 ## Milestone 4 — congested LMPs in hardware (done)
 
 `lmp5.sel` / `lmp14.sel` run the full same-tick projected dual ascent:
-the energy price and both line-multiplier vectors as Q8.16 registers,
-every projection a relu, 35 (resp. 26) multiplier sites (`slice`'s DAG
-common-subexpression interning shares $g^*(y_{t-1})$ and $H g^*(y_{t-1})$
-across all dual updates). Icarus runs 2000 (resp. 1001) steps bit-exact.
-The runner asserts $L < 2$, verifies **40 random dual starts** per case
-on the compiled fixed-point circuit, and holds the market registers to
-the certified references:
+the energy price and both line-multiplier vectors as Q9.15 registers
+(24-bit, $[-256, +256)$) clamped to $[0, 100]\,\$/\text{MWh}$ (strictly
+above every optimal dual across $\pm 100\,\text{MW}$), 35 (resp. 26)
+multiplier sites (`slice`'s DAG common-subexpression interning shares
+$g^*(y_{t-1})$ and $H g^*(y_{t-1})$ across all dual updates). Icarus
+runs 2000 (resp. 1001) steps bit-exact. The runner asserts $L < 2$,
+verifies **40 random dual starts** across $[0, 100]\,\$/\text{MWh}$ per
+case on the compiled fixed-point circuit, and holds the market registers
+to the certified references:
 
 - **pjm5q** ($\alpha = 0.25, \beta = 3.25$, $L = 1.772 < 2$): five bus
-  prices within 1.1e-4 $/MWh at rest (40 random starts within 1.2e-4);
+  prices within 3.9e-4 $/MWh at rest (40 random starts within 4.0e-4);
   line 4–5's *lower* limit charged at 44.52 $/MWh with line 1–2's
   registers empty and reconstructed flow on 240 MW; +50 MW at step 1200
   with no reset walks all five prices to a fresh certified reference
-  within 1.3e-4 $/MWh.
+  within 2.6e-4 $/MWh.
 - **ieee14c** ($\alpha = 0.5625, \beta = 0.6875$, $L = 1.856 < 2$):
-  fourteen bus prices within 5.5e-4 $/MWh (40 random starts within
-  7.0e-4); the imposed 80 MW cap priced at 14.10 $/MWh on line 1–2's
+  fourteen bus prices within 2.0e-3 $/MWh (40 random starts within
+  2.0e-3); the imposed 80 MW cap priced at 14.10 $/MWh on line 1–2's
   upper side, every other register empty.
 
 The binding-side check is generic: the runner asserts that *exactly*
@@ -186,14 +190,17 @@ the certified price.
 python3 sel2rtl/examples/grid/run_lmp.py
 ```
 
-## The ladder ahead
+## Formal range & no-overflow guarantees (done)
 
-5. **Tracking dispatch** — load steps without reset, on the ECP5 board
-   path (the no-reset half is done: see milestones 3 and 4).
-6. **Release** — README hero, measured cost, the refused proofs named.
-7. *(stretch)* AC corrections.
+All four grid builds (`dcflow5`, `dispatch14`, `lmp5`, `lmp14`) carry
+machine-checked `z3` inductive no-overflow proofs in `example_formal.py`
+and `examples/grid/check_formal.py` on the exact integer semantics of
+the compiled `Design` op graph (1-tick and 2-tick induction). Falsifiability
+is asserted alongside the proofs: too-tight invariant boxes, narrow
+`Q8.16` words on the capped congested builds, and planted step-size bugs
+all fail `z3`, and `check_formal.py` verifies the $100\,\$/\text{MWh}$
+cap never binds on feasible optimal duals.
 
-Expected refusals, stated up front: the dual integrators accumulate
-without a hard bound, so the no-overflow proof will likely refuse them
-— the float shadow is the guarantee there, and the report must name
-the register, as `example_formal.py` already does for its cases.
+```sh
+python3 sel2rtl/examples/grid/check_formal.py
+```

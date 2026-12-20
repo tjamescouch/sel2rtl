@@ -1,16 +1,4 @@
-"""Milestone 2: DC flow in RTL -- the shift-factor product as hardware.
-
-flow5.sel (rendered from the case data, drift-pinned) carries the whole
-PTDF matrix as fixed-point constants; slice compiles it and holds the
-build to its usual referees: the exact integer reference baked into the
-generated testbench, Icarus Verilog, and SEL's own float answer.
-
-On top of slice's checks, this runner feeds the milestone-0 reference
-injection (dispatch minus load, the operating point the market solved
-to) as the final stream step and reads the flows off the RTL trace:
-every line must match <case>_reference.json within fixed-point
-quantization -- the binding line's hardware flow sits on 240 MW.
-"""
+"""Milestone 2: DC flow in RTL -- the shift-factor product as hardware."""
 from __future__ import annotations
 
 import json
@@ -30,8 +18,6 @@ from sel2rtl import tools  # noqa: E402
 import gen_dual  # noqa: E402
 from cases import CASES  # noqa: E402
 
-WIDTH, FRAC = 24, 16
-
 
 def icarus(name: str) -> None:
     tools.icarus(name, OUT)
@@ -43,15 +29,15 @@ def main():
     src = gen_dual.render_flow("pjm5", n_steps)
     assert src == (HERE / fname).read_text(), (
         f"{fname} drifted from gen_dual.py + cases.py; re-run gen_dual.py")
+    sidecar = json.loads((HERE / "flow5.json").read_text())
+    assert sidecar == gen_dual.sidecar_flow("pjm5"), (
+        "flow5.json drifted from gen_dual.py; re-run gen_dual.py")
 
     ref = json.loads((HERE / "pjm5_reference.json").read_text())
     base = ref["base_mva"]
     inj_ref = (case.gen_map() @ (np.array(ref["dispatch_mw"]) / base)
                - case.load)
 
-    # a stream of operating points: scaled versions of the reference
-    # injection ending AT it, then the one zero sample slice's
-    # cyclic-index rule needs (max lag 1)
     rng = np.random.default_rng(7)
     rows = []
     for t in range(n_steps - 1):
@@ -59,34 +45,22 @@ def main():
         noise = rng.normal(size=case.n_bus) * 0.05
         noise -= noise.mean()
         rows.append(list(inj_ref * scale + noise))
-    rows.append(list(inj_ref))          # the market's operating point
+    rows.append(list(inj_ref))
     rows.append([0.0] * case.n_bus)
 
-    sidecar = {
-        "name": "dcflow5",
-        "function": "dcflow",
-        "streams": [{"name": "inj", "size": case.n_bus}],
-        "constants": {"P": [[float(v) for v in row]
-                            for row in case.ptdf()]},
-        "format": {"width": WIDTH, "fraction": FRAC},
-        "float_check": {"call": "dcflow(inj, {P})", "register": "f__0",
-                        "max_error": 0.001},
-        "formal": {"bounds": {"inj": [-8.0, 8.0]}},
-    }
     rep = sl.build(HERE / fname, sidecar, OUT, {"inj": rows})
     print(f"dcflow5: {rep['steps']} steps, "
           f"{rep['multipliers_or_tables']} multiplier sites, max error vs "
-          f"SEL {rep['max_error_vs_sel']:.2g} (bound 0.001)"
-          + (f"; no-overflow: {rep['no_overflow']}"
-             if "no_overflow" in rep else ""))
+          f"SEL {rep['max_error_vs_sel']:.2g} (bound 0.001)")
     icarus("dcflow5")
 
-    # the RTL flows at the reference operating point, against milestone 0
+    w = sidecar["format"]["width"]
+    f = sidecar["format"]["fraction"]
     d = sl.read_function(src, "dcflow", sidecar["streams"],
-                         sidecar["constants"], WIDTH, FRAC, "dcflow5")
+                         sidecar["constants"], w, f, "dcflow5")
     tr = sl.reference_run(d, sl._flatten_streams(sidecar["streams"],
                                                  {"inj": rows}))
-    S = float(1 << FRAC)
+    S = float(1 << f)
     flow_ref = np.array(ref["flow_mw"]) / base
     got = np.array([tr[f"f__{k}"][-2] for k in range(case.n_line)]) / S
     err = np.max(np.abs(got - flow_ref))
