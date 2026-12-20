@@ -2,6 +2,7 @@
 
     python3 sel2rtl/src/example_fmax.py            # measure + hold floors
     python3 sel2rtl/src/example_fmax.py --quick    # one seed, no floors
+    python3 sel2rtl/src/example_fmax.py --group G  # one of GROUPS: CI's split
 
 slice emits one combinational step per clock, so a build's clock rate
 is set by how many multiplies sit between registers. This driver puts
@@ -87,6 +88,23 @@ FLOORS = {
 # under 11.5. Medians measured 2026-12-20 with yosys 0.72 and nextpnr
 # 0.11.1: 27.82, 14.44 and 13.90.
 LOGIC_FLOORS = {"dispatch14": 21, "lmp5": 11.5, "lmp14": 11.5}
+
+# CI places these on separate machines: (BUILDS names, LOGIC_FLOORS names),
+# about equal in work. A retimed build sits with its original, which it is
+# compared with.
+GROUPS = {
+    "lmp5-logic": ([], ["lmp5"]),
+    "lmp14-logic": ([], ["lmp14", "dispatch14"]),
+    "builds1": (["bhedge", "bhedge_p", "lms4", "lms4_p", "lmp5", "softmax2",
+                 "dispatch14", "ss2"], []),
+    "builds2": (["ratio", "gd_learner", "pll_loop", "dcflow5", "lmp14",
+                 "bhedge_i2", "fir8", "bhedge_i4", "kelly", "fir8_p",
+                 "bhedge18", "ewma"], []),
+}
+assert sorted(b for g, _ in GROUPS.values() for b in g) == sorted(BUILDS)
+assert sorted(b for _, g in GROUPS.values() for b in g) == sorted(LOGIC_FLOORS)
+assert all((r in g) == (o in g) for g, _ in GROUPS.values()
+           for r, o in RETIMED.items())
 
 
 def _tool(name: str) -> str:
@@ -252,8 +270,11 @@ def hold_logic(build: str, fpga: dict, quick: bool) -> list[str]:
 def main() -> None:
     quick = "--quick" in sys.argv
     seeds = SEEDS[:1] if quick else SEEDS
+    builds, logic_builds = BUILDS, list(LOGIC_FLOORS)
+    if "--group" in sys.argv:
+        builds, logic_builds = GROUPS[sys.argv[sys.argv.index("--group") + 1]]
     failures = []
-    for build in BUILDS:
+    for build in dict.fromkeys(builds + logic_builds):
         vfile = OUT / f"{build}.v"
         if not vfile.exists():
             raise SystemExit(f"{build}: run example_slice.py first "
@@ -262,10 +283,10 @@ def main() -> None:
         _tool(tool)
     with ThreadPoolExecutor(
             max(1, min(6, (os.cpu_count() or 1) // len(seeds)))) as pool:
-        placed = pool.map(lambda b: pnr(b, seeds), BUILDS)
-        logic = pool.map(lambda b: pnr(b, seeds, logic=True), LOGIC_FLOORS)
-        placed, logic = list(placed), dict(zip(LOGIC_FLOORS, logic))
-    for build, fpga in zip(BUILDS, placed):
+        placed = pool.map(lambda b: pnr(b, seeds), builds)
+        logic = pool.map(lambda b: pnr(b, seeds, logic=True), logic_builds)
+        placed, logic = list(placed), dict(zip(logic_builds, logic))
+    for build, fpga in zip(builds, placed):
         for label, e in fpga["parts"].items():
             if e.get("fits", True):
                 spread = (max(e["mhz_per_seed"]) - min(e["mhz_per_seed"]))
@@ -296,8 +317,10 @@ def main() -> None:
         failures += hold_logic(build, fpga, quick)
     if not quick:
         reports = {b: json.loads((OUT / f"{b}_report.json").read_text())
-                   for b in BUILDS}
+                   for b in builds}
         for ret, orig in RETIMED.items():
+            if ret not in builds:
+                continue
             r = reports[ret]["fpga"]["parts"]["85F-8"]["median_mhz"]
             o = reports[orig]["fpga"]["parts"]["85F-8"]["median_mhz"]
             if r < 2 * o:
@@ -309,7 +332,7 @@ def main() -> None:
         raise SystemExit("clock-rate floors violated:\n  "
                          + "\n  ".join(failures))
     if not quick:
-        print(f"\nall {len(BUILDS)} builds hold their committed "
+        print(f"\nall {len(builds) + len(logic_builds)} builds hold their committed "
               "clock-rate floors (median of 3 seeds)")
 
 
