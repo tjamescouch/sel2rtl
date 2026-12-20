@@ -172,6 +172,11 @@ def _fold(expr, ctx, ienv, modc):
                 return None
             else:
                 return None
+        if vec and isinstance(vec[0], list):
+            if len(idx) != 2 or not (0 <= idx[0] < len(vec)
+                                     and 0 <= idx[1] < len(vec[0])):
+                return None
+            return float(vec[idx[0]][idx[1]])
         if len(idx) != 1 or not (0 <= idx[0] < len(vec)):
             return None
         return float(vec[idx[0]])
@@ -515,7 +520,7 @@ def lower(expr, ctx, where_of: str, ienv, modc):
         k = ctx.get(expr.id)
         if k is not None and k[0] == "val":
             return k[1]
-        if expr.id in modc:
+        if expr.id in modc and not isinstance(modc[expr.id], list):
             return Op("const", float(modc[expr.id]))
         if k is None:
             raise Refuse(f"unknown name '{expr.id}' in the definition of '{where_of}'")
@@ -1007,7 +1012,7 @@ def _holds_one(d: Design) -> Design:
 
 
 def _module_consts(mod, overrides=None):
-    """Top-level `K = 4` definitions: the numbers range bounds fold over."""
+    """Top-level constant definitions (scalars, vectors, matrices)."""
     out = {}
     scope = {"__own__": _own_names(mod)}
     for d in mod:
@@ -1024,6 +1029,28 @@ def _module_consts(mod, overrides=None):
                 out[d.name] = v
                 continue
             b = d.body
+            if isinstance(b, N.Vec):
+                if b.items and isinstance(b.items[0], N.Vec):
+                    rows = []
+                    ok = True
+                    w0 = len(b.items[0].items)
+                    for rv in b.items:
+                        if not isinstance(rv, N.Vec) or len(rv.items) != w0:
+                            ok = False
+                            break
+                        row = [_fold(it, scope, {}, out) for it in rv.items]
+                        if any(x is None for x in row):
+                            ok = False
+                            break
+                        rows.append([float(x) for x in row])
+                    if ok and w0 > 0:
+                        out[d.name] = rows
+                        continue
+                else:
+                    vals = [_fold(it, scope, {}, out) for it in b.items]
+                    if vals and all(x is not None for x in vals):
+                        out[d.name] = [float(x) for x in vals]
+                        continue
             if (isinstance(b, N.Call) and isinstance(b.fn, N.Name)
                     and b.fn.id == "linspace" and len(b.args) == 3
                     and not _own("linspace", scope)):
@@ -1682,6 +1709,13 @@ def read_function(src: str, fn_name: str, streams: list, consts: dict,
                          "(SEL refuses them too) -- inline the expression")
 
     ctx = {"__t__": ("t", tname), "__own__": _own_names(mod, fn)}
+    for mc_name, mc_val in modc.items():
+        if isinstance(mc_val, list) and mc_val and isinstance(mc_val[0], list):
+            ctx[mc_name] = ("constm", mc_val)
+        elif isinstance(mc_val, list):
+            ctx[mc_name] = ("constv", mc_val)
+        else:
+            ctx[mc_name] = ("const", float(mc_val))
     for s in streams:
         nm, size = _stream_decl(s)
         ctx[nm] = ("stream", size)

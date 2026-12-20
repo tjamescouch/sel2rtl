@@ -190,6 +190,7 @@ jobs:
           python3 sel2rtl/examples/grid/run_lmp.py
           python3 sel2rtl/examples/grid/check_docs.py
           python3 sel2rtl/examples/grid/check_formal.py
+          python3 sel2rtl/examples/grid/check_derived.py
           git -C sel2rtl diff --exit-code examples/grid/
 
       - name: every slice build at full width, three ways (reference, Icarus, owaveform)

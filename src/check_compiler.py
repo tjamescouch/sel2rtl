@@ -274,6 +274,27 @@ def gradients():
                        -0.5, 0.5)
     assert np.max(np.abs(got_pgd - want_pgd)) < 1e-12, (got_pgd, want_pgd)
 
+    # separable QP + equality + two-sided capacity limit via dual_ascent
+    da_consts = {
+        "c2": [1.0, 2.0],
+        "c1": [1.0, 2.0],
+        "pmax": [1.0, 1.0],
+        "ones": [1.0, 1.0],
+        "D0": 1.2,
+        "Hm": [[1.0, -0.5]],
+        "fmax": [0.4],
+    }
+    src_da = derive.derive_sgd(
+        "opf = @[g: [2]] E (c2 . (g^2) + c1 . g) "
+        "st g >= 0.0, g <= pmax, g . ones = D0 + dload, abs(Hm g) <= fmax\n"
+        "opf via dual_ascent(0.5, 0.5) cap 20.0",
+        ["dload"], 201, "f", constants=da_consts)
+    p_da = sl.sel.Program(src_da, data={"dload": [0.0] * 201})
+    lam_da = float(np.asarray(p_da.eval("f(dload)"))[-1])
+    # Exact KKT optimum: g1 - 0.5*g2 = 0.4 and g1 + g2 = 1.2 => g* = [2/3, 8/15]
+    # Stationary: mc1 = 7/3 = lam - mu, mc2 = 62/15 = lam + 0.5*mu => lam* = 53/15
+    assert abs(lam_da - (53.0 / 15.0)) < 1e-6, lam_da
+
     def d(text):
         return lambda: derive.derive_sgd(text, ["x0", "yt"], 4, "f")
     head, via = "loss = @[w: R] E ((w * x0 - yt)^2{})\n", "loss via sgd(0.1)"

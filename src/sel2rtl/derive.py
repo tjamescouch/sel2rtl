@@ -1,4 +1,4 @@
-"""THESIS.md T2: the training or control step is derived, not written.
+"""THESIS.md T2: the training, control, or dual-pricing step is derived.
 
 Given an objective and a solver line --
 
@@ -10,14 +10,22 @@ or a box-constrained quadratic / control selection --
     ctrl = @[u: [4]] E (0.5 * (u . (P u)) + q . u) st u >= -0.75, u <= 0.75
     ctrl via pgd(0.1875)
 
+or a separable strictly convex quadratic selection with affine balance
+equality and optional two-sided capacity / line limits --
+
+    opf = @[g: [5]] E (c2 . (g^2) + c1 . g)
+            st g >= 0.0, g <= pmax,
+               g . onesg = D0 + dload,
+               abs((Hm g) + (f0 + (f0 * (dload * Dinv)))) <= fmax
+    opf via dual_ascent(0.25, 3.25) cap 100.0
+
 -- this module produces the update recurrence as a .sel program.
-Nobody types ``w[t] = w[t-1] - lr * ...`` or ``u[t] = clip(...)``: the
-gradient is taken symbolically on SEL's own syntax tree (the same parse
-slice compiles), the numeric factor the differentiation produces is
-folded into the step size exactly (2 * 0.025 = 0.05 in binary), box
-constraints under `pgd` lower to exact `clip` / `relu` projections, and
-the result is written out as SEL source, so SEL itself referees the
-derived program and slice lowers it like any other file.
+Nobody types ``w[t] = w[t-1] - lr * ...``, ``u[t] = clip(...)``, or the
+projected Lagrangian dual updates: gradients and KKT stationarity
+inversions are taken symbolically on SEL's own syntax tree (the same
+parse slice compiles), numeric factors fold exactly, and the result is
+written out as SEL source so SEL itself referees the derived program and
+slice lowers it like any other file.
 """
 import re
 
@@ -134,7 +142,6 @@ def _back(e, adj, grads, unknowns, consts=None):
                     u0 = both[0]
                     pu = _quad_form(e.left, e.right, u0, unknowns, consts)
                     if pu is not None:
-                        # Fold 0.5 * 2.0 = 1.0 cleanly when preceded by 0.5 *
                         if (isinstance(adj, tuple) and adj[0] == "ast"
                                 and isinstance(adj[1], N.Num)):
                             term = ("coeff", 2.0 * float(adj[1].text),
@@ -232,6 +239,10 @@ def _render_ast(e, names):
         if e.id in names:          # unknowns and streams read at t-1
             return f"{e.id}[t-1]"
         return e.id
+    if isinstance(e, N.Neg):
+        return f"(0.0 - {_render_ast(e.expr, names)})"
+    if isinstance(e, N.Vec):
+        return "[" + ", ".join(_render_ast(it, names) for it in e.items) + "]"
     if isinstance(e, N.BinOp):
         op = " . " if e.op == "." else f" {e.op} "
         return f"({_render_ast(e.left, names)}{op}" \
@@ -269,14 +280,21 @@ def _render(g, names):
     raise AssertionError(kind)
 
 
-def _fold_bound(expr, u_shape, consts, u_name):
-    """Evaluate a box bound expression to a float or a length-n float list."""
+def _const_ctx(consts):
     c_ctx = {}
     for k, v in (consts or {}).items():
         if isinstance(v, (int, float)):
             c_ctx[k] = ("const", float(v))
-        elif isinstance(v, (list, tuple)) and (not v or not isinstance(v[0], (list, tuple))):
+        elif isinstance(v, (list, tuple)) and v and isinstance(v[0], (list, tuple)):
+            c_ctx[k] = ("constm", [[float(x) for x in r] for r in v])
+        elif isinstance(v, (list, tuple)):
             c_ctx[k] = ("constv", [float(x) for x in v])
+    return c_ctx
+
+
+def _fold_bound(expr, u_shape, consts, u_name):
+    """Evaluate a box bound expression to a float or a length-n float list."""
+    c_ctx = _const_ctx(consts)
     if isinstance(expr, N.Name) and expr.id in c_ctx and c_ctx[expr.id][0] == "constv":
         vals = c_ctx[expr.id][1]
         if u_shape != len(vals):
@@ -302,6 +320,15 @@ def _fmt_bound(b):
     if isinstance(b, list):
         return "[" + ", ".join(repr(float(x)) for x in b) + "]"
     return repr(float(b))
+
+
+def _check_box_pair(u, lo, hi, n):
+    if lo is not None and hi is not None:
+        los = lo if isinstance(lo, list) else [lo] * (n or 1)
+        his = hi if isinstance(hi, list) else [hi] * (n or 1)
+        if any(l_ > h_ for l_, h_ in zip(los, his)):
+            raise Refuse(f"the box constraint on '{u}' is empty: "
+                         f"lower bound {lo} exceeds upper bound {hi}")
 
 
 def _parse_box_constraints(constraints, unknowns_dict, consts):
@@ -339,13 +366,7 @@ def _parse_box_constraints(constraints, unknowns_dict, consts):
         boxes[u] = (lo, hi)
 
     for u, (lo, hi) in boxes.items():
-        if lo is not None and hi is not None:
-            n = unknowns_dict[u]
-            los = lo if isinstance(lo, list) else [lo] * (n or 1)
-            his = hi if isinstance(hi, list) else [hi] * (n or 1)
-            if any(l_ > h_ for l_, h_ in zip(los, his)):
-                raise Refuse(f"the box constraint on '{u}' is empty: "
-                             f"lower bound {lo} exceeds upper bound {hi}")
+        _check_box_pair(u, lo, hi, unknowns_dict[u])
     return boxes
 
 
@@ -353,6 +374,8 @@ def _project_expr(step_sel: str, box) -> str:
     if box is None:
         return step_sel
     lo, hi = box
+    if lo is None and hi is None:
+        return step_sel
     if lo is not None and hi is not None:
         return f"clip({step_sel}, {_fmt_bound(lo)}, {_fmt_bound(hi)})"
     if lo is not None:
@@ -364,8 +387,521 @@ def _project_expr(step_sel: str, box) -> str:
     return f"({hs} - relu({hs} - ({step_sel})))"
 
 
-def _read_selection(selection, consts=None):
-    """(objective, solver_kind, step_size, [(unknown, shape)], {unknown: start}, boxes)."""
+# ------------------------------------------------------- dual_ascent (T2)
+def _eval_const_vec(expr, dim: int, consts, what: str) -> list[float]:
+    """Fold a constant vector (or broadcast scalar) expression of length `dim`."""
+    c_ctx = _const_ctx(consts)
+    if isinstance(expr, N.Name) and expr.id in c_ctx and c_ctx[expr.id][0] == "constv":
+        vals = c_ctx[expr.id][1]
+        if len(vals) != dim:
+            raise Refuse(f"{what} '{expr.id}' has length {len(vals)}, "
+                         f"expected {dim}")
+        return list(vals)
+    if isinstance(expr, N.Vec):
+        vals = [_fold(it, c_ctx, {}, {}) for it in expr.items]
+        if any(v is None for v in vals):
+            raise Refuse(f"{what} `{to_ascii(expr)}` must fold to constants")
+        if len(vals) != dim:
+            raise Refuse(f"{what} `{to_ascii(expr)}` has length {len(vals)}, "
+                         f"expected {dim}")
+        return [float(x) for x in vals]
+    if isinstance(expr, N.BinOp) and expr.op == "*":
+        sl_ = _fold(expr.left, c_ctx, {}, {})
+        if sl_ is not None:
+            return [float(sl_) * x
+                    for x in _eval_const_vec(expr.right, dim, consts, what)]
+        sr_ = _fold(expr.right, c_ctx, {}, {})
+        if sr_ is not None:
+            return [float(sr_) * x
+                    for x in _eval_const_vec(expr.left, dim, consts, what)]
+    sc = _fold(expr, c_ctx, {}, {})
+    if sc is not None:
+        return [float(sc)] * dim
+    raise Refuse(f"{what} `{to_ascii(expr)}` must fold to a constant "
+                 f"length-{dim} vector (or scalar)")
+
+
+def _signed_terms(expr, scale: float, u: str, c_ctx) -> list[tuple[float, object]]:
+    """Decompose an objective into `[(coeff, ast_term), ...]` over `+`, `-`,
+    unary `-`, and constant scalar multiples."""
+    if not _touch(expr, u):
+        return []
+    if isinstance(expr, N.Neg):
+        return _signed_terms(expr.expr, -scale, u, c_ctx)
+    if isinstance(expr, N.BinOp) and expr.op == "+":
+        return (_signed_terms(expr.left, scale, u, c_ctx)
+                + _signed_terms(expr.right, scale, u, c_ctx))
+    if isinstance(expr, N.BinOp) and expr.op == "-":
+        return (_signed_terms(expr.left, scale, u, c_ctx)
+                + _signed_terms(expr.right, -scale, u, c_ctx))
+    if isinstance(expr, N.BinOp) and expr.op == "*":
+        cl = _fold(expr.left, c_ctx, {}, {})
+        if cl is not None:
+            return _signed_terms(expr.right, scale * float(cl), u, c_ctx)
+        cr = _fold(expr.right, c_ctx, {}, {})
+        if cr is not None:
+            return _signed_terms(expr.left, scale * float(cr), u, c_ctx)
+    if isinstance(expr, N.App):
+        cl = _fold(expr.fn, c_ctx, {}, {})
+        if cl is not None:
+            return _signed_terms(expr.arg, scale * float(cl), u, c_ctx)
+    return [(scale, expr)]
+
+
+def _is_usq(e, u: str) -> bool:
+    return ((isinstance(e, N.BinOp) and e.op == "^"
+             and isinstance(e.left, N.Name) and e.left.id == u
+             and isinstance(e.right, N.Num) and e.right.text == "2")
+            or (isinstance(e, N.BinOp) and e.op == "*"
+                and isinstance(e.left, N.Name) and e.left.id == u
+                and isinstance(e.right, N.Name) and e.right.id == u))
+
+
+def _parse_separable_qp(expr, u: str, dim: int, consts):
+    """Extract diagonal quadratic curvature `quad_a` (`sum_i a_i u_i^2`,
+    requiring `a_i > 0`) and signed linear cost terms `[(coeff, b_ast)]`."""
+    c_ctx = _const_ctx(consts)
+    quad_a = [0.0] * dim
+    has_quad = False
+    lin_terms: list[tuple[float, object]] = []
+
+    for coeff, term in _signed_terms(expr, 1.0, u, c_ctx):
+        if isinstance(term, N.BinOp) and term.op == ".":
+            l_, r_ = term.left, term.right
+            # 1. Separable square: a . (u^2) or a . (u * u)
+            if _is_usq(r_, u) and not _touch(l_, u):
+                avec = _eval_const_vec(l_, dim, consts, "quadratic cost")
+                quad_a = [q + coeff * a for q, a in zip(quad_a, avec)]
+                has_quad = True
+                continue
+            if _is_usq(l_, u) and not _touch(r_, u):
+                avec = _eval_const_vec(r_, dim, consts, "quadratic cost")
+                quad_a = [q + coeff * a for q, a in zip(quad_a, avec)]
+                has_quad = True
+                continue
+            # 2. Matrix quadratic form u . (P u): must be diagonal for closed-form inversion
+            pu = _quad_form(l_, r_, u, {u: dim}, consts)
+            if pu is not None:
+                pname = pu.fn.id
+                mat = consts[pname]
+                for i in range(dim):
+                    for j in range(dim):
+                        if i != j and abs(float(mat[i][j])) > 1e-12:
+                            raise Refuse(
+                                f"dual_ascent requires a separable (diagonal) "
+                                f"quadratic cost to invert KKT stationarity in "
+                                f"closed form; '{pname}' has off-diagonal "
+                                f"entry {pname}[{i},{j}] = {mat[i][j]}")
+                quad_a = [q + coeff * float(mat[i][i]) for i, q in enumerate(quad_a)]
+                has_quad = True
+                continue
+            # 3. Linear dot term: b . u or u . b
+            if isinstance(r_, N.Name) and r_.id == u and not _touch(l_, u):
+                lin_terms.append((coeff, l_))
+                continue
+            if isinstance(l_, N.Name) and l_.id == u and not _touch(r_, u):
+                lin_terms.append((coeff, r_))
+                continue
+        raise Refuse(
+            f"dual_ascent requires a separable quadratic objective "
+            f"`a . ({u}^2) + b . {u}`; cannot invert `{to_ascii(term)}`")
+
+    if not has_quad or any(a <= 0.0 for a in quad_a):
+        raise Refuse(
+            f"dual_ascent requires strictly positive quadratic curvature "
+            f"on every coordinate of '{u}' (got {quad_a}); linear or "
+            "non-convex costs have no unique primal minimizer")
+    return quad_a, lin_terms
+
+
+def _parse_affine_flow(expr, u: str, dim: int, consts):
+    """Decompose `Hm u` or `(Hm u) +/- offset` where `Hm` is an m x dim
+    constant matrix and `offset` does not mention `u`."""
+    def _is_mat_app(node):
+        if (isinstance(node, N.App) and isinstance(node.fn, N.Name)
+                and isinstance(node.arg, N.Name) and node.arg.id == u):
+            mname = node.fn.id
+            mat = (consts or {}).get(mname)
+            if not (isinstance(mat, (list, tuple)) and len(mat) >= 1
+                    and all(isinstance(r, (list, tuple)) and len(r) == dim
+                            for r in mat)):
+                raise Refuse(
+                    f"line-limit matrix '{mname}' must be supplied in "
+                    f"constants with {dim} columns")
+            return mname, len(mat)
+        return None
+
+    direct = _is_mat_app(expr)
+    if direct is not None:
+        return direct[0], direct[1], None, 1
+    if isinstance(expr, N.BinOp) and expr.op in ("+", "-"):
+        dl = _is_mat_app(expr.left)
+        if dl is not None and not _touch(expr.right, u):
+            return dl[0], dl[1], expr.right, (1 if expr.op == "+" else -1)
+        if expr.op == "+":
+            dr = _is_mat_app(expr.right)
+            if dr is not None and not _touch(expr.left, u):
+                return dr[0], dr[1], expr.left, 1
+    raise Refuse(
+        f"dual_ascent affine limit `{to_ascii(expr)}` must have the form "
+        f"`M {u}` or `(M {u}) + offset` with `M` a constant matrix")
+
+
+def _parse_dual_constraints(constraints, u: str, dim: int, consts):
+    """Classify `st` constraints for `dual_ascent`:
+      - primal box bounds `u >= lo`, `u <= hi`
+      - one scalar affine balance equality `u . w = d`
+      - optional two-sided affine capacity limits `abs(flow) <= fmax`
+        (or matching pair `flow <= fmax, -(flow) <= fmax`)."""
+    lo_b, hi_b, lo_expr, hi_expr = None, None, None, None
+    eqs = []
+    abs_limits = []
+    upper_half = []
+    lower_half = []
+
+    for c in constraints:
+        if not isinstance(c, N.BinOp):
+            raise Refuse(f"unsupported constraint `{to_ascii(c)}` in `st`")
+        # 1. Equality constraint
+        if c.op == "=":
+            def _match_dot(dot_side, rhs_side):
+                if isinstance(dot_side, N.BinOp) and dot_side.op == "." \
+                        and not _touch(rhs_side, u):
+                    if isinstance(dot_side.left, N.Name) and dot_side.left.id == u \
+                            and not _touch(dot_side.right, u):
+                        return dot_side.right, rhs_side
+                    if isinstance(dot_side.right, N.Name) and dot_side.right.id == u \
+                            and not _touch(dot_side.left, u):
+                        return dot_side.left, rhs_side
+                return None
+
+            m = _match_dot(c.left, c.right) or _match_dot(c.right, c.left)
+            if m is None:
+                raise Refuse(
+                    f"dual_ascent equality `{to_ascii(c)}` must be a scalar "
+                    f"affine balance `{u} . w = d`")
+            w_node, d_node = m
+            # Validate weight vector length if constant
+            c_ctx = _const_ctx(consts)
+            if isinstance(w_node, N.Name) and w_node.id in c_ctx \
+                    and c_ctx[w_node.id][0] == "constv":
+                if len(c_ctx[w_node.id][1]) != dim:
+                    raise Refuse(
+                        f"equality weight '{w_node.id}' has length "
+                        f"{len(c_ctx[w_node.id][1])}, expected {dim}")
+            elif isinstance(w_node, N.Vec) and len(w_node.items) != dim:
+                raise Refuse(
+                    f"equality weight `{to_ascii(w_node)}` has length "
+                    f"{len(w_node.items)}, expected {dim}")
+            eqs.append((w_node, d_node))
+            continue
+
+        if c.op not in (">=", "<="):
+            raise Refuse(
+                f"dual_ascent only derives closed constraints (`=`, `<=`, `>=`); "
+                f"got `{to_ascii(c)}`")
+
+        # 2. Primal box bounds on `u`
+        if isinstance(c.left, N.Name) and c.left.id == u and not _touch(c.right, u):
+            side, bexpr = ("lo" if c.op == ">=" else "hi"), c.right
+        elif isinstance(c.right, N.Name) and c.right.id == u and not _touch(c.left, u):
+            side, bexpr = ("hi" if c.op == ">=" else "lo"), c.left
+        else:
+            side, bexpr = None, None
+
+        if side is not None:
+            bval = _fold_bound(bexpr, dim, consts, u)
+            if side == "lo":
+                if lo_b is not None:
+                    raise Refuse(f"'{u}' has two lower bounds in `st`")
+                lo_b, lo_expr = bval, bexpr
+            else:
+                if hi_b is not None:
+                    raise Refuse(f"'{u}' has two upper bounds in `st`")
+                hi_b, hi_expr = bval, bexpr
+            continue
+
+        # Normalize remaining inequality to `lhs <= rhs`
+        lhs, rhs = (c.left, c.right) if c.op == "<=" else (c.right, c.left)
+
+        # 3a. Two-sided `abs(flow) <= fmax`
+        if (isinstance(lhs, N.Call) and isinstance(lhs.fn, N.Name)
+                and lhs.fn.id == "abs" and len(lhs.args) == 1
+                and not _touch(rhs, u)):
+            abs_limits.append((lhs.args[0], rhs))
+            continue
+
+        # 3b. Half-inequalities `flow <= fmax` and `-(flow) <= fmax`
+        if not _touch(rhs, u) and _touch(lhs, u):
+            if isinstance(lhs, N.Neg):
+                lower_half.append((lhs.expr, rhs))
+            else:
+                upper_half.append((lhs, rhs))
+            continue
+        if not _touch(lhs, u) and _touch(rhs, u) and isinstance(lhs, N.Neg):
+            # `-fmax <= flow`  <=>  `-flow <= fmax`
+            lower_half.append((rhs, lhs.expr))
+            continue
+
+        raise Refuse(f"dual_ascent cannot classify constraint `{to_ascii(c)}`")
+
+    _check_box_pair(u, lo_b, hi_b, dim)
+
+    if len(eqs) == 0:
+        raise Refuse("dual_ascent requires an affine equality constraint "
+                     f"`{u} . w = d` (use `via pgd(step)` for box-only problems)")
+    if len(eqs) > 1:
+        raise Refuse("dual_ascent currently derives one scalar equality "
+                     f"constraint, got {len(eqs)}")
+
+    if upper_half or lower_half:
+        if abs_limits or len(upper_half) != 1 or len(lower_half) != 1 \
+                or upper_half[0] != lower_half[0]:
+            raise Refuse(
+                "two-sided affine limits in dual_ascent must either be written "
+                "`abs(flow) <= fmax` or pair matching `flow <= fmax` and "
+                "`-(flow) <= fmax` constraints")
+        abs_limits.append(upper_half[0])
+
+    if len(abs_limits) > 1:
+        raise Refuse("stack multiple limited lines as rows of one matrix "
+                     "`Hm` in `abs((Hm g) + offset) <= fmax`")
+
+    line_spec = None
+    if abs_limits:
+        flow_node, fmax_node = abs_limits[0]
+        hm_name, m_lines, off_node, off_sgn = _parse_affine_flow(
+            flow_node, u, dim, consts)
+        fmax_val = _fold_bound(fmax_node, m_lines, consts, hm_name)
+        fvals = fmax_val if isinstance(fmax_val, list) else [fmax_val] * m_lines
+        if any(v < 0.0 for v in fvals):
+            raise Refuse(f"line/capacity limit `{to_ascii(fmax_node)}` has a "
+                         f"negative bound ({fmax_val})")
+        line_spec = (hm_name, m_lines, off_node, off_sgn, fmax_node, fmax_val)
+
+    return (lo_b, hi_b, lo_expr, hi_expr), eqs[0], line_spec
+
+
+def _fresh_name(preferred: str, taken: set[str]) -> str:
+    if preferred not in taken:
+        return preferred
+    k = 1
+    while f"{preferred}_{k}" in taken:
+        k += 1
+    return f"{preferred}_{k}"
+
+
+def _emit_const_lines(constants: dict) -> list[str]:
+    lines = []
+    for cname, cval in (constants or {}).items():
+        if isinstance(cval, (int, float)):
+            lines.append(f"{cname} = {float(cval)!r}")
+        elif isinstance(cval, (list, tuple)) and cval \
+                and isinstance(cval[0], (list, tuple)):
+            rows = "[" + ", ".join(
+                "[" + ", ".join(repr(float(x)) for x in row) + "]"
+                for row in cval) + "]"
+            lines.append(f"{cname} = {rows}")
+        elif isinstance(cval, (list, tuple)):
+            vec = "[" + ", ".join(repr(float(x)) for x in cval) + "]"
+            lines.append(f"{cname} = {vec}")
+    return lines
+
+
+def _derive_dual_ascent(d, pick, mean, via, stream_names: list, steps: int,
+                        fn_name: str, init: dict | None,
+                        constants: dict | None) -> str:
+    """Symbolically derive same-tick projected dual ascent from a separable
+    strictly convex primal QP with box bounds, equality, and optional
+    two-sided affine line/capacity limits."""
+    consts = dict(constants or {})
+    if len(pick.binds) != 1 or not isinstance(pick.binds[0], N.BindType):
+        raise Refuse("dual_ascent requires a single vector primal unknown "
+                     "`@[g: [n]]`")
+    b0 = pick.binds[0]
+    ty = b0.type
+    dims = None
+    if isinstance(ty, N.TShape) and len(ty.shape) == 1:
+        d0 = _fold(ty.shape[0], {}, {}, {})
+        if d0 is not None and d0 >= 1 and d0 == int(d0):
+            dims = int(d0)
+    if dims is None:
+        raise Refuse(f"dual_ascent unknown '{b0.name}' must be a 1D vector "
+                     "`name: [n]`")
+    u, n = b0.name, dims
+
+    if mean.constraints:
+        raise Refuse("place `st` constraints on the `@[...]` selection, "
+                     "not inside `E (...)`")
+    if not pick.constraints:
+        raise Refuse(f"'{d.name}' uses `dual_ascent` without `st` constraints")
+
+    quad_a, lin_terms = _parse_separable_qp(mean.body, u, n, consts)
+    box_info, (w_node, d_node), line_spec = _parse_dual_constraints(
+        pick.constraints, u, n, consts)
+    lo_b, hi_b, lo_expr, hi_expr = box_info
+
+    # Step sizes: 1 arg (alpha) without line limits, 2 args (alpha, beta) with
+    s_args = [_fold(a, _const_ctx(consts), {}, {}) for a in via.solver.args]
+    if any(v is None for v in s_args):
+        raise Refuse("dual_ascent step size(s) must fold to positive numbers")
+    need_args = 2 if line_spec is not None else 1
+    if len(s_args) != need_args:
+        what = ("two step sizes `dual_ascent(alpha, beta)` when two-sided "
+                "affine limits are present" if need_args == 2
+                else "one step size `dual_ascent(alpha)` when only an "
+                     "equality constraint is present")
+        raise Refuse(f"dual_ascent expects {what}, got {len(s_args)}")
+    if any(float(v) <= 0.0 for v in s_args):
+        raise Refuse(f"dual_ascent step sizes must be positive, got {s_args}")
+    alpha = float(s_args[0])
+    beta = float(s_args[1]) if need_args == 2 else None
+
+    # Options on `via`: `cap <number>` and `start <dual_reg>: <val>`
+    dual_shapes = {"lam": None}
+    if line_spec is not None:
+        m_lines = line_spec[1]
+        dual_shapes["mup"] = m_lines
+        dual_shapes["mum"] = m_lines
+    cap_val = None
+    start = {}
+    c_ctx = _const_ctx(consts)
+    for o in via.options:
+        if o.key == "cap" and o.target is None:
+            if cap_val is not None:
+                raise Refuse("duplicate `cap` option on `dual_ascent`")
+            cv = _fold(o.value, c_ctx, {}, {})
+            if cv is None or float(cv) <= 0.0:
+                raise Refuse("`cap` on `dual_ascent` must be a positive number")
+            cap_val = float(cv)
+        elif o.key == "start" and o.target in dual_shapes:
+            start[o.target] = _start_value(o.value, o.target)
+        else:
+            raise Refuse(
+                f"the solver option '{o.key}' {o.target or ''} is not "
+                "derived by dual_ascent; supported options are `cap <max>` "
+                f"and `start <{'|'.join(dual_shapes)}>: <value>`")
+
+    for k, v in (init or {}).items():
+        if k in start:
+            raise Refuse(f"'{k}' is started twice, by the solver line and by init")
+        start[k] = v
+    for k, v in start.items():
+        if k not in dual_shapes:
+            raise Refuse(f"init starts '{k}', which is not a dual register "
+                         f"({list(dual_shapes)})")
+        if _dims(v) != dual_shapes[k]:
+            raise Refuse(f"the start of '{k}' does not have its shape")
+        vals = v if isinstance(v, (list, tuple)) else [v]
+        if k in ("mup", "mum") and any(float(x) < -1e-12 for x in vals):
+            raise Refuse(f"the start of '{k}' cannot be negative")
+        if cap_val is not None and any(
+                float(x) < -1e-12 or float(x) > cap_val + 1e-12 for x in vals):
+            raise Refuse(f"the start of '{k}' lies outside [0.0, {cap_val}]")
+
+    stream_set = set(stream_names)
+    taken = (set(consts) | stream_set
+             | {fn_name, u, "lam", "mup", "mum", "N", "t"})
+
+    inv2a_name = _fresh_name("c2_inv", taken)
+    taken.add(inv2a_name)
+    derived_consts = dict(consts)
+    derived_consts[inv2a_name] = [1.0 / (2.0 * a_i) for a_i in quad_a]
+
+    ht_name = None
+    if line_spec is not None:
+        hm_name, m_lines, off_node, off_sgn, fmax_node, _ = line_spec
+        hm_mat = consts[hm_name]
+        ht_name = _fresh_name(f"{hm_name}_T", taken)
+        taken.add(ht_name)
+        derived_consts[ht_name] = [
+            [float(hm_mat[r][c]) for r in range(m_lines)]
+            for c in range(n)
+        ]
+
+    # Render primal KKT stationary response u*(y[t-1])
+    w_str = _render_ast(w_node, stream_set)
+    d_str = _render_ast(d_node, stream_set)
+    if line_spec is None:
+        price_u = f"(lam[t-1] * {w_str})"
+    else:
+        price_u = f"((lam[t-1] * {w_str}) - {ht_name} (mup[t-1] - mum[t-1]))"
+
+    if not lin_terms:
+        u_unc = f"({inv2a_name} * {price_u})"
+    else:
+        b_parts = []
+        for coeff, bnode in lin_terms:
+            bs = _render_ast(bnode, stream_set)
+            b_parts.append(bs if coeff == 1.0 else f"({coeff!r} * {bs})")
+        b_str = b_parts[0]
+        for bp in b_parts[1:]:
+            b_str = f"({b_str} + {bp})"
+        u_unc = f"({inv2a_name} * ({price_u} - {b_str}))"
+
+    lo_is_zero = (lo_b is not None and (
+        (isinstance(lo_b, float) and lo_b == 0.0)
+        or (isinstance(lo_b, list) and all(x == 0.0 for x in lo_b))
+    ))
+    if lo_is_zero and hi_b is not None:
+        hi_s = (_render_ast(hi_expr, stream_set)
+                if isinstance(hi_expr, N.Name) and hi_expr.id in consts
+                else _fmt_bound(hi_b))
+        u_star = f"({hi_s} - relu({hi_s} - relu({u_unc})))"
+    else:
+        u_star = _project_expr(u_unc, (lo_b, hi_b))
+
+    # Render dual updates
+    lam_raw = f"lam[t-1] + {alpha!r} * ({d_str} - ({u_star} . {w_str}))"
+    lam_rhs = (f"clip({lam_raw}, 0.0, {cap_val!r})"
+               if cap_val is not None else lam_raw)
+
+    lines = [
+        "-- DERIVED by sel2rtl.derive (THESIS.md T2): nobody wrote",
+        "-- the dual-ascent updates below. They come from KKT stationarity on",
+        f"--   {to_ascii(mean.body)}",
+        f"-- subject to {', '.join(to_ascii(c) for c in pick.constraints)}.",
+    ]
+    lines += _emit_const_lines(derived_consts)
+    lines += [f"N = {steps - 1}", "",
+              f"{fn_name}({', '.join(stream_names)}) = lam",
+              f"  where lam[t: 0..N] = {lam_rhs}"]
+
+    if line_spec is not None:
+        hm_name, m_lines, off_node, off_sgn, fmax_node, fmax_val = line_spec
+        hm_u = f"({hm_name} {u_star})"
+        if off_node is None:
+            flow_str = hm_u
+        else:
+            off_s = _render_ast(off_node, stream_set)
+            op_s = "+" if off_sgn > 0 else "-"
+            flow_str = f"({hm_u} {op_s} {off_s})"
+        fmax_s = (_render_ast(fmax_node, stream_set)
+                  if isinstance(fmax_node, N.Name) and fmax_node.id in consts
+                  else _fmt_bound(fmax_val))
+        mup_raw = f"mup[t-1] + {beta!r} * ({flow_str} - {fmax_s})"
+        mum_raw = f"mum[t-1] - {beta!r} * ({flow_str} + {fmax_s})"
+        if cap_val is not None:
+            mup_rhs = f"clip({mup_raw}, 0.0, {cap_val!r})"
+            mum_rhs = f"clip({mum_raw}, 0.0, {cap_val!r})"
+        else:
+            mup_rhs = f"relu({mup_raw})"
+            mum_rhs = f"relu({mum_raw})"
+        lines.append(f"        mup[t: 0..N] = {mup_rhs}")
+        lines.append(f"        mum[t: 0..N] = {mum_rhs}")
+
+    lam_init = float(start.get("lam", 0.0))
+    lines.append(f"        lam[0] = {lam_init!r}")
+    if line_spec is not None:
+        m_lines = line_spec[1]
+        for rnm in ("mup", "mum"):
+            rv = start.get(rnm, [0.0] * m_lines)
+            base = "[" + ", ".join(repr(float(x)) for x in rv) + "]"
+            lines.append(f"        {rnm}[0] = {base}")
+    return "\n".join(lines) + "\n"
+
+
+def _parse_top_selection(selection: str):
     try:
         stmts = parse(re.sub(r"\bE\b(?!\s*\[)", "E[zzsample ~ zzstream]",
                              selection))
@@ -385,25 +921,32 @@ def _read_selection(selection, consts=None):
             or mean.binds[0].dist != N.Name("zzstream"):
         raise Refuse("the expectation is over the streams' own samples, "
                      "written `E (...)`; a named draw is not derived")
-
     vias = [v for v in stmts if isinstance(v, N.Strategy)]
     if (len(vias) != 1 or vias[0].target != d.name
             or not isinstance(vias[0].solver, N.Call)
             or not isinstance(vias[0].solver.fn, N.Name)
-            or vias[0].solver.fn.id not in ("sgd", "pgd")
-            or len(vias[0].solver.args) != 1
-            or _fold(vias[0].solver.args[0], {}, {}, {}) is None):
-        raise Refuse("no solver line of the form `name via sgd(step)` or "
-                     "`name via pgd(step)` found")
-    solver_kind = vias[0].solver.fn.id
-    step = _fold(vias[0].solver.args[0], {}, {}, {})
-    if step <= 0:
-        raise Refuse(f"{solver_kind} step size must be positive, got {step}")
-
+            or vias[0].solver.fn.id not in ("sgd", "pgd", "dual_ascent")):
+        raise Refuse("no solver line of the form `name via sgd(step)`, "
+                     "`name via pgd(step)`, or "
+                     "`name via dual_ascent(alpha[, beta])` found")
     for st in stmts:
         if st is not d and st is not vias[0]:
             raise Refuse(f"the deriver does not read `{to_ascii([st])}`: "
                          "one objective and its solver line are the input")
+    return d, pick, mean, vias[0]
+
+
+def _read_selection(selection, consts=None):
+    """(objective, solver_kind, step_size, [(unknown, shape)], {unknown: start}, boxes)."""
+    d, pick, mean, via = _parse_top_selection(selection)
+    solver_kind = via.solver.fn.id
+    if len(via.solver.args) != 1 \
+            or _fold(via.solver.args[0], {}, {}, {}) is None:
+        raise Refuse(f"`{solver_kind}` takes one numeric step size: "
+                     f"`{d.name} via {solver_kind}(step)`")
+    step = _fold(via.solver.args[0], {}, {}, {})
+    if step <= 0:
+        raise Refuse(f"{solver_kind} step size must be positive, got {step}")
 
     unknowns = []     # (name, None | n | (n, m))
     for b in pick.binds:
@@ -429,7 +972,9 @@ def _read_selection(selection, consts=None):
     if solver_kind == "sgd":
         if all_constraints:
             raise Refuse(f"'{d.name}' has constraints; a gradient step does "
-                         "not keep them (use `via pgd(step)` for box constraints)")
+                         "not keep them (use `via pgd(step)` for box "
+                         "constraints or `via dual_ascent(...)` for "
+                         "equality/line limits)")
         boxes = {}
     else:
         if mean.constraints:
@@ -441,7 +986,7 @@ def _read_selection(selection, consts=None):
         boxes = _parse_box_constraints(pick.constraints, dict(unknowns), consts)
 
     start = {}
-    for o in vias[0].options:
+    for o in via.options:
         if o.key != "start" or o.target not in dict(unknowns):
             raise Refuse(f"the solver option '{o.key}' "
                          f"{o.target or ''} is not derived; only "
@@ -474,8 +1019,14 @@ def _dims(v):
 def derive_sgd(selection: str, stream_names: list, steps: int,
                fn_name: str, init: dict = None,
                constants: dict = None) -> str:
-    """Turn an objective (+ optional box constraints) + solver line
-    (`sgd` or `pgd`) into the update recurrence, as SEL source."""
+    """Turn an objective (+ optional constraints) + solver line
+    (`sgd`, `pgd`, or `dual_ascent`) into the update recurrence as SEL."""
+    d_top, pick_top, mean_top, via_top = _parse_top_selection(selection)
+    if via_top.solver.fn.id == "dual_ascent":
+        return _derive_dual_ascent(d_top, pick_top, mean_top, via_top,
+                                   stream_names, steps, fn_name,
+                                   init=init, constants=constants)
+
     expr, solver_kind, step, unknowns, start, boxes = _read_selection(
         selection, consts=constants)
     for u, v in (init or {}).items():
@@ -490,8 +1041,6 @@ def derive_sgd(selection: str, stream_names: list, steps: int,
             raise Refuse(f"the start of '{u}' does not have its shape")
     init = start
 
-    # Under pgd, verify initial values lie inside declared box bounds so base
-    # cases satisfy the invariant from t = 0.
     for u, (lo, hi) in boxes.items():
         n = dict(unknowns)[u]
         base_v = init.get(u, [0.0] * n if isinstance(n, int) else 0.0)
@@ -515,18 +1064,7 @@ def derive_sgd(selection: str, stream_names: list, steps: int,
              f"-- the update below. It is the {label} step on",
              f"--   {to_ascii(expr)}",
              f"-- at step size {step!r}; numeric factors fold into the step."]
-    for cname, cval in (constants or {}).items():
-        if isinstance(cval, (int, float)):
-            lines.append(f"{cname} = {float(cval)!r}")
-        elif isinstance(cval, (list, tuple)) and cval \
-                and isinstance(cval[0], (list, tuple)):
-            rows = "[" + ", ".join(
-                "[" + ", ".join(repr(float(x)) for x in row) + "]"
-                for row in cval) + "]"
-            lines.append(f"{cname} = {rows}")
-        elif isinstance(cval, (list, tuple)):
-            vec = "[" + ", ".join(repr(float(x)) for x in cval) + "]"
-            lines.append(f"{cname} = {vec}")
+    lines += _emit_const_lines(constants)
     lines += [f"N = {steps - 1}", "",
               f"{fn_name}({', '.join(stream_names)}) = {unknowns[0][0]}"]
 
@@ -567,3 +1105,6 @@ def derive_sgd(selection: str, stream_names: list, steps: int,
             base = "0"
         lines.append(f"        {u}[0] = {base}")
     return "\n".join(lines) + "\n"
+
+
+derive = derive_sgd

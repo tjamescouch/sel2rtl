@@ -204,3 +204,19 @@ cap never binds on feasible optimal duals.
 ```sh
 python3 sel2rtl/examples/grid/check_formal.py
 ```
+
+## Derived updates (done)
+
+All three dual-ascent grid builds (`dispatch14`, `lmp5`, `lmp14`) are
+derived directly from the stated primal DC-OPF selection
+(`@[g: [5]] E (c2 . (g^2) + c1 . g) st g >= 0.0, g <= pmax, g . onesg = D0 + dload[, abs((Hm g) + ...) <= fmax]`
+with `via dual_ascent(alpha[, beta]) [cap 100.0]`) by `sel2rtl.derive`,
+with no `c2inv` or transposed `Ht` supplied: `check_derived.py` asserts
+in CI that the derived Verilog and integer traces are bit-identical to
+the hand-rendered builds, that wrong step sizes fail, and that
+out-of-scope primal problems (such as linear-cost `pjm5` or coupled
+Hessians) refuse by name.
+
+```sh
+python3 sel2rtl/examples/grid/check_derived.py
+```
