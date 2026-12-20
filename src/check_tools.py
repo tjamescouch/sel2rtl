@@ -32,14 +32,20 @@ CLAIMS = ("all checks pass", "bit-exact, and", "NOT caught",
 
 def examples(bare):
     """The scripts whose checks need Icarus or yosys. They read what
-    example_slice.py and example_retimed.py build, so those come first."""
+    example_slice.py, example_retimed.py, and the grid builders emit, so
+    those come first."""
+    grid_dir = SRC.parent / "examples" / "grid"
+
     def script(name):
-        return name, *run([sys.executable, str(SRC / f"example_{name}.py")],
-                          bare)
+        target = (grid_dir / f"{name}.py" if name.startswith("run_")
+                  else SRC / f"example_{name}.py")
+        return name, *run([sys.executable, str(target)], bare)
+
     with ThreadPoolExecutor(4) as pool:
         results = list(pool.map(script, ("slice", "finance", "retimed",
                                          "softmax", "sqrt", "mpc",
-                                         "mpc_loop")))
+                                         "mpc_loop", "run_flow",
+                                         "run_dispatch", "run_lmp")))
         results += pool.map(script, ("derived", "mlp", "map", "router",
                                      "pendulum", "equiv"))
     for name, code, out in results:

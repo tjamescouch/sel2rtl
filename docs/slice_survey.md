@@ -52,30 +52,30 @@ Every function with a recurrence in `sel/examples/files` (88 files), fed to slic
 | bhedge_p | pre-training | Q8.16 | 601 | 3 | 3 | 7.7e-05 | 10 | 70 | 92 |
 | bhedge | pre-training | Q8.16 | 601 | 1 | 3 | 8.9e-05 | 10 | 28 | 35 |
 | boxqp4 | pre-training | Q4.14 | 401 | 4 | 24 | 9.6e-05 | -- | -- | -- |
-| dcflow5 | pre-training | Q8.16 | 65 | 6 | 36 | 5.6e-05 | -- | -- | -- |
-| dispatch14 | pre-training | Q8.16 | 256 | 6 | 16 | 5.1e-05 | -- | -- | -- |
+| dcflow5 | pre-training | Q8.16 | 65 | 6 | 25 | 5.6e-05 | 36 | does not fit | 68 |
+| dispatch14 | pre-training | Q8.16 | 256 | 1 | 8 | 8.4e-05 | 6 | 25 | 32 |
 | every_sin | pre-training | Q6.10 | 65535 | 1 | 2 | 0.0064 | -- | -- | -- |
 | ewma | post-training | Q8.16 | 601 | 1 | 1 | 2.8e-05 | 2 | 62 | 81 |
 | fir8_p | post-training | Q6.10 | 301 | 9 | 9 | 0.0026 | 8 | 105 | 135 |
 | fir8 | post-training | Q6.10 | 301 | 1 | 9 | 0.0026 | 8 | 62 | 80 |
-| gd_learner_d | pre-training | Q8.16 | 601 | 2 | 8 | 8.5e-05 | -- | -- | -- |
-| gd_learner | pre-training | Q8.16 | 601 | 2 | 8 | 8.5e-05 | 20 | 24 | 30 |
+| gd_learner_d | pre-training | Q8.16 | 601 | 2 | 6 | 8.5e-05 | -- | -- | -- |
+| gd_learner | pre-training | Q8.16 | 601 | 2 | 6 | 8.5e-05 | 20 | 22 | 30 |
 | kelly | post-training | Q6.18 | 65 | 1 | 3 | 0.00011 | 8 | 27 | 35 |
-| lmp14 | pre-training | Q8.16 | 1001 | 8 | 37 | 0.00073 | -- | -- | -- |
-| lmp5 | pre-training | Q8.16 | 2000 | 10 | 56 | 0.00027 | -- | -- | -- |
+| lmp14 | pre-training | Q9.15 | 1001 | 3 | 26 | 0.002 | 30 | does not fit | 16 |
+| lmp5 | pre-training | Q9.15 | 2000 | 5 | 35 | 0.0006 | 38 | does not fit | 17 |
 | lms4_d | pre-training | Q8.16 | 601 | 4 | 12 | 6.2e-05 | -- | -- | -- |
 | lms4_p | pre-training | Q8.16 | 601 | 9 | 12 | 9.2e-05 | 40 | does not fit | 72 |
 | lms4 | pre-training | Q8.16 | 601 | 4 | 12 | 6.2e-05 | 40 | does not fit | 27 |
 | ln4 | pre-training | Q14.26 | 2506 | 4 | 15 | 0.00033 | -- | -- | -- |
 | mhattn4 | map | Q8.12 | 100 | 16 | 656 | 0.0015 | -- | -- | -- |
-| mlp3 | pre-training | Q8.16 | 1201 | 13 | 88 | 0.00033 | -- | -- | -- |
-| mpc_loop4 | pre-training | Q4.14 | 401 | 8 | 68 | 0.00026 | -- | -- | -- |
-| pend | post-training | Q11.13 | 385 | 3 | 14 | 0.0069 | -- | -- | -- |
-| pll_loop | post-training | Q8.16 | 401 | 2 | 4 | 0.0053 | 8 | 30 | 39 |
+| mlp3 | pre-training | Q8.16 | 1201 | 13 | 37 | 0.00033 | -- | -- | -- |
+| mpc_loop4 | pre-training | Q4.14 | 401 | 8 | 50 | 0.00026 | -- | -- | -- |
+| pend | post-training | Q11.13 | 385 | 3 | 8 | 0.0069 | -- | -- | -- |
+| pll_loop | post-training | Q8.16 | 401 | 2 | 3 | 0.0053 | 8 | 29 | 38 |
 | pool8 | map | Q6.12 | 200 | 32 | 1134 | 0.0032 | -- | -- | -- |
 | ratio | pre-training | Q6.10 | 601 | 1 | 2 | 0.0025 | 0 | 8 | 11 |
 | rms4 | pre-training | Q6.10 | 601 | 4 | 14 | 0.0023 | -- | -- | -- |
 | root | pre-training | Q6.10 | 32768 | 1 | 2 | 0.00049 | -- | -- | -- |
 | route8 | map | Q6.12 | 200 | 32 | 1374 | 0.0035 | -- | -- | -- |
-| softmax2 | pre-training | Q6.10 | 601 | 1 | 5 | 0.0069 | 0 | 17 | 22 |
+| softmax2 | pre-training | Q6.10 | 601 | 1 | 4 | 0.0069 | 0 | 17 | 22 |
 | ss2 | post-training | Q8.16 | 401 | 2 | 6 | 8.7e-05 | 8 | 65 | 83 |

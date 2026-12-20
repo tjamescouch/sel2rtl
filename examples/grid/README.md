@@ -220,3 +220,15 @@ Hessians) refuse by name.
 ```sh
 python3 sel2rtl/examples/grid/check_derived.py
 ```
+
+## Emitter equivalence & ECP5 clock floors (done)
+
+All four grid builds (`dcflow5`, `dispatch14`, `lmp5`, `lmp14`) are
+proved equivalent to their compiled op graphs across all register states
+and inputs via `yosys` + `z3` in `src/example_equiv.py`, and placed and
+routed across three seeds on ECP5 (`LFE5U-25F-6` / `LFE5U-85F-8`) with
+committed MHz floors enforced in CI by `src/example_fmax.py`:
+`dispatch14` fits `25F-6` (`25.28 MHz` median, `19 MHz` floor, 6
+`MULT18X18D`), while DSP-mapped 24-bit `dcflow5` (`67.82 MHz`, `50 MHz`
+floor), `lmp5` (`17.31 MHz`, `13 MHz` floor), and `lmp14` (`16.32 MHz`,
+`12 MHz` floor) hold their floors on `85F-8`.

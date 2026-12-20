@@ -37,7 +37,7 @@ Without a sibling `owaveform` checkout, run `npm install` and plain `node src/ve
 `src/sel2rtl/slice.py` is the single closed compiler ([`THESIS.md`](THESIS.md) T3, enforced in CI by `src/check_closed.py`). It reads a `.sel` syntax tree plus a JSON sidecar (word width, stream shapes, optional formal bounds) and lowers directly to fixed-point RTL:
 
 - **Post-training hardware** (`pll`, `fir8`, `ss2`, `ewma`, `kelly`): SEL solves the optimization problem in software; witness scalars, vectors, or matrices bake into hardware constants and delay lines.
-- **Derived on-chip learning & constrained control** (`lms4_d`, `gd_learner_d`, `mlp3`, `boxqp4`): `sel2rtl.derive` differentiates `@[...] E (...)` objectives symbolically on SEL's AST and emits the update recurrence `.sel` file automatically — supporting unconstrained `via sgd(step)` (including hidden ReLU layers) and box-constrained `via pgd(step)` (`st u >= lo, u <= hi`, lowered to exact `clip`/`relu` projections).
+- **Derived on-chip learning & constrained control** (`lms4_d`, `gd_learner_d`, `mlp3`, `boxqp4`, `dispatch14`, `lmp5`, `lmp14`): `sel2rtl.derive` differentiates `@[...] E (...)` objectives symbolically on SEL's AST and emits the update recurrence `.sel` file automatically — supporting unconstrained `via sgd(step)` (including hidden ReLU layers), box-constrained `via pgd(step)` (`st u >= lo, u <= hi`), and affine-constrained `via dual_ascent(alpha[, beta]) [cap C]` (balance equality and two-sided line limits).
 - **Parallel positional maps** (`attn4`, `mhattn4`, `route8`, `pool8`): unrolls single-head and multi-head pre-norm causal attention (`q[h, i] = Wq[h] norm(xs[i])`) and routers directly from source. **5 of 19** recurrence/map functions in `sel`'s own examples corpus compile and build *as written* ([`docs/slice_survey.md`](docs/slice_survey.md), including `transformer.sel | attn`, `stories.sel | attn`, and `router.sel`).
 
 Unsupported constructs are refused by name, each pinned by a test in `src/check_compiler.py`. Compiler internals and design trade-offs live in [`NOTES.md`](NOTES.md).
@@ -49,9 +49,9 @@ A missing tool never passes silently (`SEL2RTL_REQUIRE_TOOLS=1` in CI, verified 
 | Referee | Script | What It Proves |
 |---|---|---|
 | **SEL float & KKT** | `slice.build`, `example_mpc.py` | Every hardware register tracks SEL's float64 evaluation within its sidecar error bound; constrained QPs satisfy KKT complementary slackness. |
-| **3-way bit-exact RTL** | `verify_slice.mjs` | Python integer reference == Icarus Verilog == `owaveform` across all 34 slice and grid builds at production bit width. |
-| **Emitter equivalence** | `example_equiv.py` | `yosys` parses the emitted `.v` to SMT2 and `z3` proves next-state + reset equality against the op graph for **all** register states and inputs (17 builds proved; sine/exp LUTs are named gaps). |
-| **Infinite-horizon no-overflow** | `example_formal.py` | `z3` inductive invariant proof over all streams within `formal.bounds`: `fir8`, `ewma`, `root`, and `boxqp4` prove overflow-free; unconstrained learners refuse by named register. |
+| **3-way bit-exact RTL** | `verify_slice.mjs` | Python integer reference == Icarus Verilog == `owaveform` across all 36 slice and grid builds at production bit width. |
+| **Emitter equivalence** | `example_equiv.py` | `yosys` parses the emitted `.v` to SMT2 and `z3` proves next-state + reset equality against the op graph for **all** register states and inputs (21 builds proved; sine/exp LUTs are named gaps). |
+| **Infinite-horizon no-overflow** | `example_formal.py` | 1- and 2-tick `z3` inductive invariant proof over all streams within `formal.bounds`: 9 builds (`fir8`, `ewma`, `root`, `ss2`, `boxqp4`, `dcflow5`, `dispatch14`, `lmp5`, `lmp14`) prove overflow-free; unconstrained learners refuse by named register. |
 | **Planted-bug falsifiability** | `tools.planted` | Nudging a constant, LUT entry, reset literal, or clock edge by 1 LSB must turn the check red. |
 
 ## Example Ladder
@@ -61,7 +61,7 @@ Stories, architecture notes, and training lessons for every rung live in [`NOTES
 | Rung | Highlights |
 |---|---|
 | **Constrained Box-QP / MPC** (`src/example_mpc.py`) | 4-actuator coupled SPD QP derived via `pgd(0.1875)` in 18-bit `Q4.14` (1 ECP5 DSP/mul), tracking 3 active-set disturbance regimes within `1.25e-4` of KKT, `z3`-proved overflow-free. |
-| **Power-Grid LMP Solvers** ([`examples/grid/`](examples/grid/README.md)) | Hardware DC power flow, economic dispatch, and congested locational marginal pricing (`pjm5` reference matches published MATPOWER `10.00–39.94 $/MWh` LMPs; quadratic `pjm5q` prices line 4–5 congestion at `44.52 $/MWh` and tracks a `+50 MW` load step). |
+| **Power-Grid LMP Solvers** ([`examples/grid/`](examples/grid/README.md)) | Hardware DC power flow, economic dispatch, and congested locational marginal pricing (`pjm5` reference matches published MATPOWER `10.00–39.94 $/MWh` LMPs; quadratic `pjm5q` prices line 4–5 congestion at `44.52 $/MWh` and tracks a `+50 MW` load step; derived `via dual_ascent`, $L < 2$ settling, `z3` no-overflow, and `yosys+z3` equivalence proved). |
 | **Derived On-Chip Learners** (`example_derived.py`, `example_mlp.py`) | Linear LMS and a 2-layer ReLU MLP derived from `@[...] E (...)`, learning and re-learning a mid-stream target flip in fixed-point integer hardware. |
 | **Attention & Router Maps** (`example_map.py`, `example_router.py`) | Single-head (`transformer.sel`), 2-head pre-norm (`stories.sel`, `mhattn4`), and top-$k$ router maps (`router.sel`) compiled from untouched `.sel` source. |
 | **Signal, Control & Finance** ([`examples/slice/`](examples/slice/README.md)) | Continuous-time LQR [pendulum](NOTES.md#controller-demo-the-riccati-equation-is-a-selection) (`pend.sel`), PLL, 8-tap FIR, state-space plant, Kelly bet-sizer, Kalman-matched EWMA, and pipelined/C-slow interleaved adaptive hedge. |

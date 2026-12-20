@@ -40,12 +40,13 @@ from concurrent.futures import ThreadPoolExecutor
 HERE = pathlib.Path(__file__).resolve().parent
 OUT = HERE.parent / "out"
 
-# the slice-survey corpus (example_slice.py's builds); the grid and
-# attention examples are out of scope -- neither is clock-rate bound
+# the slice-survey and grid corpus (example_slice.py + examples/grid/);
+# combinational attention maps are out of scope (not loop-clock bound)
 BUILDS = ["fir8", "ss2", "lms4", "gd_learner",
           "kelly", "ewma", "bhedge", "bhedge18", "bhedge_p",
           "lms4_p", "fir8_p", "bhedge_i2", "bhedge_i4", "ratio",
-          "softmax2", "pll_loop"]
+          "softmax2", "pll_loop",
+          "dcflow5", "dispatch14", "lmp5", "lmp14"]
 
 # a retimed build must at least DOUBLE its original's clock; asserted
 # on the 85F-8, the part every build fits (example_retimed.py builds
@@ -62,8 +63,8 @@ SEEDS = [1, 2, 3]
 
 # committed floors in MHz and the part each was measured on: the 25F
 # unless the build does not fit it. A floor on one part says nothing
-# about another, so a build that moves fails. Measured medians 2026-12-18
-# sit 15-35% above these; a regression below a floor is a CI failure.
+# about another, so a build that moves fails. Measured medians sit
+# 15-35% above these; a regression below a floor is a CI failure.
 FLOORS = {
     "fir8": (52, "25F-6"), "ss2": (55, "25F-6"), "lms4": (22, "85F-8"),
     "gd_learner": (20, "25F-6"), "kelly": (23, "25F-6"),
@@ -73,6 +74,8 @@ FLOORS = {
     "ewma": (50, "25F-6"), "bhedge": (22, "25F-6"),
     "pll_loop": (23, "25F-6"), "ratio": (6, "25F-6"),
     "softmax2": (13, "25F-6"),
+    "dcflow5": (50, "85F-8"), "dispatch14": (19, "25F-6"),
+    "lmp5": (13, "85F-8"), "lmp14": (12, "85F-8"),
 }
 
 

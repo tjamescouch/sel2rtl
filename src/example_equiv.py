@@ -24,6 +24,7 @@ import sys
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
 EX = ROOT / "examples" / "slice"
+GRID = ROOT / "examples" / "grid"
 OUT = ROOT / "out"
 
 sys.path.insert(0, str(HERE))
@@ -50,13 +51,18 @@ BUILDS = [
     ("root.json", "root.sel", "root", None),
     ("rms4.json", "rms4.sel", "rms4", None),
     ("boxqp.json", "boxqp.sel", "boxqp4", None),
+    ("flow5.json", "flow5.sel", "dcflow5", None),
+    ("dispatch14.json", "dispatch14.sel", "dispatch14", None),
+    ("lmp5.json", "lmp5.sel", "lmp5", None),
+    ("lmp14.json", "lmp14.sel", "lmp14", None),
     ("softmax.json", "softmax.sel", "softmax2", None),  # gap: exp LUT
     ("pll.json", "pll.sel", "pll_loop", None),   # expected gap: sin LUT
 ]
 
 
 def design_for(sc_name, sel_name, build, fmt):
-    sidecar = json.loads((EX / sc_name).read_text())
+    base = EX if (EX / sc_name).exists() else GRID
+    sidecar = json.loads((base / sc_name).read_text())
     consts = dict(sidecar.get("constants", {}))
     rep = OUT / f"{build}_report.json"
     if rep.exists():
@@ -65,7 +71,7 @@ def design_for(sc_name, sel_name, build, fmt):
         raise SystemExit(f"{build}: run the build drivers first")
     w, f = fmt or (int(sidecar["format"]["width"]),
                    int(sidecar["format"]["fraction"]))
-    d = sl.read_function((EX / sel_name).read_text(), sidecar["function"],
+    d = sl.read_function((base / sel_name).read_text(), sidecar["function"],
                          sidecar["streams"], consts, w, f, build)
     if "pipeline" in sidecar:
         d, _ = sl.pipeline_rewrite(d, int(sidecar["pipeline"]["stages"]))
