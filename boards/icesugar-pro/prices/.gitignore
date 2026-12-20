@@ -1,0 +1,7 @@
+*_tb.v
+*.vvp
+*.icarus
+*.owaveform
+*.json
+*.config
+*.bit

@@ -9,14 +9,14 @@ expected logits are read from out/block4_ref.json -- the solve is
 re-run per machine and the quantized integers differ between hosts, so
 nothing is hardcoded here (review finding F32).
 """
-import glob
 import json
 import os
 import pathlib
 import struct
 import sys
-import termios
 import time
+
+from serial_port import find_port, open_port
 
 _ref = json.load((pathlib.Path(__file__).resolve().parents[2] / "out"
                   / "block4_ref.json").open())
@@ -24,28 +24,11 @@ XS = [round(v * 2048) for row in _ref["test_features"][0] for v in row]
 EXPECTED = _ref["refs"][0]["outs"]
 
 
-def open_port(path: str) -> int:
-    fd = os.open(path, os.O_RDWR | os.O_NOCTTY)
-    attrs = termios.tcgetattr(fd)
-    attrs[0] = 0                      # iflag: raw
-    attrs[1] = 0                      # oflag: raw
-    attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
-    attrs[3] = 0                      # lflag: raw
-    attrs[4] = attrs[5] = termios.B115200
-    attrs[6][termios.VMIN] = 0
-    attrs[6][termios.VTIME] = 20      # 2 s read timeout
-    termios.tcsetattr(fd, termios.TCSANOW, attrs)
-    return fd
-
-
 def main() -> None:
     if len(sys.argv) > 1:
         path = sys.argv[1]
     else:
-        ports = glob.glob("/dev/tty.usbmodem*") + glob.glob("/dev/ttyACM*")
-        if not ports:
-            sys.exit("no serial port found; pass it explicitly")
-        path = ports[0]
+        path = find_port()
     fd = open_port(path)
     print(f"port {path}: sending sample 0 ({len(XS)} Q5.11 words)")
     os.write(fd, struct.pack("<16i", *XS))

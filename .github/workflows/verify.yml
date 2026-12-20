@@ -193,6 +193,12 @@ jobs:
           python3 sel2rtl/examples/grid/check_derived.py
           git -C sel2rtl diff --exit-code examples/grid/
 
+      - name: "grid prices on the board: the serial design, both simulators"
+        run: make -C sel2rtl/boards/icesugar-pro/prices -j3 sim
+
+      - name: "grid prices on the board: three bitstreams, 15% clock margin"
+        run: make -C sel2rtl/boards/icesugar-pro/prices -j3 bit YOSYS=yowasp-yosys
+
       - name: one checked build per file in sel/examples/files
         run: python3 sel2rtl/src/check_sel_examples.py --out-dir sel2rtl/out/sel_examples
         env:
