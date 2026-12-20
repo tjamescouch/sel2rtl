@@ -25,6 +25,7 @@ import numpy as np
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import check_sel_examples as corpus  # noqa: E402
 import example_fmax as fmax  # noqa: E402
 from sel2rtl import slice as sl  # noqa: E402
 import sel  # noqa: E402
@@ -232,6 +233,7 @@ def main():
             "no clock rate for " + ", ".join(missing) + ": the table would "
             "lose its figures. Run the build drivers, then "
             "src/example_fmax.py, then this; nothing was written")
+    corpus.ensure_example_data()
     rows = []
     counts = collections.Counter()
     files = sorted(EXAMPLES.rglob("*.sel"))
@@ -324,6 +326,9 @@ def main():
         "answer. A `lowers` row reaches the fixed-point op graph only. A refusal names "
         "the first construct slice cannot vouch for -- sometimes that "
         "construct is the parameter guess, not the program.",
+        "",
+        "`src/check_sel_examples.py` is a different count: "
+        f"{corpus.corpus_note(corpus.build_specs())}.",
         "",
         f"## Summary ({total} functions)",
         "",

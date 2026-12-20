@@ -1,10 +1,19 @@
-"""Automated corpus check: compile and verify EVERY .sel file in
-selection-calculus/sel/examples/files through sel2rtl.slice.build.
+"""Automated corpus check: one build through sel2rtl.slice.build for every
+.sel file in selection-calculus/sel/examples/files.
+
+A build uses its file, but is rarely the whole of it. Each spec below is one
+of three kinds, counted by corpus_kinds() and printed at the end:
+  - a definition of the file, compiled as it stands;
+  - an expression written here, over input streams, that uses the file's
+    definitions or its solved values;
+  - an expression written here with no input, so its output is a constant.
+Where the expression is a network (small_networks()), it is a smaller one
+than the file's own.
 
     python3 sel2rtl/src/check_sel_examples.py
     python3 sel2rtl/src/check_sel_examples.py --out-dir sel2rtl/out/sel_examples
 
-Invariants enforced on every .sel file in sel/examples/files (0 skips):
+Invariants enforced on every build (no file is without one):
   1. Single closed compiler (src/sel2rtl/slice.py) lowers and emits Verilog.
   2. Every register stays within max_error of float_run (F60 shadow check).
   3. Every clock and output register matches sel.Program within max_error.
@@ -35,6 +44,53 @@ from sel2rtl import tools  # noqa: E402
 
 SEL_ROOT = pathlib.Path(sel.__file__).resolve().parent.parent.parent
 EXAMPLES = SEL_ROOT / "examples" / "files"
+
+
+KINDS = ("a definition from the file",
+         "a streamed expression written in the checker",
+         "an expression with no input, so a constant output")
+
+
+def corpus_kinds(specs: dict) -> list[int]:
+    """How many specs are of each of KINDS."""
+    n = [0, 0, 0]
+    for sc, _ in specs.values():
+        assert ("function" in sc) != ("eval" in sc), sc["name"]
+        n[0 if "function" in sc else 1 if sc["streams"] else 2] += 1
+    return n
+
+
+def small_networks(specs: dict) -> list[str]:
+    """Files checked with a network spelled out here, not their own."""
+    return sorted(rel for rel, (sc, _) in specs.items()
+                  if ">>" in sc.get("eval", {}).get("expr", ""))
+
+
+def corpus_note(specs: dict) -> str:
+    """The sentence the documents quote."""
+    a, b, c = corpus_kinds(specs)
+    return (f"{len(specs)} files, one build each: {a} compile a definition "
+            f"from the file, {b} a streamed expression written in the "
+            f"checker, and {c} an expression with no input")
+
+
+def check_docs(specs: dict) -> None:
+    """README, NOTES, THESIS and the survey give the numbers found here."""
+    import re
+    docs = {n: " ".join((HERE.parent / n).read_text().split())
+            for n in ("README.md", "NOTES.md", "THESIS.md",
+                      "docs/slice_survey.md")}
+    survey = docs["docs/slice_survey.md"]
+    built = re.search(r"\| compiles \| (\d+) \|", survey)[1]
+    total = re.search(r"## Summary \((\d+) functions\)", survey)[1]
+    for name, text in docs.items():
+        assert corpus_note(specs) in text, \
+            f"{name} does not say: {corpus_note(specs)}"
+        if text is not survey:
+            assert f"{built} of {total}" in text, \
+                f"{name} does not say {built} of {total} functions compile"
+    for rel in small_networks(specs):
+        assert rel in docs["README.md"], f"README.md does not name {rel}"
 
 
 def ensure_example_data() -> None:
@@ -1247,6 +1303,11 @@ def main() -> None:
             f"(0 skips allowed): {missing}"
         )
 
+    stale = sorted(set(specs) - set(discovered))
+    if stale:
+        raise SystemExit(f"specs for files that are not there: {stale}")
+    check_docs(specs)
+
     if args.filter:
         discovered = [rel for rel in discovered if args.filter in rel]
 
@@ -1300,8 +1361,14 @@ def main() -> None:
         if args.out_dir is not None:
             (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
+        n = corpus_kinds({rel: specs[rel] for rel in discovered})
+        print("what the builds compile: "
+              + "; ".join(f"{k} {what}" for k, what in zip(n, KINDS)))
+        print("a smaller network than the file's own: "
+              + (", ".join(r for r in small_networks(specs)
+                           if r in discovered) or "none"))
         tools.closing(
-            f"all {len(discovered)} sel example file(s) compiled through slice, "
+            f"{len(discovered)} build(s), one per sel example file, "
             f"matched SEL (worst error {worst_err:.2g}), and ran bit-exact in Icarus "
             f"({time.time() - t_all:.1f}s)"
         )
