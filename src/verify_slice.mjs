@@ -34,7 +34,7 @@ const CORE = {
   // example_xor.py, example_attention.py, example_pairs.py
   xor_net: 82, xor_net_s: 82, attn_head: 200, pair_attn: 200,
   // example_map.py, example_block_sel.py, example_router.py
-  attn4: 200, attn4_s: 200, mhattn4: 100, block4_sel: 200, block4_s: 200, route8: 200, pool8: 200,
+  attn4: 200, attn4_s: 200, mhattn4: 100, block4_sel: 206, block4_s: 206, route8: 200, pool8: 200,
 };
 const GRID = { dcflow5: 65, dispatch14: 256, lmp5: 2000, lmp14: 1001 };
 const ELSEWHERE = {

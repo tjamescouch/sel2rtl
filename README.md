@@ -6,7 +6,7 @@ Compile [Selection Calculus (SEL)](https://github.com/tjamescouch/sel) recurrenc
 
 [![verify](https://github.com/tjamescouch/sel2rtl/actions/workflows/verify.yml/badge.svg)](https://github.com/tjamescouch/sel2rtl/actions/workflows/verify.yml)
 
-![Transformer-block proof card: no-overflow verified, 24 outputs bit-exact across Python, owaveform, and Icarus Verilog](docs/proof.png)
+![Transformer-block proof card: compiled from SEL, proved equal to its op graph, with the same serial answer from Icarus Verilog and owaveform](docs/proof.png)
 
 ![Quantized XOR decision regions (computed via integer forward pass) alongside owaveform's simulated RTL bus transactions](docs/hero.png)
 

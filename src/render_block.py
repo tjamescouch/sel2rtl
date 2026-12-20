@@ -4,7 +4,7 @@ holdout numbers from out/block4_ref.json, the attention matrix comes from
 the shipped weights on a held-out sequence, and the scatter compares the
 RTL's bit-exact integer outputs with the task's true targets.
 
-    python3 render_block.py        # after example_block.py
+    python3 render_block.py        # after example_block.py and example_block_sel.py
 """
 import json
 import pathlib
@@ -16,7 +16,7 @@ import numpy as np
 
 here = pathlib.Path(__file__).resolve().parent
 ref = json.loads((here.parent / "out" / "block4_ref.json").read_text())
-SC = 1 << ref["frac"]
+chip = json.loads((here.parent / "out" / "block4_s_ref.json").read_text())
 
 BG = "#0b0e14"
 PANEL = "#10141d"
@@ -57,13 +57,13 @@ ax.set_xlabel("holdout rmse", fontsize=9)
 ax.set_title("where the error lives", fontsize=10, color=FG, pad=10)
 fig.text(0.205, 0.045,
          "the MLP is near-exact; the gap to oracle is attention "
-         "softness -- the sharpness the Q5.11 score cap bought",
+         "softness -- the sharpness the score cap bought",
          fontsize=7.5, color=DIM)
 
 # ----------------------------------- 2. the attention matrix, partner-boxed
 w = {k: np.array(v) for k, v in ref["weights"].items()}
-F = np.array(ref["test_features"])[0]            # one held-out sequence
-partners = np.array(ref["test_partners"])[0]
+F = np.array(ref["tests"]["features"])[0]            # one held-out sequence
+partners = np.array(ref["tests"]["partners"])[0]
 sc = (F @ w["Uq"]) @ (w["Wk"] @ F.T) / np.sqrt(3.0)
 A = np.exp(sc - sc.max(-1, keepdims=True)); A = A / A.sum(-1, keepdims=True)
 
@@ -87,25 +87,25 @@ ax.set_xlabel("p = " + "  ".join(p), fontsize=7.5, color=DIM)
 # ------------------------------- 3. RTL integer outputs vs the true targets
 ax = fig.add_axes([0.72, 0.16, 0.255, 0.66])
 ax.set_facecolor(PANEL)
-targets = np.array(ref["test_targets"]).ravel()
-rtl = np.array([r["outs"] for r in ref["refs"]]).ravel() / SC
+targets = np.array(ref["tests"]["targets"]).ravel()
+rtl = np.array(chip["tests"]).ravel() / (1 << chip["frac"])
 lo, hi = -0.55, 0.55
 ax.plot([lo, hi], [lo, hi], color=GRID, lw=1.0, zorder=1)
 ax.scatter(targets, rtl, s=26, color=C1, edgecolor=BG, lw=0.4, zorder=3)
 ax.set_xlim(lo, hi); ax.set_ylim(lo, hi)
 ax.grid(color=GRID, lw=0.5, zorder=0)
 ax.set_xlabel("true  (partner value)$^2$ - 1/2", fontsize=9)
-ax.set_ylabel("RTL output (Q5.11)", fontsize=9)
+ax.set_ylabel("RTL output (Q7.13)", fontsize=9)
 ax.set_title("24 bit-exact outputs vs the task", fontsize=10, color=FG, pad=10)
 
 fig.text(0.055, 0.945,
-         "one transformer block in Q5.11 RTL -- attention → residual "
+         "one transformer block, compiled from SEL to Q7.13 RTL -- attention → residual "
          "→ layernorm → relu MLP → residual → readout",
          fontsize=12, color=FG)
 fig.text(0.055, 0.895,
          f"trained in sel (staged); partner hit {100 * ref['hit']:.1f}%, "
-         f"fixed-vs-float gap {ref['qgap']:.4f}; every accumulator carries "
-         "an emit-time interval proof; all claims asserted in example_block.py",
+         "two shared multipliers, 632 clocks an answer; claims asserted in "
+         "example_block.py and example_block_sel.py",
          fontsize=8.5, color=DIM)
 
 out = here.parent / "docs" / "block.png"

@@ -131,22 +131,17 @@ Today: every learner's update is written by hand in the source.
 Every hardware build is a .sel file plus a sidecar. No example driver
 emits Verilog.
 
-- [ ] A CI check fails if any file other than src/sel2rtl/slice.py, in
+- [x] A CI check fails if any file other than src/sel2rtl/slice.py, in
   any language, writes design Verilog (testbench generators such as
-  boards/icesugar-pro/gen_tb.py are exempt). Today these do:
-  src/example_block.py and, inside the package, src/sel2rtl/block_seq.py.
-  Status 2026-12-20: five became two. The attention head, the pairing
-  head and the ReLU network are head.sel, pairs.sel and xor.sel; both
-  heads and one build of the network run on one shared multiplier, as
-  the hand-written ones did, and are proved clock by clock.
-  Status 2026-12-19: src/check_closed.py runs in CI -- any NEW emitter
-  fails the build, and the five above sit on a burn-down list that may
-  only shrink (a stale entry fails too). The pendulum (pend.sel) and
-  layernorm (ln4.sel) have left it, carrying every check their emitters
-  had. NOTES.md says what each of the rest needs. The box closes when
-  the list is empty.
-- [ ] Each hand-written emitter is either deleted or kept only as an
+  boards/icesugar-pro/gen_tb.py are exempt).
+  Status 2026-12-20: src/check_closed.py runs in CI and its list of
+  remaining emitters is empty. There were seven; NOTES.md says what
+  became of each.
+- [x] Each hand-written emitter is either deleted or kept only as an
   independent cross-check of the slice build.
+  Status 2026-12-20: all seven are gone. What some drivers keep is an
+  integer model (ln_int, int_forward, int_block), which writes no
+  Verilog and shares no code with slice.
 - [ ] Every refusal has a name and a test. Today: true for slice; keep
   it true as the subset grows.
 
