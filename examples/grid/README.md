@@ -196,9 +196,12 @@ All four grid builds (`dcflow5`, `dispatch14`, `lmp5`, `lmp14`) carry
 machine-checked `z3` inductive no-overflow proofs in `example_formal.py`
 and `examples/grid/check_formal.py` on the exact integer semantics of
 the compiled `Design` op graph (1-tick and 2-tick induction). Falsifiability
-is asserted alongside the proofs: too-tight invariant boxes, narrow
-`Q8.16` words on the capped congested builds, and planted step-size bugs
-all fail `z3`, and `check_formal.py` verifies the $100\,\$/\text{MWh}$
+is asserted alongside the proofs: too-tight invariant boxes, planted
+step-size bugs, and a `Q4.20` word under `dcflow5`'s line flows are each
+rejected with a concrete run from reset that breaks the contract. A `z3`
+timeout is reported as unknown and fails the check. `Q8.16` is also proved
+overflow-free for `lmp5` and `lmp14` (2-tick induction), so their shipped
+`Q9.15` word carries a spare range bit. `check_formal.py` also verifies the $100\,\$/\text{MWh}$
 cap never binds on feasible optimal duals.
 
 ```sh
