@@ -13,6 +13,7 @@ from that one lowering.
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import json
 import math
 import pathlib
@@ -27,6 +28,7 @@ import sel  # noqa: E402
 import sel.nodes as N  # noqa: E402
 from sel.builtins import FUNCTIONS as _SEL_BUILTINS  # noqa: E402
 from sel.parser import parse, parse_expr  # noqa: E402
+from sel.program import to_python as _sel_to_python, to_value as _sel_to_value  # noqa: E402
 from sel.printer import to_ascii  # noqa: E402
 
 from . import _lang  # noqa: E402
@@ -2862,6 +2864,9 @@ def _literal(v):
         v = v.tolist()
     if isinstance(v, (list, tuple)):
         return N.Vec(tuple(_literal(x) for x in v))
+    if isinstance(v, (int, np.integer)) and not isinstance(v, bool):
+        iv = int(v)
+        return N.Num(str(iv)) if iv >= 0 else N.Neg(N.Num(str(-iv)))
     v = float(v)
     return N.Num(repr(v)) if v >= 0 else N.Neg(N.Num(repr(-v)))
 
@@ -3620,10 +3625,14 @@ def _expf_q(x, w, f, elut=None):
         r = r0
     t_ = r - _q(EXPLO, f)
     base = elut[0 if t_ < 0 else _exp_idx(t_, f)]
+    max_exp = 1 << (w - 2)
     if k == 0:
         return _mask(base, w)
     if k > 0:
-        return 0 if k >= w else _mask(base << k, w)
+        if k >= w - 1:
+            return max_exp
+        sv = base << k
+        return max_exp if sv >= max_exp else _mask(sv, w)
     sh = -k
     if sh >= w:
         return 0
@@ -3972,18 +3981,22 @@ def emit_verilog(d: Design, sqrt_wires: dict | None = None) -> str:
                          f"(({n}s > {EXPN}) ? 12'd{EXPN} : {n}s[11:0]);")
             lines.append(f"  wire signed [{w - 1}:0] {n}b = elut[{n}i];")
             lines.append(f"  wire signed [{ew - 1}:0] {n}nk = -{n}k;")
+            max_exp = 1 << (w - 2)
             lines.append(f"  wire [7:0] {n}lsh = "
-                         f"(({n}k > {ew}'sd0) && ({n}k < {ew}'sd{w})) ? {n}k[7:0] : 8'd0;")
+                         f"(({n}k > {ew}'sd0) && ({n}k < {ew}'sd{w - 1})) ? {n}k[7:0] : 8'd0;")
             lines.append(f"  wire [7:0] {n}rsh = "
                          f"(({n}nk > {ew}'sd0) && ({n}nk < {ew}'sd{w})) ? ({n}nk[7:0] - 8'd1) : 8'd0;")
             lines.append(f"  wire [{w - 1}:0] {n}bu = {n}b;")
             lines.append(f"  wire [{w}:0] {n}rs = "
                          f"({{1'b0, {n}bu}} >> {n}rsh) + {{{{{w}{{1'b0}}}}, 1'b1}};")
-            lines.append(f"  wire signed [{w - 1}:0] {n}pos = {n}b <<< {n}lsh;")
+            lines.append(f"  wire signed [{ew - 1}:0] {n}posw = "
+                         f"$signed({{{{{ew - w}{{1'b0}}}}, {n}bu}}) <<< {n}lsh;")
+            lines.append(f"  wire signed [{w - 1}:0] {n}pos = "
+                         f"({n}posw >= {ew}'sd{max_exp}) ? {lit(max_exp)} : {n}posw[{w - 1}:0];")
             lines.append(f"  wire signed [{w - 1}:0] {n}neg = {n}rs[{w}:1];")
             lines.append(
                 f"  wire signed [{w - 1}:0] {n} = ({n}k == {ew}'sd0) ? {n}b : "
-                f"(({n}k > {ew}'sd0) ? (({n}k >= {ew}'sd{w}) ? {w}'sd0 : {n}pos) : "
+                f"(({n}k > {ew}'sd0) ? (({n}k >= {ew}'sd{w - 1}) ? {lit(max_exp)} : {n}pos) : "
                 f"(({n}nk >= {ew}'sd{w}) ? {w}'sd0 : {n}neg));")
             return n
         if op.kind == "log":
@@ -4327,7 +4340,7 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
                     and isinstance(st_v.body, N.Call)
                     and isinstance(st_v.body.fn, N.Name)
                     and st_v.body.fn.id in ("vocab", "rows", "classes")):
-                consts[st_v.name] = float(np.asarray(p[st_v.name]))
+                consts[st_v.name] = int(np.asarray(p[st_v.name]))
         bind_spec = sc.get("bind", {})
         if bind_spec == "*":
             bind_items = [(k, k) for k in all_wit_values]
@@ -4357,6 +4370,10 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
                 consts[cname] = float(v)
             else:
                 consts[cname] = _lang.to_nested_floats(v)
+            solved[cname] = consts[cname]
+        for cname, ev_expr in sc.get("bind_eval", {}).items():
+            ev_v = np.asarray(p.eval(ev_expr), dtype=float)
+            consts[cname] = float(ev_v) if ev_v.ndim == 0 else _lang.to_nested_floats(ev_v)
             solved[cname] = consts[cname]
 
     streams_spec = sidecar.get("streams", [])
@@ -4504,8 +4521,17 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
         mdata = {k: v for k, v in consts.items()
                  if not _is_callable_val(v) and "." not in k
                  and k not in mod_decls_set and k not in defined_map}
+        raw_seq_rows = data.get(seqn)
+        use_int_seq = (
+            raw_seq_rows is not None
+            and np.asarray(raw_seq_rows).dtype.kind in "iu"
+        )
         for t in range(steps):
-            if dm_ is None:
+            if use_int_seq:
+                arr_t = np.asarray(raw_seq_rows[t], dtype=np.int64)
+                xs_t = (arr_t.reshape(L_) if dm_ is None
+                        else arr_t.reshape(L_, dm_))
+            elif dm_ is None:
                 xs_t = [stream_vals[_elem(seqn, i)][t] for i in range(L_)]
             else:
                 xs_t = [[stream_vals[_elem(seqn, i * dm_ + e)][t]
@@ -4537,53 +4563,66 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
         return report
 
     if "eval" in sidecar:
-        if solved_prog is not None:
-            p2 = solved_prog
-        else:
-            src_ev = _override_top_defs(src, consts)
-            defined_ev = {st.name for st in parse(src_ev) if isinstance(st, N.Def) and st.name}
-            snames_ev = {_stream_decl(s)[0] for s in streams_spec}
-            ev_data = {}
+        call_node = parse_expr(call)
+        src_ev = _override_top_defs(src, consts) if solved_prog is None else src
+        defined_ev = ({st.name for st in parse(src_ev) if isinstance(st, N.Def) and st.name}
+                      if solved_prog is None else set())
+        snames_ev = {_stream_decl(s)[0] for s in streams_spec}
+        ev_data = {}
+        if solved_prog is None:
             for k, v in {**data, **consts}.items():
                 if (k not in snames_ev and k not in defined_ev
                         and "." not in k and not _is_callable_val(v)):
                     ev_data[k] = v
-            p2 = sel.Program(src_ev, data=ev_data, base_dir=str(sel_path.parent))
-            prebaked = {k: sel.program.to_value(v) for k, v in consts.items()
-                        if "." in k and not _is_callable_val(v)}
-            if prebaked:
-                orig_init = p2.ev.store.init
-
-                def _init_with_prebaked(slot, key=None, randomize=False):
-                    if slot.id in prebaked:
-                        p2.ev.store.values[slot.id] = prebaked[slot.id]
-                        return prebaked[slot.id]
-                    return orig_init(slot, key, randomize)
-
-                p2.ev.store.init = _init_with_prebaked
-                p2.ev.store.values.update(prebaked)
-        call_node = parse_expr(call)
-        base_overlay = {}
-        if solved_wit:
-            for wk, wv in solved_wit.items():
-                if "." not in wk and wk not in p2._published:
-                    base_overlay[wk] = wv.fn if hasattr(wv, "fn") else sel.program.to_value(wv)
+        prebaked = ({k: _sel_to_value(v) for k, v in consts.items()
+                     if "." in k and not _is_callable_val(v)}
+                    if solved_prog is None else {})
         err = 0.0
         for t in range(steps):
-            step_bindings = dict(base_overlay)
+            step_raw = {}
             for s in streams_spec:
                 snm, sz = _stream_decl(s)
+                is_int_s = snm in data and np.asarray(data[snm]).dtype.kind in "iu"
                 if sz is None:
-                    step_bindings[snm] = sel.program.to_value(float(stream_vals[snm][t]))
+                    step_raw[snm] = (int(data[snm][t]) if is_int_s
+                                     else float(stream_vals[snm][t]))
                 else:
                     sh = (sz,) if isinstance(sz, int) else tuple(sz)
                     n_el = int(math.prod(sh))
-                    arr = np.array([stream_vals[_elem(snm, e)][t] for e in range(n_el)],
-                                   dtype=float).reshape(sh)
-                    step_bindings[snm] = sel.program.to_value(arr)
-            with sel.values.precision_scope(p2._x64):
-                raw_ans = p2.ev.value(p2.ev.eval(call_node, p2.scope.child(step_bindings)))
-            fv = np.asarray(sel.program.to_python(raw_ans), dtype=float).ravel()
+                    if is_int_s:
+                        step_raw[snm] = np.asarray(data[snm][t], dtype=np.int64).reshape(sh)
+                    else:
+                        step_raw[snm] = np.array(
+                            [stream_vals[_elem(snm, e)][t] for e in range(n_el)],
+                            dtype=float).reshape(sh)
+            if solved_prog is not None:
+                p2 = solved_prog
+                step_bindings = {k: _sel_to_value(v) for k, v in step_raw.items()}
+                if solved_wit:
+                    for wk, wv in solved_wit.items():
+                        if "." not in wk and wk not in p2._published:
+                            step_bindings[wk] = wv.fn if hasattr(wv, "fn") else _sel_to_value(wv)
+                with sel.values.precision_scope(p2._x64):
+                    raw_ans = p2.ev.value(p2.ev.eval(call_node, p2.scope.child(step_bindings)))
+            else:
+                g_streams = {k: v for k, v in step_raw.items() if k not in defined_ev}
+                o_streams = {k: _sel_to_value(v) for k, v in step_raw.items() if k in defined_ev}
+                p2 = sel.Program(src_ev, data={**ev_data, **g_streams},
+                                 base_dir=str(sel_path.parent))
+                if prebaked:
+                    orig_init = p2.ev.store.init
+
+                    def _init_with_prebaked(slot, key=None, randomize=False):
+                        sname = getattr(slot, "name", slot.id)
+                        if sname in prebaked:
+                            p2.ev.store.values[slot.id] = prebaked[sname]
+                            return prebaked[sname]
+                        return orig_init(slot, key, randomize)
+
+                    p2.ev.store.init = _init_with_prebaked
+                with sel.values.precision_scope(p2._x64):
+                    raw_ans = p2.ev.value(p2.ev.eval(call_node, p2.scope.child(o_streams)))
+            fv = np.asarray(_sel_to_python(raw_ans), dtype=float).ravel()
             if len(fv) != len(d.regs):
                 raise Refuse(f"eval '{call}' returned {len(fv)} element(s) in SEL "
                              f"but hardware lowered {len(d.regs)} register(s)")

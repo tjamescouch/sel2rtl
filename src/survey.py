@@ -107,7 +107,7 @@ def build_map(src, fn_name, length, consts, bound=0.01,
     program's own text as SEL's side. Returns the report, or refuses."""
     rng = np.random.default_rng(1)
     if is_tokens or dim is None:
-        xs = rng.integers(0, 4, (3, length)).astype(float)
+        xs = rng.integers(0, 4, (3, length))
         map_spec = {"length": length, "input": seq_param}
         sz = length
     else:

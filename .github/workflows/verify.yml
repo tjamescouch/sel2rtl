@@ -193,10 +193,16 @@ jobs:
           python3 sel2rtl/examples/grid/check_derived.py
           git -C sel2rtl diff --exit-code examples/grid/
 
+      - name: compile and verify every example in sel/examples/files (0 skips)
+        run: python3 sel2rtl/src/check_sel_examples.py --out-dir sel2rtl/out/sel_examples
+        env:
+          SEL2RTL_REQUIRE_ICARUS: "1"
+
       - name: every slice build at full width, three ways (reference, Icarus, owaveform)
         run: |
           owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/src/verify_slice.mjs
           owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/src/verify_slice.mjs grid
+          owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/src/verify_slice.mjs examples
 
       # everything above ran on the pinned checkout's TypeScript; a reader's
       # copy runs on built packages, in plain node. These are packed from the
@@ -216,6 +222,7 @@ jobs:
             node "$f" | cut -c1-200
           done
           node src/verify_slice.mjs grid | cut -c1-200
+          node src/verify_slice.mjs examples | cut -c1-200
 
       - name: clock rate per build (yowasp synth_ecp5 + nextpnr-ecp5, 3 seeds, floors held)
         run: python3 sel2rtl/src/example_fmax.py

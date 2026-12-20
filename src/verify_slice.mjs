@@ -6,6 +6,7 @@
 //
 //   verify_slice.mjs          the builds of every driver but the grid's
 //   verify_slice.mjs grid     examples/grid's, which are built last
+//   verify_slice.mjs examples every .sel file in sel/examples/files (out/sel_examples)
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,17 +39,23 @@ const ELSEWHERE = {
   pend: 'verify_pendulum.mjs',
 };
 
-const grid = process.argv[2] === 'grid';
-const builds = Object.entries(grid ? GRID : CORE);
-const read = (f) => fs.readFileSync(path.join(out, f), 'utf8');
+const mode = process.argv[2] || 'core';
+const targetDir = mode === 'examples' ? path.join(out, 'sel_examples') : out;
+const EXAMPLES = mode === 'examples'
+  ? JSON.parse(fs.readFileSync(path.join(targetDir, 'manifest.json'), 'utf8'))
+  : {};
+const builds = Object.entries(mode === 'grid' ? GRID : mode === 'examples' ? EXAMPLES : CORE);
+const read = (f) => fs.readFileSync(path.join(targetDir, f), 'utf8');
 
-for (const f of fs.readdirSync(out).filter((f) => f.endsWith('_tb.v'))) {
-  const name = f.slice(0, -'_tb.v'.length);
-  if (name in CORE || name in GRID || name in ELSEWHERE) continue;
-  if (!read(f).startsWith('// generated testbench: the RTL vs the integer reference')) continue;
-  const what = `out/${f} is a slice build this script does not verify: list it, or delete a stale one`;
-  if (process.env.CI) throw new Error(what);
-  console.warn(`WARNING: ${what}`);
+if (mode !== 'examples') {
+  for (const f of fs.readdirSync(out).filter((f) => f.endsWith('_tb.v'))) {
+    const name = f.slice(0, -'_tb.v'.length);
+    if (name in CORE || name in GRID || name in ELSEWHERE) continue;
+    if (!read(f).startsWith('// generated testbench: the RTL vs the integer reference')) continue;
+    const what = `out/${f} is a slice build this script does not verify: list it, or delete a stale one`;
+    if (process.env.CI) throw new Error(what);
+    console.warn(`WARNING: ${what}`);
+  }
 }
 
 const checked = [];
