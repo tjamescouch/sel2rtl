@@ -1220,6 +1220,15 @@ def _apply_callable(fn_desc, arg_exprs: list, ctx, where_of: str, ienv, modc,
     raise AssertionError(tag)
 
 
+def _log(x):
+    """log of one value. A softmax weight exp(a) / d is a - log d: its own
+    log, with nothing lost when the weight is too small for the word."""
+    if isinstance(x, Op) and x.kind == "div" and isinstance(x.a, Op) \
+            and x.a.kind == "exp":
+        return Op("sub", x.a.a, Op("log", x.b))
+    return Op("log", x)
+
+
 def _eval_log_density(dist, x_val, where_of: str):
     dtag = dist[0]
     if dtag == "dist_normal":
@@ -1236,7 +1245,7 @@ def _eval_log_density(dist, x_val, where_of: str):
         # Lookup probs at x_val (offset by support[0] if needed)
         idx = x_val if not support or support[0] == 0 else Op("sub", x_val, Op("const", float(support[0])))
         p_sel = _runtime_select_axis0(probs, idx, where_of)
-        return Op("log", p_sel)
+        return _log(p_sel)
     raise Refuse(f"unsupported log density in '{where_of}'")
 
 
@@ -1728,7 +1737,7 @@ def lower(expr, ctx, where_of: str, ienv, modc):
             return _emap(lambda x: Op("sub", Op(ek, x), Op("const", 1.0)), a)
         if fn == "log" and len(expr.args) == 1:
             a = lower(expr.args[0], ctx, where_of, ienv, modc)
-            return _emap(lambda x: Op("log", x), a)
+            return _emap(_log, a)
         if fn == "log1p" and len(expr.args) == 1:
             a = lower(expr.args[0], ctx, where_of, ienv, modc)
             return _emap(lambda x: Op("log", Op("add", Op("const", 1.0), x)), a)
