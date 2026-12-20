@@ -71,7 +71,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y iverilog yosys
 
       - name: Install sel, editable so the checks find its examples in the checkout
-        run: pip install -e ./sel z3-solver yowasp-yosys yowasp-nextpnr-ecp5
+        run: pip install -e ./sel pillow z3-solver yowasp-yosys yowasp-nextpnr-ecp5
 
       - name: Install owaveform (generates the parser)
         run: cd owaveform && pnpm install --frozen-lockfile
