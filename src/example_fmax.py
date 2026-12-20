@@ -19,6 +19,10 @@ a NUMBER on that, per build, and CI holds it:
     counted more blocks than the part has; any other failure stops the
     run, and so does a build held on another part than its floor's.
 
+The grid price builds are also placed without multiplier blocks (synth_ecp5
+-nodsp), which is how all three fit the 25F and go on the board
+(boards/icesugar-pro/prices). Those figures go under "fpga_logic".
+
 Each build's floor is committed below, set 15-35% under the median
 measured on 2026-12-18 (observed seed-to-seed spread: 1-4 MHz on most
 builds, ~15% of the figure on the smallest); CI fails when the median
@@ -77,6 +81,12 @@ FLOORS = {
     "dcflow5": (50, "85F-8"), "dispatch14": (19, "25F-6"),
     "lmp5": (13, "85F-8"), "lmp14": (12, "85F-8"),
 }
+
+# the same on the 25F-6 with every multiplier built from logic cells. The
+# board runs these at 10 MHz and asks for 15% to spare, so no floor may be
+# under 11.5. Medians measured 2026-12-20 with yosys 0.72 and nextpnr
+# 0.11.1: 27.82, 14.44 and 13.90.
+LOGIC_FLOORS = {"dispatch14": 21, "lmp5": 11.5, "lmp14": 11.5}
 
 
 def _tool(name: str) -> str:
@@ -139,11 +149,12 @@ def _util(log: str) -> dict:
     return u
 
 
-def pnr(build: str, seeds: list[int]) -> dict:
+def pnr(build: str, seeds: list[int], logic: bool = False) -> dict:
     """synth once, place-and-route per part and seed; returns the
-    report's "fpga" value."""
+    report's "fpga" value, or "fpga_logic" with no multiplier blocks."""
+    nodsp = " -nodsp" if logic else ""
     verilog = (OUT / f"{build}.v").read_text()
-    result = {"toolchain": "yowasp yosys synth_ecp5 + nextpnr-ecp5",
+    result = {"toolchain": f"yowasp yosys synth_ecp5{nodsp} + nextpnr-ecp5",
               "harness": "register-to-register (shift-register inputs, "
                          "registered xor-reduced output)",
               "parts": {}}
@@ -152,11 +163,12 @@ def pnr(build: str, seeds: list[int]) -> dict:
         (tdp / "h.v").write_text(harness(verilog, build))
         r = subprocess.run(
             [_tool("yowasp-yosys"), "-q", "-p",
-             "read_verilog h.v; synth_ecp5 -top fmax_top -json h.json"],
+             f"read_verilog h.v; synth_ecp5{nodsp} -top fmax_top "
+             "-json h.json"],
             cwd=td, capture_output=True, text=True)
         if r.returncode:
             raise SystemExit(f"yosys failed on {build}:\n{r.stderr[-2000:]}")
-        for args, label in PARTS:
+        for args, label in PARTS[:1] if logic else PARTS:
             mhz, util = [], {}
             fits = True
 
@@ -202,6 +214,8 @@ def pnr(build: str, seeds: list[int]) -> dict:
                 entry["fits"] = False
                 entry["reason"] = _over(util)
             result["parts"][label] = entry
+    if logic:
+        return result
     # the held figure: 25F when it fits, else the 85F -- by name
     p25 = result["parts"]["25F-6"]
     held_part = "25F-6" if p25.get("fits", True) else "85F-8"
@@ -211,6 +225,28 @@ def pnr(build: str, seeds: list[int]) -> dict:
                       "floor_mhz": FLOORS[build][0],
                       "floor_part": FLOORS[build][1]}
     return result
+
+
+def hold_logic(build: str, fpga: dict, quick: bool) -> list[str]:
+    """Report a build without multiplier blocks; what it fails, if anything."""
+    e = fpga["parts"]["25F-6"]
+    rep_path = OUT / f"{build}_report.json"
+    rep = json.loads(rep_path.read_text())
+    rep["fpga_logic"] = fpga
+    rep_path.write_text(json.dumps(rep, indent=1) + "\n")
+    if not e.get("fits", True):
+        return [f"{build}: does not fit the 25F without multiplier blocks: "
+                f"{e['reason']}"]
+    print(f"{build:14s} 25F-6, no multiplier blocks: {e['median_mhz']:7.2f} "
+          f"MHz (seeds {e['mhz_per_seed']}), {e['mult18']} MULT18X18D, "
+          f"{e['luts']} LUT, {e['ffs']} FF")
+    failed = []
+    if e["mult18"]:
+        failed.append(f"{build}: {e['mult18']} multiplier blocks under -nodsp")
+    if not quick and e["median_mhz"] < LOGIC_FLOORS[build]:
+        failed.append(f"{build}: median {e['median_mhz']} MHz without "
+                      f"multiplier blocks is under {LOGIC_FLOORS[build]} MHz")
+    return failed
 
 
 def main() -> None:
@@ -226,7 +262,9 @@ def main() -> None:
         _tool(tool)
     with ThreadPoolExecutor(
             max(1, min(6, (os.cpu_count() or 1) // len(seeds)))) as pool:
-        placed = list(pool.map(lambda b: pnr(b, seeds), BUILDS))
+        placed = pool.map(lambda b: pnr(b, seeds), BUILDS)
+        logic = pool.map(lambda b: pnr(b, seeds, logic=True), LOGIC_FLOORS)
+        placed, logic = list(placed), dict(zip(LOGIC_FLOORS, logic))
     for build, fpga in zip(BUILDS, placed):
         for label, e in fpga["parts"].items():
             if e.get("fits", True):
@@ -254,6 +292,8 @@ def main() -> None:
                     f"{build}: median {held['median_mhz']} MHz on "
                     f"{held['part']} is under the committed floor "
                     f"{held['floor_mhz']} MHz")
+    for build, fpga in logic.items():
+        failures += hold_logic(build, fpga, quick)
     if not quick:
         reports = {b: json.loads((OUT / f"{b}_report.json").read_text())
                    for b in BUILDS}

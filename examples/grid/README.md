@@ -235,3 +235,8 @@ committed MHz floors enforced in CI by `src/example_fmax.py`:
 `MULT18X18D`), while DSP-mapped 24-bit `dcflow5` (`67.82 MHz`, `50 MHz`
 floor), `lmp5` (`17.31 MHz`, `13 MHz` floor), and `lmp14` (`16.32 MHz`,
 `12 MHz` floor) hold their floors on `85F-8`.
+
+With multipliers built from logic cells (`synth_ecp5 -nodsp`) all three price
+builds fit the `25F-6`, and `example_fmax.py` holds that too. That is the form
+[`boards/icesugar-pro/prices/`](../../boards/icesugar-pro/prices/README.md)
+puts behind a serial port.

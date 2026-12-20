@@ -5,6 +5,8 @@ MLP, Q5.11 fixed point, solved in SEL) wrapped for the Muse Lab
 iCESugar-Pro (ECP5 LFE5U-25F): UART in, UART out, one inference per
 packet, over the same USB-C cable that flashes the board.
 
+The grid price solvers go on the same board: see [`prices/`](prices/README.md).
+
 ## Protocol (115200 8N1, iCELink CDC serial)
 
 - host -> fpga: 64 bytes, 16 little-endian int32 Q5.11 words
