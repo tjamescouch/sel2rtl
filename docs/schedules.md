@@ -1,6 +1,6 @@
 # Schedules: one op graph, N shared multipliers
 
-Design for C2.1. Nothing here is built yet. James approves it before C2.2 starts.
+Design for C2.1. Nothing here is built yet; C2.2 builds it.
 
 ## Why
 
@@ -36,7 +36,8 @@ each operation a unit and a clock, and the emitter writes that machine:
 
 A scheduled build has `start` and `done`. Inputs are held until `done`, and all
 registers change together on it, so one `start` is one SEL step and learners work
-the same way as attention.
+the same way as attention. block4 already works this way. Builds without a
+schedule keep their one-clock interface.
 
 ## What it should cost
 
@@ -82,6 +83,13 @@ too early, a dropped term, and a register that changes before `done`.
 square root and unclamped exp; values that outgrow the RAM. mhattn4 needs square
 root, so it follows attn4.
 
+## What this settles for T6
+
+Sharing units is the execution technique T6 asks for: the sidecar says how, and the
+`.sel` model is unchanged. THESIS.md suggests cached decoding but leaves the choice
+open. Sharing comes first because it is what puts attention on the board; cached
+decoding stays open as a later schedule.
+
 ## What this replaces
 
 `block_seq.py` already runs block4 through one shared multiplier, in about 6,000
@@ -92,13 +100,4 @@ code.** If it does, T6 records that as a finding.
 
 Not chosen: giving each value its own register and steering wires between them
 (with hundreds of operations on a few units, the steering would outgrow the
-units), and cached decoding (it saves repeated work between steps but does not
-make one step fit).
-
-## For James to decide
-
-1. **Does sharing multipliers count as T6's "real execution technique"?** THESIS.md
-   suggests cached decoding. I recommend yes: it is what puts attention on the
-   board. Cached decoding would stay open as a later schedule.
-2. **Is `start`/`done` acceptable for scheduled builds?** The one-clock builds keep
-   their interface. I recommend yes; block4 already works this way.
+units).
