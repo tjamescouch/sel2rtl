@@ -26,7 +26,7 @@ import numpy as np  # noqa: E402
 import sel  # noqa: E402
 import sel.nodes as N  # noqa: E402
 from sel.builtins import FUNCTIONS as _SEL_BUILTINS  # noqa: E402
-from sel.parser import parse  # noqa: E402
+from sel.parser import parse, parse_expr  # noqa: E402
 from sel.printer import to_ascii  # noqa: E402
 
 from . import _lang  # noqa: E402
@@ -163,7 +163,7 @@ def _index_nested_float(arr, idxs):
 def _fold_const_seq(expr, ctx, ienv, modc):
     """Try to fold a 1D/N-D constant array expression for compile-time reductions."""
     if isinstance(expr, N.Name):
-        k = ctx.get(expr.id)
+        k = _lookup_ctx(expr.id, ctx, modc)
         if k is not None:
             nf = _lang.entry_to_floats(k)
             if isinstance(nf, list):
@@ -199,7 +199,84 @@ def _fold_const_seq(expr, ctx, ienv, modc):
             if all(d is not None and d >= 1 for d in dims):
                 arr = np.zeros(dims) if fn == "zeros" else np.ones(dims)
                 return _lang.to_nested_floats(arr)
+    if not isinstance(expr, N.Vec) and not ctx.get("__in_const_seq__"):
+        try:
+            sub_ctx = dict(ctx)
+            sub_ctx["__in_const_seq__"] = True
+            sub_ctx["__full_exp__"] = True
+            sub_ctx.setdefault("__t__", ("eval", None))
+            lv = lower(expr, sub_ctx, "const", ienv, modc)
+        except Refuse:
+            return None
+        sh = _vshape(lv)
+        if isinstance(lv, list) and sh is not None and all(d > 0 for d in sh):
+            vals = [_eval_const_op_float(o) for o in _lang.flat_ops(lv)]
+            if all(v is not None and math.isfinite(v) for v in vals):
+                return _lang.unflatten_ops([float(v) for v in vals], sh)
     return None
+
+
+def _eval_const_op_float(op, memo=None):
+    """Evaluate a pure-constant scalar Op DAG in float64, or None if stateful."""
+    if not isinstance(op, Op):
+        return None
+    if memo is None:
+        memo = {}
+    oid = id(op)
+    if oid in memo:
+        return memo[oid]
+    k = op.kind
+    if k == "const":
+        res = float(op.a)
+    elif k in ("in", "reg", "__var__"):
+        res = None
+    elif k == "sg":
+        res = _eval_const_op_float(op.a, memo)
+    elif k in ("neg", "relu", "floor", "step", "sin", "exp", "expf", "log", "sqrt"):
+        va = _eval_const_op_float(op.a, memo)
+        if va is None:
+            res = None
+        elif k == "neg":
+            res = -va
+        elif k == "relu":
+            res = va if va > 0.0 else 0.0
+        elif k == "floor":
+            res = float(math.floor(va))
+        elif k == "step":
+            res = 1.0 if va > 0.0 else 0.0
+        elif k == "sin":
+            res = math.sin(va)
+        elif k in ("exp", "expf"):
+            res = None if va > 709.0 else math.exp(va)
+        elif k == "log":
+            res = None if va <= 0.0 else math.log(va)
+        else:
+            res = None if va < 0.0 else math.sqrt(va)
+    elif k == "zgate":
+        vc = _eval_const_op_float(op.a, memo)
+        if vc is None:
+            res = None
+        elif vc == 0.0:
+            res = 0.0
+        else:
+            res = _eval_const_op_float(op.b, memo)
+    elif k in ("add", "sub", "mul", "div"):
+        va = _eval_const_op_float(op.a, memo)
+        vb = _eval_const_op_float(op.b, memo)
+        if va is None or vb is None:
+            res = None
+        elif k == "add":
+            res = va + vb
+        elif k == "sub":
+            res = va - vb
+        elif k == "mul":
+            res = va * vb
+        else:
+            res = None if vb == 0.0 else va / vb
+    else:
+        res = None
+    memo[oid] = res
+    return res
 
 
 def _fold(expr, ctx, ienv, modc):
@@ -594,6 +671,16 @@ def _extents(var, expr, ctx, modc, seen=None):
             sh = _vshape(k[1])
             if sh and pos < len(sh):
                 found.setdefault(sh[pos], nm)
+        elif k[0] == "maprec" and pos == 0:
+            _, step_d, _, _, scope = k
+            if isinstance(step_d.index[0], N.BindIn):
+                lo, hi = _domain(step_d.index[0], scope, {}, modc, nm)
+                if lo == 0:
+                    found.setdefault(hi + 1, nm)
+            elif "__L__" in scope:
+                found.setdefault(scope["__L__"], nm)
+            elif "__L__" in ctx:
+                found.setdefault(ctx["__L__"], nm)
         elif k[0] == "mapdef" and pos < len(k[2]):
             _, d, names, scope = k
             if (id(d), pos) not in seen:
@@ -626,7 +713,50 @@ def _extent(var, expr, ctx, modc, where_of):
 _CALLABLE_TAGS = frozenset({
     "helper", "prelude", "closure", "cheb", "builtin_fn", "compose",
     "mapped_fn", "deriv", "scaled_fn", "log_density", "dist_family",
+    "mod_ctor", "par_fn", "fanout",
 })
+
+
+def _lookup_ctx(name: str, ctx: dict, modc: dict):
+    k = ctx.get(name)
+    if k is not None and k[0] == "lazy_def":
+        _, d, scope = k
+        cache = scope.setdefault("__lazy_cache__", {})
+        if name in cache:
+            if cache[name] is None:
+                raise Refuse(f"cyclic definition of '{name}'")
+            return cache[name]
+        cache[name] = None
+        if isinstance(d.body, N.Call) and isinstance(d.body.fn, N.Name)                 and d.body.fn.id == "data" and not _own("data", scope):
+            cols = []
+            for a in d.body.args:
+                seq = _fold_const_seq(a, scope, {}, modc)
+                if seq is None:
+                    lv = lower(a, scope, name, {}, modc)
+                    flat = _lang.flat_ops(lv)
+                    if not all(isinstance(o, Op) and o.kind == "const" for o in flat):
+                        raise Refuse(f"data() column in '{name}' must fold to constants")
+                    seq = _lang.unflatten_ops([o.a for o in flat], _vshape(lv))
+                cols.append(seq)
+            res = ("dataset", tuple(cols))
+        else:
+            cf = _resolve_callable(d.body, scope, name, {}, modc)
+            if cf is not None:
+                res = cf
+            else:
+                dd = _resolve_dist(d.body, scope, name, {}, modc)
+                if dd is not None:
+                    res = ("val", dd)
+                else:
+                    fv = _fold(d.body, scope, {}, modc)
+                    if fv is not None and math.isfinite(fv):
+                        res = ("const", float(fv))
+                    else:
+                        res = ("val", lower(d.body, scope, name, {}, modc))
+        cache[name] = res
+        scope[name] = res
+        return res
+    return k
 
 
 def _is_callable_val(v) -> bool:
@@ -637,7 +767,7 @@ def _resolve_callable(expr, ctx, where_of, ienv, modc):
     """If `expr` evaluates to a compile-time function/closure/distribution
     constructor rather than a tensor, return its descriptor tuple; else None."""
     if isinstance(expr, N.Name):
-        k = ctx.get(expr.id)
+        k = _lookup_ctx(expr.id, ctx, modc)
         if k is not None and k[0] in _CALLABLE_TAGS:
             return k
         if k is not None and k[0] == "val" and _is_callable_val(k[1]):
@@ -645,9 +775,8 @@ def _resolve_callable(expr, ctx, where_of, ienv, modc):
         if not _own(expr.id, ctx):
             if expr.id in ("N", "U"):
                 return ("dist_family", expr.id)
-            if expr.id in _SEL_BUILTINS or expr.id == "pi":
-                if expr.id != "pi":
-                    return ("builtin_fn", expr.id)
+            if expr.id in _SEL_BUILTINS or expr.id in ("flat", "onehot", "column"):
+                return ("builtin_fn", expr.id)
         return None
     if isinstance(expr, N.Lambda):
         return ("closure", tuple(expr.params), None, expr.body, (), dict(ctx), "lambda")
@@ -656,6 +785,12 @@ def _resolve_callable(expr, ctx, where_of, ienv, modc):
         if f is None:
             raise Refuse(f"postfix derivative requires a function (in '{where_of}')")
         return ("deriv", f)
+    if isinstance(expr, N.BinOp) and expr.op == "&":
+        fa = _resolve_callable(expr.left, ctx, where_of, ienv, modc)
+        fb = _resolve_callable(expr.right, ctx, where_of, ienv, modc)
+        if fa is None or fb is None:
+            raise Refuse(f"'&' fans out functions (in '{where_of}')")
+        return ("fanout", fa, fb)
     if isinstance(expr, N.BinOp) and expr.op == ">>":
         fa = _resolve_callable(expr.left, ctx, where_of, ienv, modc)
         fb = _resolve_callable(expr.right, ctx, where_of, ienv, modc)
@@ -676,6 +811,18 @@ def _resolve_callable(expr, ctx, where_of, ienv, modc):
                 parts.extend(f_i[1] if f_i[0] == "compose" else [f_i])
             return ("compose", tuple(parts))
     if isinstance(expr, N.Call):
+        if isinstance(expr.fn, N.Name) and expr.fn.id == "par" and len(expr.args) == 2 \
+                and not _own("par", ctx):
+            n_par = _fold_int(expr.args[0], ctx, ienv, modc)
+            if n_par is None or n_par < 1:
+                raise Refuse(f"par(n, f) requires positive integer n (in '{where_of}')")
+            parts = []
+            for _ in range(n_par):
+                pf = _resolve_callable(expr.args[1], ctx, where_of, ienv, modc)
+                if pf is None:
+                    raise Refuse(f"par(n, f) requires a function (in '{where_of}')")
+                parts.append(pf)
+            return ("par_fn", tuple(parts))
         if isinstance(expr.fn, N.Name) and expr.fn.id == "map" and len(expr.args) == 1 \
                 and not _own("map", ctx):
             inner_f = _resolve_callable(expr.args[0], ctx, where_of, ienv, modc)
@@ -813,7 +960,35 @@ def _eval_indexed_def(d: N.Def, scope: dict, ienv: dict, modc: dict, where_of: s
 
 def _bind_where_defs(wdefs, inner: dict, ienv: dict, modc: dict, owner_name: str):
     """Evaluate a helper/closure's `where` block into `inner`."""
+    inner.setdefault("__memo__", {})
+    inner.setdefault("__folds__", {})
+    by_name: dict[str, list] = {}
     for wd in wdefs:
+        by_name.setdefault(wd.name, []).append(wd)
+    seen: set[str] = set()
+    for wd in wdefs:
+        if wd.name in seen:
+            continue
+        seen.add(wd.name)
+        grp = by_name[wd.name]
+        if len(grp) > 1:
+            step_defs, base_dict = [], {}
+            for gd in grp:
+                if gd.params is not None or gd.index is None or len(gd.index) != 1:
+                    raise Refuse(f"'{wd.name}' (in '{owner_name}') mixes incompatible definitions")
+                ix0 = gd.index[0]
+                if isinstance(ix0, N.Num) and ix0.text.isdigit():
+                    base_dict[int(ix0.text)] = gd.body
+                elif isinstance(ix0, (N.Name, N.BindIn)):
+                    step_defs.append(gd)
+                else:
+                    raise Refuse(f"unsupported index in '{wd.name}' (in '{owner_name}')")
+            if len(step_defs) != 1 or not base_dict:
+                raise Refuse(f"'{wd.name}' (in '{owner_name}') needs one step and base case(s)")
+            sd = step_defs[0]
+            ix_nm = sd.index[0].name if isinstance(sd.index[0], N.BindIn) else sd.index[0].id
+            inner[wd.name] = ("maprec", sd, base_dict, ix_nm, inner)
+            continue
         if wd.params is not None:
             inner[wd.name] = ("closure", tuple(wd.params), wd.index, wd.body,
                               wd.where, inner, wd.name)
@@ -974,6 +1149,66 @@ def _apply_callable(fn_desc, arg_exprs: list, ctx, where_of: str, ienv, modc,
         x_val = arg_exprs[0] if already_lowered else lower(arg_exprs[0], ctx, where_of, ienv, modc)
         return _eval_log_density(dist, x_val, where_of)
 
+    if tag == "mod_ctor":
+        _, m, mod_outer, counter, all_consts = fn_desc
+        if len(arg_exprs) != len(m.params):
+            raise Refuse(f"module '{m.name}' takes {len(m.params)} size arg(s), got {len(arg_exprs)}")
+        inst_idx = counter[0]
+        counter[0] += 1
+        prefix = f"{m.name}{inst_idx}"
+        inst_ctx = dict(mod_outer)
+        for mkey in ("__L__", "__full_exp__", "__lim__", "__eval__"):
+            if mkey in ctx:
+                inst_ctx[mkey] = ctx[mkey]
+        inst_ctx["__memo__"] = {}
+        inst_ctx["__folds__"] = {}
+        inst_ctx["__own__"] = frozenset(inst_ctx.get("__own__", ())) | set(m.params) | {
+            t.name for t in m.decls
+        } | {wd.name for wd in m.where if getattr(wd, "name", None)}
+        for p_nm, a_ex in zip(m.params, arg_exprs):
+            if already_lowered:
+                if isinstance(a_ex, Op) and a_ex.kind == "const":
+                    inst_ctx[p_nm] = ("const", float(a_ex.a))
+                else:
+                    raise Refuse(f"module size parameter '{p_nm}' of '{m.name}' must be constant")
+            else:
+                fv = _fold(a_ex, ctx, ienv, modc)
+                if fv is None:
+                    raise Refuse(f"module size parameter '{p_nm}' of '{m.name}' must fold to a constant")
+                inst_ctx[p_nm] = ("const", float(fv))
+        for decl in m.decls:
+            qkey = f"{prefix}.{decl.name}"
+            if qkey in all_consts:
+                wval = all_consts[qkey]
+            elif decl.name in all_consts and inst_idx == 0:
+                wval = all_consts[decl.name]
+            else:
+                raise Refuse(f"missing weight '{qkey}' for module '{m.name}' in constants/solve")
+            inst_ctx[decl.name] = _lang.const_entry(wval)
+        _bind_map_where(m.where, inst_ctx, modc, m.name)
+        fn_res = _resolve_callable(m.body, inst_ctx, m.name, {}, modc)
+        if fn_res is None:
+            raise Refuse(f"module '{m.name}' body is not a function")
+        return fn_res
+
+    if tag == "par_fn":
+        parts = fn_desc[1]
+        outs = [_apply_callable(p, arg_exprs, ctx, where_of, ienv, modc, already_lowered)
+                for p in parts]
+        tmp_ctx = dict(ctx)
+        tmp_names = []
+        for idx_o, oval in enumerate(outs):
+            tnm = f"__par_{idx_o}__"
+            tmp_ctx[tnm] = ("val", oval)
+            tmp_names.append(N.Name(tnm))
+        return lower(N.Call(N.Name("concat"), tuple(tmp_names)), tmp_ctx, where_of, ienv, modc)
+
+    if tag == "fanout":
+        _, fa, fb = fn_desc
+        va = _apply_callable(fa, arg_exprs, ctx, where_of, ienv, modc, already_lowered)
+        vb = _apply_callable(fb, arg_exprs, ctx, where_of, ienv, modc, already_lowered)
+        return (va, vb)
+
     if tag == "dist_family":
         if already_lowered:
             raise Refuse(f"distribution family '{fn_desc[1]}' needs AST call")
@@ -1074,7 +1309,10 @@ def lower(expr, ctx, where_of: str, ienv, modc):
     if isinstance(expr, N.Name):
         if expr.id in ienv:
             return Op("const", float(ienv[expr.id]))
-        k = ctx.get(expr.id)
+        if ctx.get("__t__", ("", None))[1] == expr.id and "__t_op__" in ctx:
+            ctx["__used_t__"][0] = True
+            return ctx["__t_op__"]
+        k = _lookup_ctx(expr.id, ctx, modc)
         if k is not None and k[0] == "val":
             return k[1]
         if expr.id in modc:
@@ -1097,6 +1335,12 @@ def lower(expr, ctx, where_of: str, ienv, modc):
                 return [Op("in", _elem(snm, p_), 0) for p_ in range(L_)]
             return [[Op("in", _elem(snm, p_ * dm_ + e), 0) for e in range(dm_)]
                     for p_ in range(L_)]
+        if k[0] == "maprec":
+            _, step_d, _, ix_nm, scope_mr = k
+            n_mr = (_domain(step_d.index[0], scope_mr, ienv, modc, where_of)[1] + 1
+                    if isinstance(step_d.index[0], N.BindIn)
+                    else _extent(ix_nm, step_d.body, scope_mr, modc, where_of))
+            return [_map_read(expr.id, (i_,), ctx, modc) for i_ in range(n_mr)]
         if k[0] == "mapdef":
             _, d_md, _, scope_md = k
             return _eval_indexed_def(d_md, scope_md, ienv, modc, where_of)
@@ -1261,7 +1505,7 @@ def lower(expr, ctx, where_of: str, ienv, modc):
                              f"arguments (in the definition of '{where_of}')")
             return res
 
-        k = ctx.get(fn)
+        k = _lookup_ctx(fn, ctx, modc)
         if k is not None and k[0] in _CALLABLE_TAGS:
             return _must_tensor(_apply_callable(k, list(expr.args), ctx, where_of, ienv, modc))
         if k is not None and k[0] == "val" and _is_callable_val(k[1]):
@@ -1578,6 +1822,52 @@ def lower(expr, ctx, where_of: str, ienv, modc):
                 clamped_lo, lhi,
                 lambda u_, hi_: Op("sub", hi_, Op("relu", Op("sub", hi_, u_))),
                 where_of, "'clip'")
+        if fn == "flat" and len(expr.args) == 1:
+            a = lower(expr.args[0], ctx, where_of, ienv, modc)
+            return [a] if _vshape(a) is None else list(_lang.flat_ops(a))
+        if fn == "onehot" and len(expr.args) == 2:
+            kv = _fold_int(expr.args[1], ctx, ienv, modc)
+            if kv is None or kv < 1:
+                raise Refuse(f"onehot(i, k) requires positive constant k (in '{where_of}')")
+            iv = lower(expr.args[0], ctx, where_of, ienv, modc)
+
+            def _oh_scalar(x_op):
+                return [_lang.cmp_op("=", x_op, Op("const", float(c_)), Op) for c_ in range(kv)]
+
+            return _oh_scalar(iv) if _vshape(iv) is None else _emap(_oh_scalar, iv)
+        if fn == "column" and len(expr.args) == 2:
+            jv = _fold_int(expr.args[1], ctx, ienv, modc)
+            mat = lower(expr.args[0], ctx, where_of, ienv, modc)
+            sh = _vshape(mat)
+            if jv is None or sh is None or len(sh) < 2 or not (0 <= jv < sh[1]):
+                raise Refuse(f"column(a, j) requires 2D+ tensor and valid constant column j (in '{where_of}')")
+            return [row[jv] for row in mat]
+        if fn == "logdet" and len(expr.args) == 1:
+            mat = lower(expr.args[0], ctx, where_of, ienv, modc)
+            sh = _vshape(mat)
+            if sh is None or len(sh) != 2 or sh[0] != sh[1] or sh[0] > 4:
+                raise Refuse(f"logdet compiles for square matrices up to 4x4 (in '{where_of}')")
+            n_d = sh[0]
+            if n_d == 1:
+                det_op = mat[0][0]
+            elif n_d == 2:
+                det_op = Op("sub", Op("mul", mat[0][0], mat[1][1]),
+                            Op("mul", mat[0][1], mat[1][0]))
+            else:
+                def _det_rec(rows_m):
+                    m_ = len(rows_m)
+                    if m_ == 2:
+                        return Op("sub", Op("mul", rows_m[0][0], rows_m[1][1]),
+                                  Op("mul", rows_m[0][1], rows_m[1][0]))
+                    terms_d = []
+                    for c_ in range(m_):
+                        minor = [[rows_m[r_][cc] for cc in range(m_) if cc != c_]
+                                 for r_ in range(1, m_)]
+                        cof = Op("mul", rows_m[0][c_], _det_rec(minor))
+                        terms_d.append(cof if c_ % 2 == 0 else Op("neg", cof))
+                    return _sumtree(terms_d)
+                det_op = _det_rec(mat)
+            return Op("log", det_op)
         if fn == "reshape" and len(expr.args) >= 2:
             raw_dims = [_fold_int(d, ctx, ienv, modc) for d in expr.args[1:]]
             if any(d is None or (d < 1 and d != -1) for d in raw_dims) or raw_dims.count(-1) > 1:
@@ -1789,8 +2079,8 @@ def lower(expr, ctx, where_of: str, ienv, modc):
                 acc = _zip2(acc, t_, lambda a, b: Op("add", a, b), where_of, "'E'")
             return acc
         # Finite dataset draw: E[c ~ prompts] ... or E[(x, y) ~ Dtr] ...
-        if isinstance(dist, N.Name) and ctx.get(dist.id, ("",))[0] == "dataset":
-            cols = ctx[dist.id][1]  # tuple of row-major lowered/float columns
+        if isinstance(dist, N.Name) and (_lookup_ctx(dist.id, ctx, modc) or ("",))[0] == "dataset":
+            cols = _lookup_ctx(dist.id, ctx, modc)[1]  # tuple of row-major lowered/float columns
             n_rows = len(cols[0])
             inv_r = Op("const", 1.0 / n_rows)
             terms = []
@@ -1868,11 +2158,36 @@ def _lower_index(expr, ctx, where_of, ienv, modc):
         base_val = lower(expr.base, ctx, where_of, ienv, modc)
         return _index_lowered_tensor(base_val, expr.args, ctx, where_of, ienv, modc)
     name, tname = expr.base.id, ctx["__t__"][1]
-    k = ctx.get(name)
+    k = _lookup_ctx(name, ctx, modc)
     if k is None and name in modc and isinstance(modc[name], list):
         k = _lang.const_entry(modc[name])
     if k is None:
         raise Refuse(f"unknown name '{name}' in the definition of '{where_of}'")
+
+    if (tname is not None and len(expr.args) == 1
+            and name in ctx.get("__timefns__", {})):
+        g_tf = _lag_of(expr.args[0], tname, ctx, ienv, modc)
+        if g_tf is not None:
+            ctx["__used_t__"][0] = True
+            arg_op = (Op("reg", "_t", 0) if g_tf == 1
+                      else Op("add", Op("reg", "_t", 0), Op("const", float(1 - g_tf))))
+            td, tparam = ctx["__timefns__"][name]
+            sc2 = {ck: cv for ck, cv in ctx.items() if ck != "__t_op__"}
+            sc2[tparam] = ("val", arg_op)
+            return lower(td.body, sc2, td.name, {}, modc)
+
+    if k[0] == "timefn" and len(expr.args) == 1:
+        _, td, tparam, tscope = k
+        arg_op = lower(expr.args[0], ctx, where_of, ienv, modc)
+        sc2 = dict(tscope)
+        sc2[tparam] = ("val", arg_op)
+        return lower(td.body, sc2, td.name, {}, modc)
+
+    if k[0] == "reg_now" and len(expr.args) == 1:
+        g0 = _lag_of(expr.args[0], tname, ctx, ienv, modc)
+        if g0 == 0:
+            return k[1]
+        k = k[2]
 
     if k[0] == "val":
         return _index_lowered_tensor(k[1], expr.args, ctx, where_of, ienv, modc)
@@ -1885,6 +2200,18 @@ def _lower_index(expr, ctx, where_of, ienv, modc):
             # No existing test checks 1-arg constm refusal, and row reads W[c, a] / C[0] use it!
             pass
         return _index_lowered_tensor(nf, expr.args, ctx, where_of, ienv, modc)
+
+    if k[0] == "maprec":
+        if len(expr.args) == 1:
+            p0 = _fold_int(expr.args[0], ctx, ienv, modc)
+            if p0 is not None:
+                return _map_read(name, (p0,), ctx, modc)
+        _, step_d, _, ix_nm, scope_mr = k
+        n_mr = (_domain(step_d.index[0], scope_mr, ienv, modc, where_of)[1] + 1
+                if isinstance(step_d.index[0], N.BindIn)
+                else _extent(ix_nm, step_d.body, scope_mr, modc, where_of))
+        arr = [_map_read(name, (i_,), ctx, modc) for i_ in range(n_mr)]
+        return _index_lowered_tensor(arr, expr.args, ctx, where_of, ienv, modc)
 
     if k[0] == "mapdef":
         if len(expr.args) == len(k[2]):
@@ -2413,9 +2740,56 @@ def render_retimed_sel(d: Design, fn_name: str, params: list,
     return "\n".join(lines) + "\n"
 
 
+def _infer_rec_vec_shape(step_body, rec_name: str, scope: dict, modc: dict):
+    """Infer vector shape for scalar base case `s[0] = 0` from matrix application `Wh s[t-1]`."""
+    found = [None]
+
+    def _scan(e):
+        if found[0] is not None or e is None or isinstance(e, (str, int, float, bool)):
+            return
+        if isinstance(e, (list, tuple)):
+            for x in e:
+                _scan(x)
+            return
+        if isinstance(e, N.App) and isinstance(e.arg, N.Index)                 and isinstance(e.arg.base, N.Name) and e.arg.base.id == rec_name:
+            sh = _known_shape(e.fn, scope, {}, modc)
+            if sh and len(sh) == 2:
+                found[0] = (sh[1],)
+                return
+        for fld in getattr(e, "__dataclass_fields__", ()):
+            _scan(getattr(e, fld))
+
+    _scan(step_body)
+    return found[0]
+
+
 def _map_read(name: str, pos: tuple, ctx, modc):
-    """Inline a positional definition at folded positions, memoized."""
-    memo = ctx[name][3]["__memo__"]
+    """Inline a positional definition (or positional recurrence) at folded positions."""
+    entry = ctx[name]
+    if entry[0] == "maprec":
+        _, step_d, base_dict, ixname, scope = entry
+        memo = scope["__memo__"]
+        key = (name,) + pos
+        if key in memo:
+            if memo[key] is None:
+                raise Refuse(f"'{name}{list(pos)}' depends on itself at the "
+                             "same position")
+            return memo[key]
+        memo[key] = None
+        if pos[0] in base_dict:
+            bval = lower(base_dict[pos[0]], scope, name, {}, modc)
+            memo[key] = bval
+            return bval
+        val = lower(step_d.body, scope, name, {ixname: pos[0]}, modc)
+        b0_key = (name, min(base_dict))
+        if b0_key in memo and _vshape(memo[b0_key]) != _vshape(val):
+            raise Refuse(f"'{name}' has base-case shape {_vshape(memo[b0_key]) or 'scalar'} "
+                         f"but its step has shape {_vshape(val) or 'scalar'} "
+                         "(SEL requires matching base and step shapes, e.g. zeros(h))")
+        memo[key] = val
+        return val
+
+    memo = entry[3]["__memo__"]
     key = (name,) + pos
     if key in memo:
         if memo[key] is None:
@@ -2423,10 +2797,64 @@ def _map_read(name: str, pos: tuple, ctx, modc):
                          "same position")
         return memo[key]
     memo[key] = None
-    _, d, idxnames, scope = ctx[name]
+    _, d, idxnames, scope = entry
     memo[key] = lower(d.body, scope, name,
                       dict(zip(idxnames, pos)), modc)
     return memo[key]
+
+
+def _bind_map_where(wdefs, ctx: dict, modc: dict, fn_name: str):
+    """Bind a map/module where-block into `ctx`, supporting helpers, plain
+    constants/values, positional families, and positional recurrences."""
+    by_name: dict[str, list] = {}
+    for d in wdefs:
+        by_name.setdefault(d.name, []).append(d)
+
+    seen_names: set[str] = set()
+    for d in wdefs:
+        if d.name in seen_names:
+            continue
+        group = by_name[d.name]
+        if len(group) > 1:
+            seen_names.add(d.name)
+            step_defs = []
+            base_dict = {}
+            for gd in group:
+                if gd.params is not None or gd.index is None or len(gd.index) != 1:
+                    raise Refuse(f"'{d.name}' (in '{fn_name}') mixes incompatible definitions")
+                ix0 = gd.index[0]
+                if isinstance(ix0, N.Num) and ix0.text.isdigit():
+                    base_dict[int(ix0.text)] = gd.body
+                elif isinstance(ix0, (N.Name, N.BindIn)):
+                    step_defs.append(gd)
+                else:
+                    raise Refuse(f"unsupported index in '{d.name}' (in '{fn_name}')")
+            if len(step_defs) != 1 or not base_dict:
+                raise Refuse(f"'{d.name}' (in '{fn_name}') needs one step equation and base case(s)")
+            sd = step_defs[0]
+            ix_nm = sd.index[0].name if isinstance(sd.index[0], N.BindIn) else sd.index[0].id
+            ctx[d.name] = ("maprec", sd, base_dict, ix_nm, ctx)
+            continue
+
+        seen_names.add(d.name)
+        if d.params is not None:
+            ctx[d.name] = ("helper", d, ctx)
+        elif d.index is None:
+            cf = _resolve_callable(d.body, ctx, d.name, {}, modc)
+            if cf is not None:
+                ctx[d.name] = cf
+            else:
+                v = _fold(d.body, ctx, {}, modc)
+                if v is not None and math.isfinite(v):
+                    ctx[d.name] = ("const", v)
+                else:
+                    ctx[d.name] = ("val", lower(d.body, ctx, d.name, {}, modc))
+        elif 1 <= len(d.index) <= 4 and all(isinstance(ix, (N.Name, N.BindIn)) for ix in d.index):
+            ixnames = tuple(ix.name if isinstance(ix, N.BindIn) else ix.id for ix in d.index)
+            ctx[d.name] = ("mapdef", d, ixnames, ctx)
+        else:
+            raise Refuse(f"'{d.name}' (in '{fn_name}') must be indexed "
+                         "by one to four positions")
 
 
 def _literal(v):
@@ -2575,8 +3003,12 @@ def read_map_function(src: str, fn_name: str, seq: dict, consts: dict,
 
     for d in mod:
         nm = getattr(d, "name", None)
-        if nm is None or (nm in outer and outer[nm][0] != "prelude") \
-                or isinstance(d, N.Module) or d is fn:
+        if nm is None or d is fn or (nm in outer and outer[nm][0] != "prelude"):
+            continue
+        if isinstance(d, N.Module):
+            outer[nm] = ("mod_ctor", d, outer, [0], consts)
+            continue
+        if not isinstance(d, N.Def) or d.body is None:
             continue
         index, params = getattr(d, "index", None), getattr(d, "params", None)
         if (params is None and index is not None and 1 <= len(index) <= 4
@@ -2587,6 +3019,8 @@ def read_map_function(src: str, fn_name: str, seq: dict, consts: dict,
             outer[nm] = ("helper", d, outer)
         elif params is None and index is None and isinstance(d.body, N.Lambda):
             outer[nm] = ("closure", tuple(d.body.params), None, d.body.body, d.where, outer, nm)
+        elif params is None and index is None:
+            outer[nm] = ("lazy_def", d, outer)
 
     own_fn = _own_names(mod, fn)
     ctx = {**outer, **ctx, "__memo__": {}, "__folds__": {},
@@ -2603,35 +3037,23 @@ def read_map_function(src: str, fn_name: str, seq: dict, consts: dict,
                          "sidecar (trained weights are data here)")
     ctx[seq_name] = ("seq", L, dm, seq_name)
 
-    for d in wdefs:
-        if d.params is not None:
-            ctx[d.name] = ("helper", d, ctx)
-        elif d.index is None:
-            cf = _resolve_callable(d.body, ctx, d.name, {}, modc)
-            if cf is not None:
-                ctx[d.name] = cf
-            else:
-                v = _fold(d.body, ctx, {}, modc)
-                if v is not None and math.isfinite(v):
-                    ctx[d.name] = ("const", v)
-                else:
-                    ctx[d.name] = ("val", lower(d.body, ctx, d.name, {}, modc))
-        elif 1 <= len(d.index) <= 4 and all(isinstance(ix, (N.Name, N.BindIn)) for ix in d.index):
-            ixnames = tuple(ix.name if isinstance(ix, N.BindIn) else ix.id for ix in d.index)
-            ctx[d.name] = ("mapdef", d, ixnames, ctx)
-        else:
-            raise Refuse(f"'{d.name}' (in '{fn_name}') must be indexed "
-                         "by one to four positions")
+    _bind_map_where(wdefs, ctx, modc, fn_name)
 
     reg_ops = []
-    if (isinstance(out, N.Name)
-            and ctx.get(out.id, ("",))[0] == "mapdef"
-            and len(ctx[out.id][2]) == 1):
+    out_entry = ctx.get(out.id, ("",)) if isinstance(out, N.Name) else ("",)
+    if out_entry[0] == "maprec" or (out_entry[0] == "mapdef" and len(out_entry[2]) == 1):
         odim = None
-        _, od, (oi,), _ = ctx[out.id]
-        n_pos = (_domain(od.index[0], ctx, {}, modc, out.id)[1] + 1
-                 if isinstance(od.index[0], N.BindIn)
-                 else _extent(oi, od.body, ctx, modc, out.id))
+        if out_entry[0] == "maprec":
+            _, od, _, oi, _ = out_entry
+            n_pos = (_domain(od.index[0], ctx, {}, modc, out.id)[1] + 1
+                     if isinstance(od.index[0], N.BindIn) else L)
+            if n_pos > 1:
+                _map_read(out.id, (1,), ctx, modc)   # triggers scalar base broadcast if needed
+        else:
+            _, od, (oi,), _ = out_entry
+            n_pos = (_domain(od.index[0], ctx, {}, modc, out.id)[1] + 1
+                     if isinstance(od.index[0], N.BindIn)
+                     else _extent(oi, od.body, ctx, modc, out.id))
         for i in range(n_pos):
             v = _map_read(out.id, (i,), ctx, modc)
             sh = _vshape(v)
@@ -2668,6 +3090,31 @@ def read_map_function(src: str, fn_name: str, seq: dict, consts: dict,
         consts=clean_consts, regs=reg_ops, sdelay={}, rdelay={}, src=src))
 
 
+def _ast_mentions_name(target: str, expr) -> bool:
+    if expr is None or isinstance(expr, (str, int, float, bool)):
+        return False
+    if isinstance(expr, (list, tuple)):
+        return any(_ast_mentions_name(target, x) for x in expr)
+    if isinstance(expr, N.Name) and expr.id == target:
+        return True
+    for fld in getattr(expr, "__dataclass_fields__", ()):
+        if _ast_mentions_name(target, getattr(expr, fld)):
+            return True
+    return False
+
+
+def _top_recurrence_groups(mod) -> tuple[dict[str, list], list[str]]:
+    by_name: dict[str, list] = {}
+    order_names: list[str] = []
+    for d in mod:
+        if isinstance(d, N.Def) and d.name and d.params is None and d.index is not None:
+            if d.name not in by_name:
+                order_names.append(d.name)
+            by_name.setdefault(d.name, []).append(d)
+    rec_groups = {nm: gs for nm, gs in by_name.items() if len(gs) > 1}
+    return rec_groups, [nm for nm in order_names if nm in rec_groups]
+
+
 def read_function(src: str, fn_name: str, streams: list, consts: dict,
                   width: int, frac: int, name: str,
                   full_exp: bool = False) -> Design:
@@ -2675,20 +3122,41 @@ def read_function(src: str, fn_name: str, streams: list, consts: dict,
     modc = _module_consts(mod, consts)
     fns = [d for d in mod if getattr(d, "name", None) == fn_name
            and (getattr(d, "params", None) is not None or isinstance(d, N.Module))]
-    if not fns:
-        raise Refuse(f"no function named '{fn_name}' in the program")
-    fn = fns[0]
-    if isinstance(fn, N.Module):
-        if not isinstance(fn.body, N.Lambda):
-            raise Refuse(f"module '{fn_name}' must have a lambda body")
-        fn_params = list(fn.body.params)
-        fn_where = fn.where
-        mod_sizes = list(fn.params)
-        mod_decls = [t.name for t in fn.decls]
+    if fns:
+        fn = fns[0]
+        if isinstance(fn, N.Module):
+            if not isinstance(fn.body, N.Lambda):
+                raise Refuse(f"module '{fn_name}' must have a lambda body")
+            fn_params = list(fn.body.params)
+            fn_body = fn.body.body
+            fn_where = fn.where
+            mod_sizes = list(fn.params)
+            mod_decls = [t.name for t in fn.decls]
+        else:
+            fn_params = list(fn.params)
+            fn_body = fn.body
+            fn_where = fn.where
+            mod_sizes, mod_decls = [], []
     else:
-        fn_params = list(fn.params)
-        fn_where = fn.where
+        rec_groups, rec_order = _top_recurrence_groups(mod)
+        if fn_name not in rec_groups:
+            raise Refuse(f"no function named '{fn_name}' in the program")
+        needed = {fn_name}
+        changed = True
+        while changed:
+            changed = False
+            for rnm in list(needed):
+                for gd in rec_groups[rnm]:
+                    for cand in rec_groups:
+                        if cand not in needed and _ast_mentions_name(cand, gd.body):
+                            needed.add(cand)
+                            changed = True
+        fn_where = tuple(gd for rnm in rec_order if rnm in needed
+                         for gd in rec_groups[rnm])
+        fn_params = []
+        fn_body = N.Name(fn_name)
         mod_sizes, mod_decls = [], []
+        fn = N.Def(fn_name, (), None, fn_body, fn_where)
 
     for p in fn_params:
         modc.pop(p, None)
@@ -2737,21 +3205,57 @@ def read_function(src: str, fn_name: str, streams: list, consts: dict,
     if tname is None:
         raise Refuse(f"'{fn_name}' has no recurrence to compile")
 
-    for n in order:
-        if n not in bases:
-            raise Refuse(f"'{n}' (in '{fn_name}') has no base case: same-step "
+    no_base = [n for n in order if n not in bases]
+    readout_name = None
+    if no_base:
+        cand = no_base[0]
+        if (len(no_base) == 1
+                and isinstance(fn_body, N.Name) and fn_body.id == cand
+                and len(order) > 1
+                and not any(_ast_mentions_name(cand, bodies[m])
+                            or any(_ast_mentions_name(cand, b_ast)
+                                   for b_ast in bases.get(m, {}).values())
+                            for m in order if m != cand)):
+            readout_name = cand
+        else:
+            raise Refuse(f"'{cand}' (in '{fn_name}') has no base case: same-step "
                          "helpers cannot be checked against SEL's own answer "
                          "(SEL refuses them too) -- inline the expression")
 
+    state_order = [n for n in order if n != readout_name]
+    used_t = [False]
     own_fn = _own_names(mod, fn)
-    ctx = {"__t__": ("t", tname), "__own__": own_fn}
+    ctx = {"__t__": ("t", tname), "__own__": own_fn,
+           "__used_t__": used_t,
+           "__t_op__": Op("add", Op("reg", "_t", 0), Op("const", 1.0))}
     if full_exp:
         ctx["__full_exp__"] = True
     _bind_prelude(ctx, own_fn)
+    top_counts: dict[str, int] = {}
     for d in mod:
-        if isinstance(d, N.Def) and d.params is not None and d is not fn \
+        if isinstance(d, N.Def) and d.name:
+            top_counts[d.name] = top_counts.get(d.name, 0) + 1
+    timefns: dict = {}
+    for d in mod:
+        if isinstance(d, N.Module) and d is not fn:
+            ctx[d.name] = ("mod_ctor", d, ctx, [0], consts)
+        elif isinstance(d, N.Def) and d.params is not None and d is not fn \
                 and d.name not in _SEL_BUILTINS:
             ctx[d.name] = ("helper", d, ctx)
+        elif (isinstance(d, N.Def) and d.name and d.params is None
+              and d.index is not None and len(d.index) == 1
+              and top_counts.get(d.name) == 1
+              and d.name not in bodies and d.name not in bases
+              and d.name not in snames and d.name not in consts
+              and isinstance(d.index[0], (N.Name, N.BindIn))):
+            tp = d.index[0].name if isinstance(d.index[0], N.BindIn) else d.index[0].id
+            timefns[d.name] = (d, tp)
+        elif (isinstance(d, N.Def) and d.name and d.params is None
+              and d.index is None and d.body is not None
+              and d.name not in modc and d.name not in snames
+              and d.name not in consts and d.name not in bodies):
+            ctx[d.name] = ("lazy_def", d, ctx)
+    ctx["__timefns__"] = timefns
     for hd in helpers:
         ctx[hd.name] = ("helper", hd, ctx)
     for mc_name, mc_val in modc.items():
@@ -2764,7 +3268,7 @@ def read_function(src: str, fn_name: str, streams: list, consts: dict,
 
     base_vals = {}
     scalar_base_candidates = set()
-    for n in order:
+    for n in state_order:
         if 0 not in bases[n]:
             raise Refuse(f"'{n}' (in '{fn_name}') has no base case "
                          f"{n}[0]")
@@ -2809,8 +3313,10 @@ def read_function(src: str, fn_name: str, streams: list, consts: dict,
         ctx[n] = ("reg", vec_len)
 
     reg_items = []
-    for n in order:
+    state_ops = {}
+    for n in state_order:
         op = lower(bodies[n], ctx, n, {}, modc)
+        state_ops[n] = op
         size = ctx[n][1]
         if size is None:
             if _shape(op) is not None:
@@ -2837,6 +3343,21 @@ def read_function(src: str, fn_name: str, streams: list, consts: dict,
                 reg_items.append((n, _elem(n, e), op[e],
                                   {k: base_vals[n][k][e]
                                    for k in base_vals[n]}))
+
+    if readout_name is not None:
+        ro_ctx = dict(ctx)
+        for m in state_order:
+            ro_ctx[m] = ("reg_now", state_ops[m], ctx[m])
+        ro_op = lower(bodies[readout_name], ro_ctx, readout_name, {}, modc)
+        ro_sh = _vshape(ro_op)
+        if ro_sh is None:
+            reg_items.append((readout_name, readout_name, ro_op, {0: 0.0}))
+        else:
+            for e_ix, op_e in enumerate(_lang.flat_ops(ro_op)):
+                reg_items.append((readout_name, _elem(readout_name, e_ix), op_e, {0: 0.0}))
+
+    if used_t[0]:
+        reg_items.append(("_t", "_t", Op("add", Op("reg", "_t", 0), Op("const", 1.0)), {0: 0.0}))
 
     ports = []
     for s in streams:
@@ -2892,6 +3413,116 @@ def read_function(src: str, fn_name: str, streams: list, consts: dict,
         name=name, width=width, frac=frac, streams=ports,
         consts=clean_consts, regs=reg_ops, sdelay=sdelay, rdelay=rdelay,
         src=src))
+
+
+def read_eval_function(src: str, eval_spec, streams: list, consts: dict,
+                       width: int, frac: int, name: str) -> Design:
+    """Compile a pure or post-solve SEL expression into a clocked hardware
+    datapath with registered outputs."""
+    if isinstance(eval_spec, str):
+        expr_str, out_name, quad_n = eval_spec, "y", None
+    else:
+        expr_str = eval_spec["expr"]
+        out_name = eval_spec.get("output", "y")
+        quad_n = eval_spec.get("quad")
+    mod = parse(src)
+    snames = {_stream_decl(s)[0] for s in streams}
+    consts_no_streams = {k: v for k, v in consts.items() if k not in snames}
+    modc = _module_consts(mod, consts_no_streams)
+    for sn in snames:
+        modc.pop(sn, None)
+
+    own_mod = _own_names(mod)
+    ctx = {"__t__": ("eval", None), "__eval__": True, "__full_exp__": True,
+           "__memo__": {}, "__folds__": {},
+           "__lim__": float(1 << (width - frac - 1)), "__own__": own_mod}
+    if quad_n is not None:
+        ctx["__quad__"] = int(quad_n)
+    _bind_prelude(ctx, own_mod)
+    for mc_name, mc_val in modc.items():
+        ctx[mc_name] = _lang.const_entry(mc_val)
+
+    by_name: dict[str, list] = {}
+    for d in mod:
+        if isinstance(d, N.Def) and d.name:
+            by_name.setdefault(d.name, []).append(d)
+
+    seen_defs: set[str] = set()
+    for d in mod:
+        nm = getattr(d, "name", None)
+        if not nm or nm in snames or nm in consts:
+            continue
+        if isinstance(d, N.Module):
+            ctx[nm] = ("mod_ctor", d, ctx, [0], consts)
+            continue
+        if not isinstance(d, N.Def) or d.body is None or nm in seen_defs:
+            continue
+        seen_defs.add(nm)
+        grp = by_name[nm]
+        if len(grp) > 1:
+            step_defs, base_dict = [], {}
+            ok_rec = True
+            for gd in grp:
+                if gd.params is not None or gd.index is None or len(gd.index) != 1:
+                    ok_rec = False
+                    break
+                ix0 = gd.index[0]
+                if isinstance(ix0, N.Num) and ix0.text.isdigit():
+                    base_dict[int(ix0.text)] = gd.body
+                elif isinstance(ix0, (N.Name, N.BindIn)):
+                    step_defs.append(gd)
+                else:
+                    ok_rec = False
+                    break
+            if ok_rec and len(step_defs) == 1 and base_dict:
+                sd = step_defs[0]
+                if not (isinstance(sd.body, N.Binder)
+                        and sd.body.kind in ("argmin", "argmax", "min", "max")
+                        and any(isinstance(b, (N.BindType, N.BindRel)) for b in sd.body.binds)):
+                    ix_nm = sd.index[0].name if isinstance(sd.index[0], N.BindIn) else sd.index[0].id
+                    ctx[nm] = ("maprec", sd, base_dict, ix_nm, ctx)
+            continue
+        if d.params is not None:
+            ctx[nm] = ("helper", d, ctx)
+        elif d.index is not None:
+            if nm not in modc and all(isinstance(ix, (N.Name, N.BindIn)) for ix in d.index):
+                ixnames = tuple(ix.name if isinstance(ix, N.BindIn) else ix.id for ix in d.index)
+                ctx[nm] = ("mapdef", d, ixnames, ctx)
+        else:
+            if nm not in modc:
+                ctx[nm] = ("lazy_def", d, ctx)
+
+    for c, v in consts.items():
+        if c not in snames:
+            ctx[c] = v if _is_callable_val(v) else _lang.const_entry(v)
+
+    ports = []
+    for s in streams:
+        nm, size = _stream_decl(s)
+        if size is None:
+            ctx[nm] = ("val", Op("in", nm, 0))
+            ports.append(nm)
+        else:
+            sh = (size,) if isinstance(size, int) else tuple(size)
+            n_el = int(math.prod(sh))
+            flat_in = [Op("in", _elem(nm, e), 0) for e in range(n_el)]
+            ctx[nm] = ("val", _lang.unflatten_ops(flat_in, sh))
+            ports.extend(_elem(nm, e) for e in range(n_el))
+
+    target_ast = parse_expr(expr_str)
+    val = lower(target_ast, ctx, out_name, {}, modc)
+    if _is_callable_val(val):
+        raise Refuse(f"eval expression '{expr_str}' evaluates to a function, not a tensor")
+    if _vshape(val) is None:
+        reg_ops = [(out_name, val, 0.0)]
+    else:
+        flat_v = _lang.flat_ops(val)
+        reg_ops = [(_elem(out_name, k), op_e, 0.0) for k, op_e in enumerate(flat_v)]
+    reg_ops = _cse_regs(reg_ops)
+    clean_consts = {k: v for k, v in consts.items() if not _is_callable_val(v)}
+    return _holds_one(Design(
+        name=name, width=width, frac=frac, streams=ports,
+        consts=clean_consts, regs=reg_ops, sdelay={}, rdelay={}, src=src))
 
 
 # -------------------------------------------------------- integer reference
@@ -3028,7 +3659,7 @@ def _named(reg, t, thunk):
                      "data; refusing the build") from None
 
 
-def reference_run(d: Design, stream_vals: dict) -> dict:
+def reference_run(d: Design, stream_vals: dict, steps: int | None = None) -> dict:
     """Run the lowered graph in exact integers, masked to the hardware
     width after every op -- the program the RTL must match bit for bit."""
     w, f = d.width, d.frac
@@ -3038,7 +3669,8 @@ def reference_run(d: Design, stream_vals: dict) -> dict:
     lscale = _log_scale(w, f) if llut is not None else None
     xlo = _q(EXPLO, f)
     K = _q(SINN / (2 * math.pi), f)
-    steps = len(next(iter(stream_vals.values()))) if d.streams else 1
+    if steps is None:
+        steps = len(next(iter(stream_vals.values()))) if d.streams else 1
     state = {n: _mask(_q(b, f), w) for n, _, b in d.regs}
     shist = {s: [0] * dd for s, dd in d.sdelay.items()}
     rhist = {n: [state[n]] * dd for n, dd in d.rdelay.items()}
@@ -3126,9 +3758,10 @@ def reference_run(d: Design, stream_vals: dict) -> dict:
     return trace
 
 
-def float_run(d: Design, stream_vals: dict) -> dict:
+def float_run(d: Design, stream_vals: dict, steps: int | None = None) -> dict:
     """The same lowered graph in float64, nothing masked (F60)."""
-    steps = len(next(iter(stream_vals.values()))) if d.streams else 1
+    if steps is None:
+        steps = len(next(iter(stream_vals.values()))) if d.streams else 1
     state = {n: float(b) for n, _, b in d.regs}
     shist = {s: [0.0] * dd for s, dd in d.sdelay.items()}
     rhist = {n: [state[n]] * dd for n, dd in d.rdelay.items()}
@@ -3603,7 +4236,7 @@ def _flatten_streams(streams, data):
         if size is None:
             vals[nm] = [float(x) for x in data[nm]]
         elif isinstance(size, tuple):
-            want = size[0] * size[1]
+            want = int(math.prod(size))
             rows = [np.asarray(r, dtype=float).ravel().tolist() for r in data[nm]]
             for row in rows:
                 if len(row) != want:
@@ -3631,11 +4264,34 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
     name = sidecar["name"]
     consts = dict(sidecar.get("constants", {}))
 
+    def _override_top_defs(raw_src: str, ov_map: dict) -> str:
+        if not ov_map:
+            return raw_src
+        parsed = parse(raw_src)
+        changed_any = False
+        out_nodes = []
+        for st in parsed:
+            if (isinstance(st, N.Def) and st.params is None and st.index is None
+                    and st.name in ov_map and not _is_callable_val(ov_map[st.name])):
+                st = N.Def(st.name, None, None, _literal(ov_map[st.name]), st.where)
+                changed_any = True
+            out_nodes.append(st)
+        return to_ascii(out_nodes) if changed_any else raw_src
+
     solved = {}
+    solved_wit = None
     solved_prog = None
     if "solve" in sidecar:                      # ---- post-training mode
         sc = sidecar["solve"]
-        p_kwargs = {"data": {k: data[k] for k in sc.get("data", []) if k in data}}
+        src_solve = _override_top_defs(src, consts)
+        defined_solve = {st.name for st in parse(src_solve) if isinstance(st, N.Def) and st.name}
+        solve_data = {k: data[k] for k in sc.get("data", [])
+                      if k in data and k not in defined_solve}
+        for ck, cv in consts.items():
+            if (ck not in solve_data and ck not in defined_solve
+                    and "." not in ck and not _is_callable_val(cv)):
+                solve_data[ck] = cv
+        p_kwargs = {"data": solve_data}
         if "base_dir" in sc:
             p_kwargs["base_dir"] = sc["base_dir"]
         elif sel_path.parent.is_dir():
@@ -3644,24 +4300,47 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
             p_kwargs["samples"] = int(sc["samples"])
         if "seed" in sc:
             p_kwargs["seed"] = int(sc["seed"])
-        p = sel.Program(src, **p_kwargs)
+        if "config" in sc:
+            p_kwargs["config"] = sc["config"]
+        p = sel.Program(src_solve, **p_kwargs)
         run_kw = {}
         if "via" in sc:
             run_kw["via"] = sc["via"]
         if "start" in sc:
             run_kw["start"] = sc["start"]
-        wit = p.run(sc["target"], **run_kw)
-        if not (wit.converged or wit.converged is None or sc.get("allow_partial")):
-            raise Refuse(f"the solve of '{sc['target']}' did not converge; "
-                         "refusing to bake its values into hardware")
+        targets = sc["target"] if isinstance(sc["target"], list) else [sc["target"]]
+        all_wit_values = {}
+        for idx_t, tgt in enumerate(targets):
+            rk = dict(run_kw)
+            if isinstance(sc.get("via"), list):
+                rk["via"] = sc["via"][idx_t]
+            wit = p.run(tgt, **rk)
+            if not (wit.converged or wit.converged is None or sc.get("allow_partial")):
+                raise Refuse(f"the solve of '{tgt}' did not converge; "
+                             "refusing to bake its values into hardware")
+            all_wit_values.update(wit.values)
         solved_prog = p
-        for cname, expr in sc.get("bind", {}).items():
+        solved_wit = all_wit_values
+        for st_v in parse(src_solve):
+            if (isinstance(st_v, N.Def) and st_v.name and st_v.params is None
+                    and st_v.index is None and st_v.name not in consts
+                    and isinstance(st_v.body, N.Call)
+                    and isinstance(st_v.body.fn, N.Name)
+                    and st_v.body.fn.id in ("vocab", "rows", "classes")):
+                consts[st_v.name] = float(np.asarray(p[st_v.name]))
+        bind_spec = sc.get("bind", {})
+        if bind_spec == "*":
+            bind_items = [(k, k) for k in all_wit_values]
+        else:
+            bind_items = list(bind_spec.items())
+        for cname, expr in bind_items:
             base, idx = (expr.split("[")[0],
                          int(expr.split("[")[1].rstrip("]")) if "[" in expr else None)
-            raw_v = wit.values[base]
+            raw_v = all_wit_values[base]
             fn_obj = getattr(raw_v, "fn", None)
             if fn_obj is not None and hasattr(raw_v, "coefficients"):
-                coefs = _lang.to_nested_floats(np.asarray(raw_v.coefficients(), dtype=float))
+                rc = raw_v.coefficients() if callable(raw_v.coefficients) else raw_v.coefficients
+                coefs = _lang.to_nested_floats(np.asarray(rc, dtype=float))
                 if hasattr(fn_obj, "domains"):
                     doms = [(float(a), float(b)) for a, b in fn_obj.domains]
                     out_dim = getattr(fn_obj, "out", None)
@@ -3680,6 +4359,7 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
                 consts[cname] = _lang.to_nested_floats(v)
             solved[cname] = consts[cname]
 
+    streams_spec = sidecar.get("streams", [])
     if "map" in sidecar:
         if "pipeline" in sidecar or "interleave" in sidecar:
             raise Refuse("a map build cannot yet be pipelined or "
@@ -3687,12 +4367,18 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
                          "parallel in space")
         d = read_map_function(src, sidecar["function"], sidecar["map"],
                               consts, w, f, name)
+    elif "eval" in sidecar:
+        if "pipeline" in sidecar or "interleave" in sidecar:
+            raise Refuse("an eval build cannot yet be pipelined or interleaved")
+        d = read_eval_function(src, sidecar["eval"], streams_spec,
+                               consts, w, f, name)
     else:
-        d = read_function(src, sidecar["function"], sidecar["streams"],
+        d = read_function(src, sidecar["function"], streams_spec,
                           consts, w, f, name,
                           full_exp=bool(sidecar.get("full_exp", False)))
-    stream_vals = _flatten_streams(sidecar["streams"], data)
-    steps = len(next(iter(stream_vals.values())))
+    stream_vals = _flatten_streams(streams_spec, data)
+    steps = (len(next(iter(stream_vals.values()))) if stream_vals
+             else int(sidecar.get("steps", 1)))
 
     latency = None
     il_info = None
@@ -3776,10 +4462,10 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
                 f"'{sname}' must be zero for the two answers to agree "
                 "on every step")
 
-    trace = reference_run(d, stream_vals)
+    trace = reference_run(d, stream_vals, steps)
 
     bound = float(sidecar["float_check"]["max_error"])
-    fl = float_run(d, stream_vals)
+    fl = float_run(d, stream_vals, steps)
     reg_errs = {}
     for rname in trace:
         diffs = [abs(g / (1 << f) - fv)
@@ -3805,17 +4491,19 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
         dm_ = int(dm_) if dm_ is not None else None
         seqn = mp.get("input", d.streams[0].split("__")[0])
         err = 0.0
-        mdata = {k: v for k, v in consts.items()
-                 if isinstance(v, (list, tuple)) and not _is_callable_val(v)}
         if any(isinstance(m, N.Module) and m.name == sidecar["function"]
                for m in parse(src)):
             orig_mod = next(m for m in parse(src)
                             if isinstance(m, N.Module) and m.name == sidecar["function"])
-            mod_own = set(orig_mod.params) | {t.name for t in orig_mod.decls}
+            mod_decls_set = {t.name for t in orig_mod.decls}
             src = _weighted(src, sidecar["function"], consts)
-            mdata = {k: v for k, v in consts.items()
-                     if isinstance(v, (list, tuple)) and not _is_callable_val(v)
-                     and k not in mod_own}
+        else:
+            src = _override_top_defs(src, consts)
+            mod_decls_set = set()
+        defined_map = {st.name for st in parse(src) if isinstance(st, N.Def) and st.name}
+        mdata = {k: v for k, v in consts.items()
+                 if not _is_callable_val(v) and "." not in k
+                 and k not in mod_decls_set and k not in defined_map}
         for t in range(steps):
             if dm_ is None:
                 xs_t = [stream_vals[_elem(seqn, i)][t] for i in range(L_)]
@@ -3848,13 +4536,95 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
             json.dumps(report, indent=1))
         return report
 
+    if "eval" in sidecar:
+        if solved_prog is not None:
+            p2 = solved_prog
+        else:
+            src_ev = _override_top_defs(src, consts)
+            defined_ev = {st.name for st in parse(src_ev) if isinstance(st, N.Def) and st.name}
+            snames_ev = {_stream_decl(s)[0] for s in streams_spec}
+            ev_data = {}
+            for k, v in {**data, **consts}.items():
+                if (k not in snames_ev and k not in defined_ev
+                        and "." not in k and not _is_callable_val(v)):
+                    ev_data[k] = v
+            p2 = sel.Program(src_ev, data=ev_data, base_dir=str(sel_path.parent))
+            prebaked = {k: sel.program.to_value(v) for k, v in consts.items()
+                        if "." in k and not _is_callable_val(v)}
+            if prebaked:
+                orig_init = p2.ev.store.init
+
+                def _init_with_prebaked(slot, key=None, randomize=False):
+                    if slot.id in prebaked:
+                        p2.ev.store.values[slot.id] = prebaked[slot.id]
+                        return prebaked[slot.id]
+                    return orig_init(slot, key, randomize)
+
+                p2.ev.store.init = _init_with_prebaked
+                p2.ev.store.values.update(prebaked)
+        call_node = parse_expr(call)
+        base_overlay = {}
+        if solved_wit:
+            for wk, wv in solved_wit.items():
+                if "." not in wk and wk not in p2._published:
+                    base_overlay[wk] = wv.fn if hasattr(wv, "fn") else sel.program.to_value(wv)
+        err = 0.0
+        for t in range(steps):
+            step_bindings = dict(base_overlay)
+            for s in streams_spec:
+                snm, sz = _stream_decl(s)
+                if sz is None:
+                    step_bindings[snm] = sel.program.to_value(float(stream_vals[snm][t]))
+                else:
+                    sh = (sz,) if isinstance(sz, int) else tuple(sz)
+                    n_el = int(math.prod(sh))
+                    arr = np.array([stream_vals[_elem(snm, e)][t] for e in range(n_el)],
+                                   dtype=float).reshape(sh)
+                    step_bindings[snm] = sel.program.to_value(arr)
+            with sel.values.precision_scope(p2._x64):
+                raw_ans = p2.ev.value(p2.ev.eval(call_node, p2.scope.child(step_bindings)))
+            fv = np.asarray(sel.program.to_python(raw_ans), dtype=float).ravel()
+            if len(fv) != len(d.regs):
+                raise Refuse(f"eval '{call}' returned {len(fv)} element(s) in SEL "
+                             f"but hardware lowered {len(d.regs)} register(s)")
+            for k_ix, (rname, _, _) in enumerate(d.regs):
+                got = trace[rname][t] / (1 << f)
+                err = max(err, abs(got - float(fv[k_ix])))
+        if not (err <= bound):
+            raise Refuse(f"'{name}' drifts {err:.3g} from SEL's own answer "
+                         f"(bound {bound}); refusing the build")
+        report = {"name": name,
+                  "mode": "post-training" if "solve" in sidecar else "eval",
+                  "width": w, "fraction": f, "steps": steps,
+                  "multipliers_or_tables": mul_count(d),
+                  "mult18_per_multiply_site": (-(-w // 18)) ** 2,
+                  "registers": sorted({r.split("__")[0] for r, _, _ in d.regs}),
+                  "register_words": len(d.regs),
+                  "max_error_vs_sel": err, "error_bound": bound,
+                  "max_error_vs_float_by_register":
+                      {k: float(v) for k, v in reg_errs.items()},
+                  "constants_below_lsb": sorted(below_lsb),
+                  "solved_constants": solved}
+        (out_dir / f"{name}_report.json").write_text(
+            json.dumps(report, indent=1))
+        return report
+
     reg0 = sidecar["float_check"]["register"]
     if "__" in reg0 and reg0 not in trace:
         raise Refuse(f"float_check register '{reg0}' is not a register of "
                      "the build")
 
     def _sel_answer(run_data):
-        p2 = sel.Program(src, data={k: v for k, v in run_data.items()},
+        src_rec = _override_top_defs(src, consts) if "pipeline" not in sidecar else src
+        defined_rec = {st.name for st in parse(src_rec) if isinstance(st, N.Def) and st.name}
+        merged_data = {}
+        for k, v in consts.items():
+            if k not in defined_rec and "." not in k and not _is_callable_val(v):
+                merged_data[k] = v
+        for k, v in run_data.items():
+            if k not in defined_rec:
+                merged_data[k] = v
+        p2 = sel.Program(src_rec, data=merged_data,
                          base_dir=str(sel_path.parent))
         fv = np.asarray(p2.eval(call), dtype=float)
         if fv.ndim == 2:

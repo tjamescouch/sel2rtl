@@ -75,21 +75,56 @@ def candidates(src):
     return out
 
 
-def build_map(src, fn_name, length, consts, bound=0.01):
+def _is_token_seq(fn, seq_param):
+    """Does fn use `seq_param[...]` as an index into another table `Tbl[seq_param[...]]`?"""
+    hit = [False]
+
+    def walk(e):
+        if e is None or isinstance(e, (str, float, int)):
+            return
+        if isinstance(e, N.Index):
+            for a in e.args:
+                if (isinstance(a, N.Index) and isinstance(a.base, N.Name)
+                        and a.base.id == seq_param):
+                    hit[0] = True
+        for f in getattr(e, "__dataclass_fields__", {}):
+            v = getattr(e, f)
+            if isinstance(v, (list, tuple)):
+                for x in v:
+                    walk(x)
+            else:
+                walk(v)
+
+    walk(fn.body)
+    for d in fn.where or []:
+        walk(d.body)
+    return hit[0]
+
+
+def build_map(src, fn_name, length, consts, bound=0.01,
+              seq_param="xs", dim=4, is_tokens=False):
     """slice.build on guessed data: three clocks of random sequences, the
     program's own text as SEL's side. Returns the report, or refuses."""
-    xs = np.random.default_rng(1).uniform(-1, 1, (3, length * 4))
+    rng = np.random.default_rng(1)
+    if is_tokens or dim is None:
+        xs = rng.integers(0, 4, (3, length)).astype(float)
+        map_spec = {"length": length, "input": seq_param}
+        sz = length
+    else:
+        xs = rng.uniform(-1, 1, (3, length * dim)).round(4)
+        map_spec = {"length": length, "dim": dim, "input": seq_param}
+        sz = length * dim
     sidecar = {"name": "probe", "function": fn_name, "constants": consts,
-               "map": {"length": length, "dim": 4},
-               "streams": [{"name": "xs", "size": length * 4}],
+               "map": map_spec,
+               "streams": [{"name": seq_param, "size": sz}],
                "format": {"width": 24, "fraction": 16},
-               "float_check": {"call": f"{fn_name}(xs)",
+               "float_check": {"call": f"{fn_name}({seq_param})",
                                "max_error": bound}}
     with tempfile.TemporaryDirectory() as td:
         path = pathlib.Path(td) / "probe.sel"
         path.write_text(src)
         return sl.build(path, sidecar, pathlib.Path(td),
-                        {"xs": xs.round(4).tolist()})
+                        {seq_param: xs.tolist()})
 
 
 def _map_guess(fn, src, modc_L):
@@ -99,9 +134,12 @@ def _map_guess(fn, src, modc_L):
     import sel.nodes as NN
     rng = np.random.default_rng(0)
     consts = {}
+    modc_all = sl._module_consts(parse(src))
     if isinstance(fn, NN.Module):
         for p in fn.params:
-            consts[p] = 4.0
+            up = modc_all.get(p.upper())
+            consts[p] = (float(up) if isinstance(up, (int, float)) and 1 <= up <= 16
+                         else 4.0)
         for t in fn.decls:
             shape = getattr(t, "shape", None) or \
                     getattr(getattr(t, "type", None), "shape", None)
@@ -113,7 +151,9 @@ def _map_guess(fn, src, modc_L):
                     if v is None or v != int(v):
                         return None
                     dims.append(int(v))
-            if len(dims) == 3:
+            if len(dims) == 4:
+                consts[t.name] = rng.uniform(-0.25, 0.25, dims).round(4).tolist()
+            elif len(dims) == 3:
                 consts[t.name] = rng.uniform(-0.35, 0.35, dims).round(4).tolist()
             elif len(dims) == 2:
                 consts[t.name] = rng.uniform(-0.5, 0.5, dims).round(4).tolist()
@@ -224,21 +264,27 @@ def main():
                             and isinstance(lam, NN.Lambda)
                             and len(lam.params) == 1) or \
                            (not isinstance(fn, NN.Module)
-                            and isinstance(lam, NN.Name)
                             and fn.params is not None
                             and len(fn.params) == 1)
                 done = False
                 if mappable:
                     try:
+                        seq_p = lam.params[0] if isinstance(fn, NN.Module) else fn.params[0]
+                        tok = _is_token_seq(fn, seq_p)
+                        dm_g = None if tok else 4
                         modc = sl._module_consts(parse(src))
                         Lg = modc.get("L", 4)
                         Lg = (12 if int(Lg) > 24 else int(Lg)) if not isinstance(Lg, list) else 4
                         g = _map_guess(fn, src, Lg)
                         if g is not None:
+                            mspec = {"length": Lg, "input": seq_p}
+                            if dm_g is not None:
+                                mspec["dim"] = dm_g
                             dmap = sl.read_map_function(
-                                src, fn.name, {"length": Lg, "dim": 4},
-                                g, 24, 16, "probe")
-                            rep = build_map(src, fn.name, Lg, g)
+                                src, fn.name, mspec, g, 24, 16, "probe")
+                            rep = build_map(src, fn.name, Lg, g,
+                                            seq_param=seq_p, dim=dm_g,
+                                            is_tokens=tok)
                             rows.append((f, fn.name,
                                          f"compiles (map): "
                                          f"{len(dmap.regs)} register(s), "

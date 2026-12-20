@@ -423,7 +423,127 @@ def complete_primitives_and_ad(out):
           "z3, and yosys")
 
 
+
+
+def check_milestone2_constructs():
+    """Milestone 2: stateless recurrence readout + _t counter, positional map
+    recurrence, top-level coupled AD recurrence, solved 1D/2D Chebyshev
+    witnesses with prelude derivatives, and solved Module pipelines."""
+    import subprocess
+    ex_root = pathlib.Path(sl.sel.__file__).resolve().parent.parent.parent / "examples" / "files"
+    rng = np.random.default_rng(19)
+
+    def _icarus(td, nm):
+        vvp = td / f"{nm}.vvp"
+        subprocess.run(["iverilog", "-g2005-sv", "-o", str(vvp),
+                        str(td / f"{nm}.v"), str(td / f"{nm}_tb.v")], check=True)
+        out = subprocess.run(["vvp", str(vvp)], capture_output=True, text=True, check=True).stdout
+        assert "RTL OK:" in out, out
+
+    with tempfile.TemporaryDirectory() as tmp:
+        td = pathlib.Path(tmp)
+
+        # 1. pll/pll.sel :: e(kp, ki) readout err[t] + _t counter + th[t] timefn
+        rep = sl.build(ex_root / "pll/pll.sel", {
+            "name": "m2_pll", "function": "e",
+            "constants": {"T": 24, "kp": 0.3, "ki": 0.03},
+            "streams": ["nz"],
+            "format": {"width": 28, "fraction": 16},
+            "float_check": {"call": "e(0.3, 0.03)", "register": "err", "max_error": 0.01},
+        }, td, {"nz": rng.normal(0, 0.04, 24).round(4).tolist()})
+        _icarus(td, "m2_pll")
+        assert rep["max_error_vs_sel"] < 0.01
+
+        # 2. Positional map recurrence (RNN) + rosetta.sel :: head(d)
+        rnn_p = td / "m2_rnn.sel"
+        rnn_p.write_text(
+            "rnn(n, h) ? Wh[h, h], Wx[h, n] = \\xs. s\n"
+            "  where s[t] = tanh(Wh s[t-1] + Wx xs[t]), s[0] = zeros(h)\n"
+        )
+        rep = sl.build(rnn_p, {
+            "name": "m2_rnn", "function": "rnn",
+            "map": {"length": 4, "dim": 3},
+            "constants": {"n": 3, "h": 2,
+                          "Wh": [[0.2, -0.1], [0.15, 0.25]],
+                          "Wx": [[0.3, -0.2, 0.1], [-0.1, 0.25, 0.2]]},
+            "streams": [{"name": "xs", "size": 12}],
+            "format": {"width": 24, "fraction": 16},
+            "float_check": {"call": "rnn(xs)", "max_error": 0.005},
+        }, td, {"xs": rng.uniform(-0.5, 0.5, (2, 12)).round(4).tolist()})
+        _icarus(td, "m2_rnn")
+
+        rep = sl.build(ex_root / "rosetta.sel", {
+            "name": "m2_head", "function": "head",
+            "map": {"length": 4, "dim": 4, "input": "X"},
+            "constants": {"d": 4,
+                          "Wq": rng.uniform(-0.4, 0.4, (4, 4)).round(4).tolist(),
+                          "Wk": rng.uniform(-0.4, 0.4, (4, 4)).round(4).tolist(),
+                          "Wv": rng.uniform(-0.4, 0.4, (4, 4)).round(4).tolist()},
+            "streams": [{"name": "X", "size": 16}],
+            "format": {"width": 24, "fraction": 16},
+            "float_check": {"call": "head(X)", "max_error": 0.005},
+        }, td, {"X": rng.uniform(-0.5, 0.5, (2, 16)).round(4).tolist()})
+        _icarus(td, "m2_head")
+
+        # 3. optimizers/optimizers.sel :: xm top-level coupled recurrence with AD
+        rep = sl.build(ex_root / "optimizers/optimizers.sel", {
+            "name": "m2_opt", "function": "xm",
+            "constants": {}, "streams": [], "steps": 10,
+            "format": {"width": 44, "fraction": 24},
+            "float_check": {"call": "xm", "register": "xm__0", "max_error": 0.05},
+        }, td, {})
+        _icarus(td, "m2_opt")
+
+        # 4. curves/catenary.sel 1D Chebyshev BVP + allencahn.sel 2D Chebyshev PDE
+        rep = sl.build(ex_root / "curves/catenary.sel", {
+            "name": "m2_cat",
+            "solve": {"target": "energy", "via": "lbfgs(20) disc v: cheb(8) quad 16",
+                      "bind": "*", "allow_partial": True},
+            "eval": {"expr": "[v(xp), v'(xp)]", "output": "y"},
+            "streams": ["xp"],
+            "format": {"width": 28, "fraction": 16},
+            "float_check": {"call": "[v(xp), v'(xp)]", "max_error": 0.005},
+        }, td, {"xp": [0.2, 0.5, 0.8]})
+        _icarus(td, "m2_cat")
+
+        rep = sl.build(ex_root / "allencahn/allencahn.sel", {
+            "name": "m2_ac",
+            "solve": {"target": "ac", "via": "lbfgs(15) disc v: cheb(5, 5) quad 6",
+                      "bind": "*", "allow_partial": True},
+            "eval": {"expr": "[v(xp, yp), dx(v)(xp, yp)]", "output": "y"},
+            "streams": ["xp", "yp"],
+            "format": {"width": 28, "fraction": 16},
+            "float_check": {"call": "[v(xp, yp), dx(v)(xp, yp)]", "max_error": 0.005},
+        }, td, {"xp": [-0.5, 0.3], "yp": [0.4, -0.2]})
+        _icarus(td, "m2_ac")
+
+        # 5. Solved Module pipeline (lin >> res >> lin) + flat >> lin
+        mod_p = td / "m2_pipe.sel"
+        mod_p.write_text(
+            "Dtr = data(Xin, Yt)\n"
+            "lin(n, m) ? W[m, n], b[m] = \\x. W x + b\n"
+            "res(d) ? W1[d, d], b1[d], W2[d, d], b2[d] = \\x. x + W2 relu(W1 x + b1) + b2\n"
+            "net = flat >> lin(4, 6) >> res(6) >> lin(6, 2)\n"
+            "fit = @ E[(x, y) ~ Dtr] sum((net(x) - y)^2)\n"
+            "fit via adam(0.02, 10) batch 8\n"
+        )
+        xin = rng.normal(0, 0.5, (16, 2, 2)).round(4).tolist()
+        yt = rng.normal(0, 0.5, (16, 2)).round(4).tolist()
+        rep = sl.build(mod_p, {
+            "name": "m2_pipe",
+            "solve": {"target": "fit", "data": ["Xin", "Yt"], "bind": "*", "allow_partial": True},
+            "eval": {"expr": "net(xt)", "output": "y"},
+            "streams": [{"name": "xt", "size": [2, 2]}],
+            "format": {"width": 28, "fraction": 16},
+            "float_check": {"call": "net(xt)", "max_error": 0.005},
+        }, td, {"Xin": xin, "Yt": yt,
+                "xt": rng.uniform(-0.5, 0.5, (3, 2, 2)).round(4).tolist()})
+        _icarus(td, "m2_pipe")
+    print("milestone 2 constructs OK (PLL readout, map RNN, Rosetta head, coupled AD recurrence, 1D/2D Chebyshev witnesses, solved Module pipeline)")
+
+
 def main():
+    check_milestone2_constructs()
     rng = random.Random(20261219)
     with tempfile.TemporaryDirectory() as td:
         out = pathlib.Path(td)
