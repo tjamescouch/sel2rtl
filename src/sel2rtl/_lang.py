@@ -319,8 +319,16 @@ def ipow_pos(x, n: int, op_cls):
     return op_cls("mul", sq, x) if (n & 1) else sq
 
 
+def _abs_from_right(x, op_cls):
+    """|x| again, with slope 1 at 0 where abs has 0. For functions that are
+    smooth at 0 but computed from |x|: their slope there is the one from the
+    right."""
+    n = op_cls("relu", op_cls("neg", x))
+    return op_cls("add", op_cls("add", x, n), n)
+
+
 def tanh_op(x, op_cls):
-    ax = abs_op(x, op_cls)
+    ax = _abs_from_right(x, op_cls)
     e = op_cls("exp", op_cls("mul", op_cls("const", -2.0), ax))
     one = op_cls("const", 1.0)
     mag = op_cls("div", op_cls("sub", one, e), op_cls("add", one, e))
@@ -329,7 +337,7 @@ def tanh_op(x, op_cls):
 
 
 def sigmoid_op(x, op_cls):
-    ax = abs_op(x, op_cls)
+    ax = _abs_from_right(x, op_cls)
     e = op_cls("exp", op_cls("neg", ax))
     one = op_cls("const", 1.0)
     ge0 = cmp_op(">=", x, op_cls("const", 0.0), op_cls)
@@ -338,17 +346,18 @@ def sigmoid_op(x, op_cls):
 
 
 def softplus_op(x, op_cls):
-    ax = abs_op(x, op_cls)
+    ax = _abs_from_right(x, op_cls)
     e = op_cls("exp", op_cls("neg", ax))
-    return op_cls("add", op_cls("relu", x),
+    up = op_cls("add", x, op_cls("relu", op_cls("neg", x)))     # relu, as above
+    return op_cls("add", up,
                   op_cls("log", op_cls("add", op_cls("const", 1.0), e)))
 
 
 def atan2_op(y, x, op_cls):
     """4-quadrant atan2(y, x) via [5/4] rational Chebyshev fit (< 2.5e-7)."""
-    ax, ay = abs_op(x, op_cls), abs_op(y, op_cls)
-    mx = op_cls("add", ax, op_cls("relu", op_cls("sub", ay, ax)))
-    mn = op_cls("sub", ax, op_cls("relu", op_cls("sub", ax, ay)))
+    ax, ay = _abs_from_right(x, op_cls), _abs_from_right(y, op_cls)
+    over = op_cls("relu", op_cls("sub", ay, ax))
+    mx, mn = op_cls("add", ax, over), op_cls("sub", ay, over)
     mx_pos = op_cls("step", mx)
     z = op_cls("zgate", mx_pos, op_cls("div", mn, mx))
     z2 = op_cls("mul", z, z)
@@ -370,7 +379,7 @@ def atan2_op(y, x, op_cls):
 
 def erf_op(x, op_cls):
     """Abramowitz & Stegun 7.1.26 erf(x) (< 1.5e-7 across R)."""
-    ax = abs_op(x, op_cls)
+    ax = _abs_from_right(x, op_cls)
     one = op_cls("const", 1.0)
     t = op_cls("div", one, op_cls("add", one, op_cls("mul", op_cls("const", 0.3275911), ax)))
     c1 = op_cls("const", 0.254829592)
@@ -382,8 +391,8 @@ def erf_op(x, op_cls):
         op_cls("mul", t, op_cls("add", c3, op_cls("mul", t, op_cls("add", c4, op_cls("mul", c5, t)))))))))
     e = op_cls("exp", op_cls("neg", op_cls("mul", x, x)))
     mag = op_cls("sub", one, op_cls("mul", p, e))
-    sgn = op_cls("sub", op_cls("step", x), op_cls("step", op_cls("neg", x)))
-    return op_cls("mul", sgn, mag)
+    ge0 = cmp_op(">=", x, op_cls("const", 0.0), op_cls)
+    return select_scalar(ge0, mag, op_cls("neg", mag), op_cls)
 
 
 def sort_vec(vec: list, op_cls) -> list:

@@ -119,7 +119,7 @@ def _ival_ev(d, bounds_q, iv, clamp_sqrt=False):
             return (emin, emax)
         if op.kind == "expf":
             alo, ahi = ev(op.a)
-            max_arg = sl._q((w - 2 - f) * math.log(2.0), f) - 2
+            max_arg = sl._q((w - 1 - f) * math.log(2.0), f) - 2
             if ahi > max_arg and not clamp_sqrt:
                 raise sl.Refuse(
                     "exp's argument is not proved within the word's "
@@ -371,7 +371,7 @@ def _eval_step_int(s, d, regs_sym, rhist_sym, ins_sym, iv_for_sqrt,
             return v
         if op.kind == "expf":
             a = ev(op.a)
-            max_arg = sl._q((w - 2 - f) * math.log(2.0), f) - 2
+            max_arg = sl._q((w - 1 - f) * math.log(2.0), f) - 2
             if isinstance(a, int):
                 obligations.append(("exp argument",
                                     (1 << (w - 1)) if a > max_arg else 0))

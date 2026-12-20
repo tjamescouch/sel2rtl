@@ -282,6 +282,12 @@ def _eval_const_op_float(op, memo=None):
     return res
 
 
+def _is_time(name, ctx):
+    """Is `name` the step counter here? An inner binding of that name hides it."""
+    return ("__t_op__" in ctx and ctx["__t__"][1] == name
+            and name not in ctx)
+
+
 def _fold(expr, ctx, ienv, modc):
     """Evaluate expr to a float using space binders (ienv), module
     constants (modc) and sidecar scalars; None when it does not fold."""
@@ -295,10 +301,12 @@ def _fold(expr, ctx, ienv, modc):
             if isinstance(k[1], Op) and k[1].kind == "const":
                 return float(k[1].a)
             return None
+        if k is not None and k[0] == "const":      # the nearest binding wins
+            return float(k[1])
+        if _is_time(expr.id, ctx):
+            return None
         if expr.id in modc and not isinstance(modc[expr.id], list):
             return float(modc[expr.id])
-        if k is not None and k[0] == "const":
-            return float(k[1])
         if expr.id == "pi" and not _own("pi", ctx):
             return math.pi
         if expr.id == "inf" and not _own("inf", ctx):
@@ -1016,6 +1024,8 @@ def _apply_callable(fn_desc, arg_exprs: list, ctx, where_of: str, ienv, modc,
     if tag in ("helper", "prelude"):
         d = fn_desc[1]
         lex = fn_desc[2] if tag == "helper" else ctx
+        # the step index is not in scope in a definition outside the function
+        lex = {k: v for k, v in lex.items() if k != "__t_op__"}
         if tag == "helper" and d.where and ctx.get("__forbid_where_helper__"):
             raise Refuse(f"the helper '{d.name}' has a where-block; only a "
                          f"one-expression helper is inlined (in the "
@@ -1321,12 +1331,14 @@ def lower(expr, ctx, where_of: str, ienv, modc):
     if isinstance(expr, N.Name):
         if expr.id in ienv:
             return Op("const", float(ienv[expr.id]))
-        if ctx.get("__t__", ("", None))[1] == expr.id and "__t_op__" in ctx:
+        if _is_time(expr.id, ctx):
             ctx["__used_t__"][0] = True
             return ctx["__t_op__"]
         k = _lookup_ctx(expr.id, ctx, modc)
         if k is not None and k[0] == "val":
             return k[1]
+        if k is not None and k[0] == "const":
+            return Op("const", k[1])
         if expr.id in modc:
             mv = modc[expr.id]
             if isinstance(mv, list):
@@ -2943,6 +2955,7 @@ def _cse_regs(reg_ops: list) -> list:
                ("op", id(cb)) if isinstance(cb, Op) else (type(cb), cb))
         hit = cse_table.get(key)
         if hit is not None:
+            id_memo[oid] = hit      # or each path to op walks it again
             return hit
         node = Op(op.kind, ca, cb) if (ca is not op.a or cb is not op.b) else op
         cse_table[key] = node
@@ -3280,6 +3293,8 @@ def read_function(src: str, fn_name: str, streams: list, consts: dict,
         ctx[nm] = ("stream", size)
     for c, v in consts.items():
         ctx[c] = v if _is_callable_val(v) else _lang.const_entry(v)
+    if tname not in snames:
+        ctx.pop(tname, None)        # inside the function the step index hides it
 
     base_vals = {}
     scalar_base_candidates = set()
@@ -3553,7 +3568,8 @@ def read_design(src: str, sidecar: dict) -> Design:
                                   sidecar.get("streams", []), consts, w, f,
                                   name)
     return read_function(src, sidecar["function"], sidecar["streams"],
-                         consts, w, f, name)
+                         consts, w, f, name,
+                         full_exp=bool(sidecar.get("full_exp", False)))
 
 
 # -------------------------------------------------------- integer reference
@@ -3651,7 +3667,7 @@ def _expf_q(x, w, f, elut=None):
         r = r0
     t_ = r - _q(EXPLO, f)
     base = elut[0 if t_ < 0 else _exp_idx(t_, f)]
-    max_exp = 1 << (w - 2)
+    max_exp = (1 << (w - 1)) - 1
     if k == 0:
         return _mask(base, w)
     if k > 0:
@@ -4009,7 +4025,7 @@ def emit_verilog(d: Design, sqrt_wires: dict | None = None) -> str:
                          f"{EXPB}'d{EXPN} : {n}s[{EXPB - 1}:0]);")
             lines.append(f"  wire signed [{w - 1}:0] {n}b = elut[{n}i];")
             lines.append(f"  wire signed [{ew - 1}:0] {n}nk = -{n}k;")
-            max_exp = 1 << (w - 2)
+            max_exp = (1 << (w - 1)) - 1
             lines.append(f"  wire [7:0] {n}lsh = "
                          f"(({n}k > {ew}'sd0) && ({n}k < {ew}'sd{w - 1})) ? {n}k[7:0] : 8'd0;")
             lines.append(f"  wire [7:0] {n}rsh = "
