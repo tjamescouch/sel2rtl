@@ -61,14 +61,23 @@ each operation a unit and a clock, and the emitter writes that machine:
 - **A step counter and a ROM** holding the assignment. Timing never depends on
   the data.
 
-The assignment is made twice and the shorter kept. A pick or a sum reads its
+The assignment is made three times and the shortest kept. A pick or a sum reads its
 operands one a clock, so it can start before the last of them is written. The
 first assignment ignores that, as every build before it did. The second counts
 an operand that is read late as less urgent and lets its reader start early.
-Each is then tightened: every operation moves to the earliest clock its
-operands and its unit allow, in the same order. No build gets longer; attn4
-went from 436 clocks to 435, and the counting parrot of docs/tables.md from
-144 to 80.
+The third takes the ready operation that comes first in the program, not the
+one with the most work behind it; for a chain of matrix products that is the
+shortest. Each is then tightened: every operation moves to the earliest clock
+its operands and its unit allow, in the same order. No build gets longer; attn4
+went from 436 clocks to 435 with the second and to 397 with the third, and the
+counting parrot of docs/tables.md from 144 to 80.
+
+The values a sum or a pick reads one after another get neighbouring words of
+the memory, in the order they are read, and a sum's weights are neighbours in
+their ROM. So the rows of a sum differ only by addresses that go up by one.
+Nothing uses that yet (docs/storyteller.md, step 4). It costs words when many
+values are alive at once: 1,584 for the 1,100-value test where the lowest free
+word took 1,165.
 
 A scheduled build has `start` and `done`. Inputs are held until `done`, and all
 registers change together on it, so one `start` is one SEL step and learners work
@@ -82,13 +91,13 @@ three seeds (yosys and nextpnr, `src/example_fmax.py`):
 
 | Multiplier blocks | Block RAMs | LUTs | Median clock | Clocks per step |
 |---|---|---|---|---|
-| 2 of 28 | 11 of 56 | 1,319 | 69.2 MHz | 435 |
+| 2 of 28 | 11 of 56 | 1,314 | 65.8 MHz | 397 |
 
-That is 6.3 us a step at 69.2 MHz and 17.4 us at the board's 25 MHz.
+That is 6.0 us a step at 65.8 MHz and 15.9 us at the board's 25 MHz.
 
 The table below is the estimate the choice was made from: clocks per step, from a
 scheduling model run on the real op graphs before anything was built. It said 464
-for the build that takes 435.
+for the build that took 435 then and takes 397 now.
 
 | Lanes | Dividers | attn4 | mhattn4 (two heads, with norm) |
 |---|---|---|---|

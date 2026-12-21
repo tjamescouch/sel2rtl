@@ -558,13 +558,36 @@ def plan(d, spec: dict) -> Plan:
                     if isinstance(x, _Node):
                         lead.setdefault((n, x), i)
 
+    # the order the program computes things in: operands before the
+    # operation, in the order it reads them
+    rank = {}
+    for root in [n for _, n in outs] + list(ops):
+        st = [(root, 0)]
+        while st:
+            n, i = st.pop()
+            if n in rank or n not in ops:
+                continue
+            unit, what = ops[n]
+            kids = ([v for _, y, x in what for v in (x, y)] if unit == "lane"
+                    else list(what) if unit != "load" else [])
+            kids = [v for v in kids if isinstance(v, _Node)] + sorted(
+                needs[n], key=order.get)
+            if i < len(kids):
+                st.append((n, i + 1))
+                if kids[i] not in rank:
+                    st.append((kids[i], 0))
+            else:
+                rank[n] = len(rank)
+
     def length(writes, start):
         return max(max(writes) + 2,              # the last row commits
                    max((start[n] + 3 for n in kept), default=0))
 
-    def attempt(early):
+    def attempt(early, in_order=False):
         """One schedule. With early, the sweep counts an operand a pick or a
-        sum reads late as less urgent, and lets the reader start before it."""
+        sum reads late as less urgent, and lets the reader start before it.
+        With in_order, the ready operation that comes first in the program
+        goes first, not the one with the most work behind it."""
         left = {n: len(succ[n]) for n in ops}
         behind, ready = {}, [n for n in ops if left[n] == 0]
         while ready:
@@ -583,7 +606,8 @@ def plan(d, spec: dict) -> Plan:
         arrive = collections.defaultdict(list)       # row -> operations now ready
 
         def push(n):
-            heapq.heappush(queue[ops[n][0]], (-behind[n], order[n], n))
+            heapq.heappush(queue[ops[n][0]], (
+                rank[n] if in_order else -behind[n], order[n], n))
 
         for n in ops:
             if pend[n] == 0:
@@ -727,10 +751,12 @@ def plan(d, spec: dict) -> Plan:
 
         return writes, start, unit_of
 
-    # two schedules, the shorter kept; the first is the sweep alone, as it
-    # always was, so no build gets longer
-    writes, start, unit_of = min((attempt(False), attempt(True)),
-                                 key=lambda r: length(r[0], r[1]))
+    # three schedules, the shortest kept; the first is the sweep alone, as
+    # it always was, so no build gets longer. The third takes the program's
+    # own order, which is the shortest for a long chain of matrix products
+    writes, start, unit_of = min(
+        (attempt(False), attempt(True), attempt(False, True)),
+        key=lambda r: length(r[0], r[1]))
     total = length(writes, start)
 
     # a word of the memory is free again once the last operation that reads
@@ -751,16 +777,44 @@ def plan(d, spec: dict) -> Plan:
         for v, at in reads:
             if isinstance(v, _Node) and v in last:
                 last[v] = max(last[v], at)
-    addr, free, busy, words = {}, [], [], 0
-    for at, n in sorted(writes.items()):
-        while busy and busy[0][0] < at:
-            heapq.heappush(free, heapq.heappop(busy)[1])
-        if free:
-            addr[n] = heapq.heappop(free)
-        else:
-            addr[n], words = words, words + 1
-        heapq.heappush(busy, (last[n], addr[n]))
-    words = max(words, 1)
+    # The values a sum or a pick reads one after another (a vector) get
+    # neighbouring words in the order they are read, so that its rows differ
+    # only by addresses that go up by one (docs/storyteller.md, 4a). The
+    # longest readers choose first; a value is in one vector at most.
+    born = {n: at for at, n in writes.items()}
+    cands = []
+    for n, (unit, what) in ops.items():
+        if unit == "lane":
+            cands += [(n, [x for _, _, x in what]), (n, [y for _, y, _ in what])]
+        elif unit == "pick":
+            cands.append((n, list(what)))
+    block_of, blocks = {}, []
+    for n, vs in sorted(cands, key=lambda c: (-len(c[1]), start[c[0]], order[c[0]])):
+        vs = [v for v in vs if isinstance(v, _Node) and v in born]
+        if len(vs) > 1 and len(set(vs)) == len(vs) and not any(
+                v in block_of for v in vs):
+            for v in vs:
+                block_of[v] = len(blocks)
+            blocks.append(vs)
+    for n in born:
+        if n not in block_of:
+            blocks.append([n])
+    # each block takes the lowest run of words free from its first write to
+    # its last read
+    blocks.sort(key=lambda vs: min(born[v] for v in vs))
+    addr, until = {}, []                 # until[a]: the clock word a is last read
+    for vs in blocks:
+        at, k, a, run = min(born[v] for v in vs), len(vs), 0, 0
+        while run < k:
+            if a == len(until):
+                until.append(-1)
+            run = run + 1 if until[a] < at else 0
+            a += 1
+        end = max(last[v] for v in vs)
+        for i, v in enumerate(vs):
+            addr[v] = a - k + i
+            until[a - k + i] = end
+    words = max(len(until), 1)
     if words > MAX_WORDS:
         raise sl.Refuse(f"this schedule keeps {words} values at once and the "
                         f"memory holds {MAX_WORDS}")
@@ -796,15 +850,19 @@ def plan(d, spec: dict) -> Plan:
                 out[-1][1].append(y)
             else:
                 out.append((i, [y], x is not None))
-        return [(i, tuple(ys)) for i, ys, _ in out]
+        return [(i, tuple(ys), prod) for i, ys, prod in out]
 
+    # in the order the program computes things, the rows of matrices first
+    # and the added constants after them, so that the rows of one matrix
+    # are neighbours whatever is added between them
     weights, weights_at = [], {}
-    for n in sorted((n for n in ops if ops[n][0] == "lane"),
-                    key=lambda n: (start[n], order[n])):
-        for _, run in runs(ops[n][1]):
-            if run not in weights_at:
-                weights_at[run] = len(weights)
-                weights += run
+    for want in (True, False):
+        for n in sorted((n for n in ops if ops[n][0] == "lane"),
+                        key=lambda n: rank[n]):
+            for _, run, prod in runs(ops[n][1]):
+                if prod == want and run not in weights_at:
+                    weights_at[run] = len(weights)
+                    weights += run
     sb = _bits(N + D + (7 if rom_at else 6 if tb else 5 if picks
                         else 3 + roots))
     lb, ob = _bits(len(sources) or 1), _bits(len(outs))
@@ -844,7 +902,7 @@ def plan(d, spec: dict) -> Plan:
                 r[s + i + 1]["kf" if i == 0 else "kg"] = 1
                 r[s + i + 1]["ki"] = i
         elif unit == "lane":
-            wat = {i + j: weights_at[run] + j for i, run in runs(what)
+            wat = {i + j: weights_at[run] + j for i, run, _ in runs(what)
                    for j in range(len(run))}
             for i, (sign, y, x) in enumerate(what):
                 if x is not None:

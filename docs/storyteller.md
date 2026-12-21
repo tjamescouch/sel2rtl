@@ -107,13 +107,13 @@ the noise comes in on a port.
 
 Each line is one PR with its own test and planted fault.
 
-1. ~~The answer at one position of a map.~~ Done: 713 clocks for one
-   position of the small `talk` against 1,339 for all four.
+1. ~~The answer at one position of a map.~~ Done: 673 clocks for one
+   position of the small `talk` against 1,261 for all four.
 2. ~~A map inside a recurrence, so the window can slide.~~ Done: 24
    letters from a 4-letter window, SEL's letters exactly.
 3. ~~A table read on a schedule, and a value memory deeper than 1,024
    words that reuses a word once nothing reads it.~~ Done: the same 24
-   letters on a schedule, 566 clocks each, proved; the half-size model
+   letters on a schedule, 541 clocks each, proved; the half-size model
    keeps 1,180 words where it made 6,405 values.
 4. The program as loops (below). This is the large one, and it is three
    PRs, not one.
@@ -159,7 +159,8 @@ Step 4 is then:
   compressed yet; the build is the same machine with one more ROM.
   The weights' half is done: the half-size model has 10,583 weights in
   their ROM, its 10,800 or so stored once each, and its rows are 83 bits
-  for 114, so its program is 6.0 Mbit for 8.1. The memory's half is next.
+  for 114, so its program is 6.0 Mbit for 8.1. The memory's half is done
+  too: the values a sum reads are neighbours in the order it reads them.
 - **4b. The program as loops.** The row stream is written as a small
   program: play these rows `n` times, adding these steps to these
   addresses each time, nested two deep. A decoder in the chip plays it
@@ -171,6 +172,52 @@ Step 4 is then:
   values as symbols already. Two clocks with the same row shape ask the
   same question with different addresses, so it is asked once for each
   shape and each kind of step from one shape to the next.
+
+### 4b as written above does not work (measured 2026-12-22)
+
+With 4a in, the sliding-window model was scheduled at three sizes (scratch
+runs; the embedding is a table read here, so the clocks are fewer than in
+the table above) and its rows were written as nested loops by a search that
+allows any block of rows to repeat with any constant steps:
+
+| letters, features | clocks a letter | rows alike but for steps of 0 or 1 | left after nested loops |
+|---|---|---|---|
+| 4, 8 | 1,231 | 705 | 471 |
+| 8, 16 | 6,174 | 2,307 | 1,592 |
+| 16, 32 | 33,990 | 10,346 | 7,196 |
+
+A sum does become one run. But the runs do not repeat: 7,196 of 10,346 are
+left at half size, and at about 100 bits each that is 0.7 Mbit there and
+several times the chip at full size. Splitting the row into one track a
+unit, so that a compare does not break a sum's pattern, leaves 7,257. Two
+causes, both in how a flat op graph is scheduled:
+
+- **The order.** The planner takes whichever operation is ready and most
+  urgent (or first in the program). For `Wv h[j]` that is one row of the
+  matrix against every position, then the next row; each position's vector
+  is wherever it was put.
+- **The places.** A vector's words are neighbours, but where one vector is
+  relative to the next (position j and j+1) follows from when each was
+  first written, so the step from one to the next is not constant.
+
+The model itself is regular: about 36 matrix products and a few hundred
+vector operations a letter. The schedule would be that short if the
+planner scheduled a matrix product as one thing. So 4b becomes:
+
+- **4b-1. A sum is one row.** A row carries a count; the lane repeats it
+  that many clocks, its addresses going up by one. This is the run above:
+  33,990 rows become 10,346 at half size. Small, and the decoder is a
+  counter.
+- **4b-2. A matrix product is one operation.** The planner finds the sums
+  that read the same vector against neighbouring rows of weights, keeps
+  them together in row order, and gives their results neighbouring words.
+  The row then carries a second count. This needs the planner to know
+  about vectors, which today it does not; it is the large part.
+- **4b-3.** The same for the element-by-element operations (a relu over 64
+  values), which are most of what is left.
+
+Each step is measured the same way before the next is built, and the table
+above is the baseline.
 
 Lowering the half-size model to an op graph took 38 seconds and scheduling
 it 1 second, so the planner is not a limit at full size; the proof would

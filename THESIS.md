@@ -198,9 +198,9 @@ one.
   Status 2026-12-20: the technique is sharing units, not cached
   decoding. `"schedule": {"multipliers": 2, "dividers": 2}` in the
   sidecar builds the untouched attn4.sel on two multiplier blocks in
-  435 clocks a step. Same integers as the one-clock build in Icarus
+  397 clocks a step. Same integers as the one-clock build in Icarus
   and owaveform; equivalence proved clock by clock, except the exp
-  table's contents, a named gap; placed on the 25F at 69.2 MHz.
+  table's contents, a named gap; placed on the 25F at 65.8 MHz.
   docs/schedules.md, example_map.py.
   The transformer block was the test of that design: block4.sel on a
   schedule needed a square root unit and no other scheduler change.
