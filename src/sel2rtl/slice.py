@@ -4018,8 +4018,10 @@ def emit_verilog(d: Design, sqrt_wires: dict | None = None) -> str:
             n = f"rom_{tmp[0]}"
             # the index truncated toward zero, as SEL's onehot reads it
             lines.append(f"  wire signed [{w - 1}:0] {n}_a = {a};")
-            lines.append(f"  wire signed [{w - 1}:0] {n}_i = ({n}_a < {w}'sd0) ? "
-                         f"-((-{n}_a) >>> {f}) : ({n}_a >>> {f});")
+            # toward zero: a negative index rounds up. Not -((-a) >>> f),
+            # which is wrong for the lowest word, whose negation is itself
+            lines.append(f"  wire signed [{w - 1}:0] {n}_i = (({n}_a < {w}'sd0) ? "
+                         f"({n}_a + {w}'sd{(1 << f) - 1}) : {n}_a) >>> {f};")
             lines.append(f"  reg signed [{w - 1}:0] {n};")
             lines.append(f"  always @* case ({n}_i)")
             lines.extend(f"    {lit(j)}: {n} = {lit(_mask(_q(v, f), w))};"
@@ -4788,6 +4790,11 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
                 below_lsb.add(float(op.a))
             return
         if op.kind == "rom":
+            reach = (lim - 1) >> f       # the largest whole index in a word
+            if len(op.b) - 1 > reach:
+                raise Refuse(f"the table has {len(op.b)} entries and an index "
+                             f"in Q{w - f}.{f} reaches only entry {reach}; "
+                             "refusing the build")
             for x in op.b:
                 if not (abs(_q(x, f)) < lim):
                     raise Refuse(f"the table entry {x} does not fit "
