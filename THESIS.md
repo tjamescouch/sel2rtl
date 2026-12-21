@@ -162,25 +162,31 @@ subset of them.
 
 ### T5. No tax for being declarative
 
-- [ ] The SEL transformer and a hand-written jax.numpy equivalent,
+- [x] The SEL transformer and a hand-written jax.numpy equivalent,
   same task, same seed policy: held-out loss matches within noise, and
   wall-clock training time is within 1.5x (proposed).
-  Status 2026-12-19: measured (sel examples/files/transformer/tax.py,
-  cold processes, two step counts). Held-out loss agrees dead-on: SEL
-  0.4369 inside the twin's [0.4307, 0.4374] seed spread. Wall-clock
-  FAILS the bar at the example's own 500 steps: about 2.1x end to end
-  (2.8s against 1.3s). Most of that is about 1.5s of load, trace,
-  compile and witness measurement; a step costs SEL about 1.3x the
-  twin's (1.2x to 1.5x between rounds). Earlier figures here (2.5x, then
-  1.83x, with SEL cheaper per step) came from a twin that called its
-  compiled step from a Python loop, which charged the twin for the
-  dispatch; both sides now train in one compiled loop (F145). Closing
-  the box means cutting the fixed cost first.
+  Status 2026-12-20: met, on one cold run each (sel
+  examples/files/transformer/tax.py, three rounds, Apple M3 Ultra, JAX
+  0.10.2). Held-out loss: SEL 0.4369 inside the twin's [0.4308, 0.4374]
+  seed spread. Wall-clock at the example's own 500 steps: 1.29x, 1.30x
+  and 1.33x (2.5s against 1.9s). The margin is thin enough to say how it
+  was reached. Until this date the script read 1.91x (2.4s against
+  1.2s), because the twin's clock started after JAX was imported and
+  SEL's before; each clock now covers its side's imports, building and
+  training, and reading the data is charged to SEL alone. With the old
+  clocks the box would still be open: what is left of SEL's fixed cost
+  is the compile and the witness's full-data measurement, which the twin
+  does not make. A step costs SEL 1.21x to 1.28x the twin's. Not the
+  bar, but measured beside it: with SEL keeping compiled code on disk
+  (SEL_CACHE) a later run takes 0.83x to 0.88x of the twin's time.
+  Earlier figures here (2.5x, 2.1x, 1.83x) came from the uneven clocks,
+  and before F145 from a twin that called its compiled step from a
+  Python loop.
 - [x] The comparison script lives in the sel repo and runs in CI.
   Status 2026-12-19: tests/test_transformer.py::
   test_no_tax_for_being_declarative pins loss-in-band. The
-  timings miss the bar or straddle it, so they are printed, not claimed;
-  a guard fails only when a step costs over 2.5x the twin's.
+  timings are printed, not asserted: CI machines vary too much to hold
+  1.5x there. A guard fails only when a step costs over 2.5x the twin's.
 
 ### T6. "How" is separate from "what"
 
