@@ -49,7 +49,9 @@ class Refuse(Exception):
 @dataclasses.dataclass(frozen=True)
 class Op:
     # const | in | reg | add | sub | mul | neg | sin | relu | step | exp
-    # | expf | log | zgate | floor | div | sqrt | __var__
+    # | expf | log | zgate | floor | div | sqrt | rom | __var__
+    # rom: a = the index, b = the table (a tuple of floats); the entry at j
+    # when the index is exactly j, else 0 -- onehot(i, k) applied to a table
     kind: str
     a: object = None
     b: object = None          # for in/reg: the extra delay (int, 0 = none)
@@ -219,6 +221,28 @@ def _fold_const_seq(expr, ctx, ienv, modc):
     return None
 
 
+def _rom_pick(table, i):
+    """The table entry a rom op reads at index i: onehot's semantics."""
+    j = int(i) if float(i).is_integer() else -1
+    return float(table[j]) if 0 <= j < len(table) else 0.0
+
+
+def _onehot_index(v):
+    """x when v is exactly onehot(x, len(v)) as `onehot` lowers it, else None."""
+    if not v or not all(isinstance(e, Op) for e in v):
+        return None
+    try:
+        x = v[0].b.a.a                  # 1 - (step(x) + step(-x)), from x = 0
+    except AttributeError:
+        return None
+    if not isinstance(x, Op):
+        return None
+    for j, e in enumerate(v):
+        if e != _lang.cmp_op("=", x, Op("const", float(j)), Op):
+            return None
+    return x
+
+
 def _eval_const_op_float(op, memo=None):
     """Evaluate a pure-constant scalar Op DAG in float64, or None if stateful."""
     if not isinstance(op, Op):
@@ -255,6 +279,9 @@ def _eval_const_op_float(op, memo=None):
             res = None if va <= 0.0 else math.log(va)
         else:
             res = None if va < 0.0 else math.sqrt(va)
+    elif k == "rom":
+        vi = _eval_const_op_float(op.a, memo)
+        res = None if vi is None else _rom_pick(op.b, vi)
     elif k == "zgate":
         vc = _eval_const_op_float(op.a, memo)
         if vc is None:
@@ -1504,6 +1531,10 @@ def lower(expr, ctx, where_of: str, ienv, modc):
                                      f"[{_shape(v)}] vector (in the definition "
                                      f"of '{where_of}')")
                     mk = _map_op if "__L__" in ctx else Op
+                    ix = None if "__L__" in ctx else _onehot_index(v)
+                    if ix is not None:
+                        # a table read: one entry per output, no multiplies
+                        return [Op("rom", ix, tuple(float(c) for c in row)) for row in rows]
                     return [_sumtree([mk("mul", Op("const", float(c)), x)
                                       for c, x in zip(row, v)]) for row in rows]
         mv = lower(expr.fn, ctx, where_of, ienv, modc)
@@ -3774,6 +3805,10 @@ def reference_run(d: Design, stream_vals: dict, steps: int | None = None) -> dic
             return v if v > 0 else 0
         if op.kind == "zgate":
             return 0 if ev(op.a, ins) == 0 else ev(op.b, ins)
+        if op.kind == "rom":
+            i = ev(op.a, ins)
+            j = i >> f if i >= 0 and i & ((1 << f) - 1) == 0 else -1
+            return _mask(_q(op.b[j], f), w) if 0 <= j < len(op.b) else 0
         if op.kind == "floor":
             return _mask((ev(op.a, ins) >> f) << f, w)
         if op.kind == "step":
@@ -3864,6 +3899,8 @@ def float_run(d: Design, stream_vals: dict, steps: int | None = None) -> dict:
             return v if v > 0.0 else 0.0
         if op.kind == "zgate":
             return 0.0 if ev(op.a, ins) == 0.0 else ev(op.b, ins)
+        if op.kind == "rom":
+            return _rom_pick(op.b, ev(op.a, ins))
         if op.kind == "floor":
             return float(math.floor(ev(op.a, ins)))
         if op.kind == "step":
@@ -3961,6 +3998,17 @@ def emit_verilog(d: Design, sqrt_wires: dict | None = None) -> str:
             n = f"q_{tmp[0]}"
             lines.append(f"  wire signed [{w - 1}:0] {n} = "
                          f"({a} < {w}'sd0) ? {w}'sd0 : {a};")
+            return n
+        if op.kind == "rom":
+            a = ev(op.a)
+            tmp[0] += 1
+            n = f"rom_{tmp[0]}"
+            lines.append(f"  reg signed [{w - 1}:0] {n};")
+            lines.append(f"  always @* case ({a})")
+            lines.extend(f"    {lit(j << f)}: {n} = {lit(_mask(_q(v, f), w))};"
+                         for j, v in enumerate(op.b))
+            lines.append(f"    default: {n} = {w}'sd0;")
+            lines.append("  endcase")
             return n
         if op.kind == "zgate":
             c, b = ev(op.a), ev(op.b)
@@ -4722,6 +4770,11 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
             if op.a != 0 and _q(op.a, f) == 0:
                 below_lsb.add(float(op.a))
             return
+        if op.kind == "rom":
+            for x in op.b:
+                if not (abs(_q(x, f)) < lim):
+                    raise Refuse(f"the table entry {x} does not fit "
+                                 f"Q{w - f}.{f}; refusing the build")
         for ch in (op.a, op.b):
             if hasattr(ch, "kind"):
                 _gconsts(ch)
