@@ -370,11 +370,12 @@ def _eval_step_int(s, d, regs_sym, rhist_sym, ins_sym, iv_for_sqrt,
             a = ev(op.a)
             qs = [sl._mask(sl._q(x, f), w) for x in op.b]
             if isinstance(a, int):
-                j = a >> f if a >= 0 and a % (1 << f) == 0 else -1
+                j = sl._trunc_q(a, f)
                 return qs[j] if 0 <= j < len(qs) else 0
-            v = 0
+            v = 0                       # entry j when a truncates to j
             for j in reversed(range(len(qs))):
-                v = z3.If(a == (j << f), qs[j], v)
+                lo = a > -(1 << f) if j == 0 else a >= (j << f)
+                v = z3.If(z3.And(lo, a < ((j + 1) << f)), qs[j], v)
             r = z3.Int(f"rom_{tag}_{k}")
             s.add(r == v)
             return r
