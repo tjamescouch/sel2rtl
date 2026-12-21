@@ -60,6 +60,8 @@ def _wide(e, unknowns):
     if isinstance(e, N.App):
         return _wide(e.fn, unknowns) or _wide(e.arg, unknowns)
     if isinstance(e, N.Call):
+        if isinstance(e.fn, N.Name) and e.fn.id == "xent":
+            return False                # a number, whatever its logits are
         return any(_wide(a, unknowns) for a in e.args)
     return False
 
@@ -175,6 +177,23 @@ def _back(e, adj, grads, unknowns, consts=None):
     if isinstance(e, N.Call) and isinstance(e.fn, N.Name) \
             and e.fn.id == "relu" and len(e.args) == 1:
         _back(e.args[0], ("gate", e.args[0], adj), grads, unknowns, consts)
+        return
+    if isinstance(e, N.Call) and isinstance(e.fn, N.Name) \
+            and e.fn.id == "xent" and len(e.args) == 2:
+        # d xent(z, y) / dz = softmax(z) - onehot(y, k): the model's
+        # distribution less the letter that came
+        z, y = e.args
+        if any(_touch(y, u) for u in unknowns):
+            raise Refuse("the label of xent holds an unknown; only the "
+                         "logits are differentiated")
+        k = (unknowns.get(z.fn.id) if isinstance(z, N.App)
+             and isinstance(z.fn, N.Name) else None)
+        if not isinstance(k, tuple):
+            raise Refuse("the logits of xent must be a matrix unknown "
+                         "applied to a vector, so their length is known")
+        slope = N.BinOp("-", N.Call(N.Name("softmax"), (z,)),
+                        N.Call(N.Name("onehot"), (y, N.Num(str(k[0])))))
+        _back(z, _mul(adj, ("ast", slope)), grads, unknowns, consts)
         return
     if isinstance(e, N.App) and (
             isinstance(e.fn, N.Num) or isinstance(e.fn, N.Name)
