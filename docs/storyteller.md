@@ -75,12 +75,20 @@ And two that are about the chip around the model, not the model:
    exclusive-or and no bit shift, so that register cannot be written in SEL
    today.
 
-## What I propose
+## What is decided
+
+James, 2026-12-20: a different story from the same seed is acceptable, and
+the noise comes in on a port.
 
 - **The noise is an input.** The chip takes 65 numbers a letter on a port
   and the testbench drives them from the same shift register `qref.py`
-  uses. The alternative, a noise source in the language, is a change to SEL
-  syntax, which is James's call and not needed to close T3. It can follow.
+  uses. That closes the burn-down without touching the language, but the
+  chip is not self-contained: on a board something has to drive the port.
+  When the board work (T7) needs that, a small hand-written shift register
+  goes beside the chip, wired to the port and listed in `closed.json` as
+  the one exception. Not chosen: exclusive-or and shifts in SEL, a syntax
+  change for one use; or a noise source sel2rtl picks for itself, whose
+  noise would not be SEL's.
 - **The reference changes, and says so.** sel2rtl's integers are not
   `qref.py`'s: a 4,097-entry exponential table against 1,024, a square root
   against a table and one Newton step, no saturation rails. The chip will
@@ -112,9 +120,6 @@ are small and useful without the rest.
 
 ## What is not decided
 
-- Whether a different story from the same seed is acceptable. Everything
-  above assumes yes.
-- Whether the noise may come in on a port for now.
-- Whether this is worth doing before T5 and T7. It closes babytalk's
-  burn-down list; it does not tick a THESIS.md box by itself, since T3's
-  open box is about refusals.
+- Whether this is worth doing before T7. It closes babytalk's burn-down
+  list; it does not tick a THESIS.md box by itself, since T3's open box is
+  about refusals.
