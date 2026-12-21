@@ -541,111 +541,191 @@ def plan(d, spec: dict) -> Plan:
     size = {n: len(op[1]) if op[0] in ("lane", "pick") else 1
             for n, op in ops.items()}
 
-    left = {n: len(succ[n]) for n in ops}
-    behind, ready = {}, [n for n in ops if left[n] == 0]
-    while ready:
-        n = ready.pop()
-        behind[n] = (size[n] + wait[ops[n][0]]
-                     + max((behind[s] for s in succ[n]), default=0))
-        for x in needs[n]:
-            left[x] -= 1
-            if left[x] == 0:
-                ready.append(x)
-    assert len(behind) == len(ops), "the op graph has a cycle"
+    # a pick or a sum reads its i-th operand i clocks after it starts, so it
+    # may start that much before the operand is written (the second pass
+    # below uses this, and the sweep when asked)
+    lead = {}
+    for n, (unit, what) in ops.items():
+        if unit in ("pick", "lane"):
+            for i, term in enumerate(what):
+                for x in ((term,) if unit == "pick" else term[1:]):
+                    if isinstance(x, _Node):
+                        lead.setdefault((n, x), i)
 
-    queue = collections.defaultdict(list)        # unit -> ready operations
-    pend = {n: len(needs[n]) for n in ops}
-    arrive = collections.defaultdict(list)       # row -> operations now ready
+    def length(writes, start):
+        return max(max(writes) + 2,              # the last row commits
+                   max((start[n] + 3 for n in kept), default=0))
 
-    def push(n):
-        heapq.heappush(queue[ops[n][0]], (-behind[n], order[n], n))
+    def attempt(early):
+        """One schedule. With early, the sweep counts an operand a pick or a
+        sum reads late as less urgent, and lets the reader start before it."""
+        left = {n: len(succ[n]) for n in ops}
+        behind, ready = {}, [n for n in ops if left[n] == 0]
+        while ready:
+            n = ready.pop()
+            behind[n] = (size[n] + wait[ops[n][0]]
+                         + max((behind[s] - (lead.get((s, n), 0) if early else 0)
+                                for s in succ[n]), default=0))
+            for x in needs[n]:
+                left[x] -= 1
+                if left[x] == 0:
+                    ready.append(x)
+        assert len(behind) == len(ops), "the op graph has a cycle"
 
-    for n in ops:
-        if pend[n] == 0:
-            push(n)
-    writes, start, unit_of = {}, {}, {}
-    # a divider or the root unit holds its result until the port is free
-    lane_free, free = [0] * N, {"div": [0] * D, "root": [0] * roots}
-    pick_free = port_free = 0
+        queue = collections.defaultdict(list)        # unit -> ready operations
+        pend = {n: len(needs[n]) for n in ops}
+        arrive = collections.defaultdict(list)       # row -> operations now ready
 
-    def place(n, t, k, at):
-        assert at not in writes
-        writes[at], start[n], unit_of[n] = n, t, k
-        for s in succ[n]:
-            pend[s] -= 1
-            ready_at[s] = max(ready_at[s], at + 1)
-            if pend[s] == 0:
-                arrive[ready_at[s]].append(s)
+        def push(n):
+            heapq.heappush(queue[ops[n][0]], (-behind[n], order[n], n))
 
-    ready_at = collections.Counter()
+        for n in ops:
+            if pend[n] == 0:
+                push(n)
+        writes, start, unit_of = {}, {}, {}
+        # a divider or the root unit holds its result until the port is free
+        lane_free, free = [0] * N, {"div": [0] * D, "root": [0] * roots}
+        pick_free = port_free = 0
 
-    def take(unit, t):
-        """The most urgent ready operation whose write finds the port free."""
-        skipped, got = [], None
-        while queue[unit]:
-            e = heapq.heappop(queue[unit])
-            if t + size[e[2]] - 1 + wait[unit] not in writes:
-                got = e
-                break
-            skipped.append(e)
-        for e in skipped:
-            heapq.heappush(queue[unit], e)
-        return got
+        def place(n, t, k, at):
+            assert at not in writes
+            writes[at], start[n], unit_of[n] = n, t, k
+            for s in succ[n]:
+                pend[s] -= 1
+                ready_at[s] = max(ready_at[s], at + 1
+                                  - (lead.get((s, n), 0) if early else 0))
+                if pend[s] == 0:
+                    arrive[max(ready_at[s], t + 1)].append(s)
 
-    t, placed = 0, 0
-    while placed < len(ops):
-        for n in arrive.pop(t, ()):
-            push(n)
-        for k in range(N):
-            if lane_free[k] <= t and (e := take("lane", t)):
-                n = e[2]
-                place(n, t, k, t + size[n] - 1 + wait["lane"])
-                lane_free[k] = t + size[n]
-                placed += 1
-        # the pick unit has a read port of its own, one value a clock
-        if picks and pick_free <= t and (e := take("pick", t)):
-            n = e[2]
-            place(n, t, 0, t + size[n] - 1 + wait["pick"])
-            pick_free = t + size[n]
-            placed += 1
-        # the other units share one pair of read ports: one start per clock
-        best = None
-        for unit in ("div", "root", "tab", "cmp", "fetch", "store"):
-            if t < port_free:    # a store reads its value a clock later
-                break
-            if unit in free and not any(x <= t for x in free[unit]):
-                continue
-            if unit in free or unit == "store":
-                e = heapq.heappop(queue[unit]) if queue[unit] else None
-            else:
-                e = take(unit, t)
-            if e and (best is None or e < best[1]):
-                if best:
-                    heapq.heappush(queue[best[0]], best[1])
-                best = (unit, e)
-            elif e:
+        ready_at = collections.Counter()
+
+        def take(unit, t):
+            """The most urgent ready operation whose write finds the port free."""
+            skipped, got = [], None
+            while queue[unit]:
+                e = heapq.heappop(queue[unit])
+                if t + size[e[2]] - 1 + wait[unit] not in writes:
+                    got = e
+                    break
+                skipped.append(e)
+            for e in skipped:
                 heapq.heappush(queue[unit], e)
-        if best and best[0] == "store":
-            start[best[1][2]], port_free = t, t + 2
-            placed += 1
-        elif best:
-            unit, (_, _, n) = best
-            k, at = 0, t + wait[unit]
-            if unit in free:
-                k = next(i for i, x in enumerate(free[unit]) if x <= t)
+            return got
+
+        t, placed = 0, 0
+        while placed < len(ops):
+            for n in arrive.pop(t, ()):
+                push(n)
+            for k in range(N):
+                if lane_free[k] <= t and (e := take("lane", t)):
+                    n = e[2]
+                    place(n, t, k, t + size[n] - 1 + wait["lane"])
+                    lane_free[k] = t + size[n]
+                    placed += 1
+            # the pick unit has a read port of its own, one value a clock
+            if picks and pick_free <= t and (e := take("pick", t)):
+                n = e[2]
+                place(n, t, 0, t + size[n] - 1 + wait["pick"])
+                pick_free = t + size[n]
+                placed += 1
+            # the other units share one pair of read ports: one start per clock
+            best = None
+            for unit in ("div", "root", "tab", "cmp", "fetch", "store"):
+                if t < port_free:    # a store reads its value a clock later
+                    break
+                if unit in free and not any(x <= t for x in free[unit]):
+                    continue
+                if unit in free or unit == "store":
+                    e = heapq.heappop(queue[unit]) if queue[unit] else None
+                else:
+                    e = take(unit, t)
+                if e and (best is None or e < best[1]):
+                    if best:
+                        heapq.heappush(queue[best[0]], best[1])
+                    best = (unit, e)
+                elif e:
+                    heapq.heappush(queue[unit], e)
+            if best and best[0] == "store":
+                start[best[1][2]], port_free = t, t + 2
+                placed += 1
+            elif best:
+                unit, (_, _, n) = best
+                k, at = 0, t + wait[unit]
+                if unit in free:
+                    k = next(i for i, x in enumerate(free[unit]) if x <= t)
+                    while at in writes:
+                        at += 1
+                    free[unit][k] = at
+                place(n, t, k, at)
+                placed += 1
+            if queue["load"] and t not in writes:
+                n = heapq.heappop(queue["load"])[2]
+                place(n, t, 0, t)
+                placed += 1
+            t += 1
+
+        # second pass, same order, same units: each operation moves to the
+        # earliest clock its operands and its unit allow. The sweep above
+        # releases an operation only when its last operand is placed, so a pick
+        # after 65 fetches waited for all of them though it reads one a clock.
+        swept = (writes, start, dict(unit_of))
+        first = sorted(ops, key=lambda n: (start[n], order[n]))
+        writes, done, new = {}, {}, {}
+        lane_free, pick_free = [0] * N, 0
+        free = {"div": [0] * D, "root": [0] * roots}
+        port = set()                                 # clocks the shared ports start a read
+        for n in first:
+            unit, k = ops[n][0], unit_of.get(n, 0)
+            t = max((done[x] + 1 - lead.get((n, x), 0) for x in needs[n]), default=0)
+            t = max(t, 0)
+            if unit == "load":
+                while t in writes:
+                    t += 1
+                at = t
+            elif unit == "lane":
+                t = max(t, lane_free[k])
+                while t + size[n] - 1 + wait[unit] in writes:
+                    t += 1
+                at, lane_free[k] = t + size[n] - 1 + wait[unit], t + size[n]
+            elif unit == "pick":
+                t = max(t, pick_free)
+                while t + size[n] - 1 + wait[unit] in writes:
+                    t += 1
+                at, pick_free = t + size[n] - 1 + wait[unit], t + size[n]
+            elif unit == "store":
+                while t in port or t + 1 in port:
+                    t += 1
+                port |= {t, t + 1}
+                new[n], done[n] = t, t + wait[unit]
+                continue
+            elif unit in free:
+                t = max(t, free[unit][k])
+                while t in port:
+                    t += 1
+                at = t + wait[unit]
                 while at in writes:
                     at += 1
                 free[unit][k] = at
-            place(n, t, k, at)
-            placed += 1
-        if queue["load"] and t not in writes:
-            n = heapq.heappop(queue["load"])[2]
-            place(n, t, 0, t)
-            placed += 1
-        t += 1
+                port.add(t)
+            else:                                    # tab, cmp, fetch
+                while t in port or t + wait[unit] in writes:
+                    t += 1
+                at = t + wait[unit]
+                port.add(t)
+            writes[at], new[n], done[n] = n, t, at
+        start = new
+        # moving one operation earlier can take the clock another wrote in, so
+        # the second pass is kept only where it is the shorter
+        if length(writes, start) >= length(*swept[:2]):
+            writes, start, unit_of = swept
 
-    total = max(max(writes) + 2,                 # the last row commits
-                max((start[n] + 3 for n in kept), default=0))
+        return writes, start, unit_of
+
+    # two schedules, the shorter kept; the first is the sweep alone, as it
+    # always was, so no build gets longer
+    writes, start, unit_of = min((attempt(False), attempt(True)),
+                                 key=lambda r: length(r[0], r[1]))
+    total = length(writes, start)
     ab = _bits(words)
     sb = _bits(N + D + (6 if tb else 5 if picks else 3 + roots))
     lb, ob = _bits(len(sources) or 1), _bits(len(outs))

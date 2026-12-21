@@ -243,6 +243,64 @@ def pick_unit(out):
           f"{len(faults) + 1} planted faults are caught")
 
 
+def one_position(out):
+    """docs/storyteller.md, step 1: the answer of a map may be read at one
+    position. A small transformer (embedding as a table read, positions,
+    causal attention, a relu layer, layer norm, readout) returning the
+    logits at its last position gives the integers the all-positions build
+    gives there, one clock a step and on a schedule, and builds less."""
+    L, DM, DK, DH, V = 4, 4, 2, 8, 5
+    rng = np.random.default_rng(20261221)
+    r = lambda *sh: (rng.normal(size=sh) * (0.6 / np.sqrt(sh[-1]))).round(4).tolist()  # noqa: E731
+    consts = {"Emt": r(DM, V), "P": r(L, DM), "Wq": r(DK, DM), "Wk": r(DK, DM),
+              "Wv": r(DM, DM), "W1": r(DH, DM), "b1": r(DH), "W2": r(DM, DH),
+              "b2": r(DM), "Wo": r(V, DM),
+              "M": [[100.0 * (j > i) for j in range(L)] for i in range(L)]}
+    body = f"""ln(z) = c * (mean(c * c) + 1e-4) ^ (0 - 0.5)
+  where c = z - mean(z)
+
+talk(cs) = y
+  where h[i] = Emt onehot(cs[i][0], {V}) + P[i]
+        z[i] = h[i] + E[j ~ %[j; sqrt({DK})] (M[i, j] - (Wq h[i]) . (Wk h[j]))] (Wv h[j])
+        o[i] = z[i] + W2 relu(W1 z[i] + b1) + b2
+"""
+    data = {"cs": [[float(x) for x in rng.integers(0, V, L)] for _ in range(4)]}
+    ints, clocks = {}, {}
+    for tag, last in (("all", "y[i] = Wo ln(o[i])"), ("last", f"y = Wo ln(o[{L - 1}])"),
+                      ("first", "y = Wo ln(o[0])")):
+        (out / f"pos_{tag}.sel").write_text(body + "        " + last + "\n")
+        for sched in (False, True):
+            sc = {"name": f"pos_{tag}" + ("_s" if sched else ""), "function": "talk",
+                  "streams": [{"name": "cs", "size": L}],
+                  "map": {"input": "cs", "length": L, "dim": 1},
+                  "format": {"width": 24, "fraction": 14}, "constants": consts,
+                  "float_check": {"call": "talk(cs)", "register": "y", "max_error": 0.02}}
+            if sched:
+                sc["schedule"] = {"multipliers": 1, "dividers": 1}
+            rep = sl.build(out / f"pos_{tag}.sel", sc, out, data)   # SEL, Icarus
+            d = sl.read_design((out / f"pos_{tag}.sel").read_text(), sc)
+            run = sl.reference_run(d, {f"cs__{i}": [row[i] for row in data["cs"]]
+                                       for i in range(L)})
+            ints[tag, sched] = run
+            clocks[tag, sched] = (rep.get("schedule") or {}).get("clocks_per_step", 1)
+    for sched in (False, True):
+        for k in range(V):
+            assert ints["last", sched][f"y__{k}"] == \
+                ints["all", sched][f"y__{(L - 1) * V + k}"], (sched, k)
+            assert ints["first", sched][f"y__{k}"] == ints["all", sched][f"y__{k}"]
+        # the two positions are not the same numbers, so reading the wrong
+        # one would show
+        assert any(ints["last", sched][f"y__{k}"] != ints["first", sched][f"y__{k}"]
+                   for k in range(V))
+    # (the mask is a number, so position 0 still weighs every position:
+    # both single positions cost about the same)
+    assert max(clocks["first", True], clocks["last", True]) < 0.7 * clocks["all", True]
+    print(f"maps: the answer at one position is the all-positions answer there, "
+          f"bit for bit; on a schedule {clocks['last', True]} clocks for the last "
+          f"position and {clocks['first', True]} for the first against "
+          f"{clocks['all', True]} for all {L}")
+
+
 def story(out):
     """docs/storyteller.md, step 2: a map inside a recurrence. A helper with
     per-position definitions, called from a recurrence, is a map over what
@@ -1194,6 +1252,7 @@ def main():
         root_unit()
         pick_unit(out)
         table_port(out)
+        one_position(out)
         story(out)
         schedules(random.Random(20261220), out)
         arithmetic(out)

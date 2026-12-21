@@ -46,6 +46,15 @@ each operation a unit and a clock, and the emitter writes that machine:
 - **A step counter and a ROM** holding the assignment. Timing never depends on
   the data.
 
+The assignment is made twice and the shorter kept. A pick or a sum reads its
+operands one a clock, so it can start before the last of them is written. The
+first assignment ignores that, as every build before it did. The second counts
+an operand that is read late as less urgent and lets its reader start early.
+Each is then tightened: every operation moves to the earliest clock its
+operands and its unit allow, in the same order. No build gets longer; attn4
+went from 436 clocks to 435, and the counting parrot of docs/tables.md from
+144 to 80.
+
 A scheduled build has `start` and `done`. Inputs are held until `done`, and all
 registers change together on it, so one `start` is one SEL step and learners work
 the same way as attention. block4 already works this way. Builds without a
@@ -58,13 +67,13 @@ three seeds (yosys and nextpnr, `src/example_fmax.py`):
 
 | Multiplier blocks | Block RAMs | LUTs | Median clock | Clocks per step |
 |---|---|---|---|---|
-| 2 of 28 | 13 of 56 | 1,208 | 67.2 MHz | 436 |
+| 2 of 28 | 13 of 56 | 1,211 | 66.2 MHz | 435 |
 
-That is 6.5 us a step at 67.2 MHz and 17.4 us at the board's 25 MHz.
+That is 6.6 us a step at 66.2 MHz and 17.4 us at the board's 25 MHz.
 
 The table below is the estimate the choice was made from: clocks per step, from a
 scheduling model run on the real op graphs before anything was built. It said 464
-for the build that takes 436.
+for the build that takes 435.
 
 | Lanes | Dividers | attn4 | mhattn4 (two heads, with norm) |
 |---|---|---|---|
@@ -90,7 +99,7 @@ nothing unless dividers are added too. That is why the field names both.
    this clock? Every stored value is an opaque symbol. A result is tied to its
    operands only in the clock that computes it.
 
-Step 3 was the riskiest part of the design, and it finishes: attn4 is 439 questions
+Step 3 was the riskiest part of the design, and it finishes: attn4 is 438 questions
 and takes a few seconds. One of them covers the divider for every operand: by
 induction over its quotient bits, the result is the truncated quotient. The square
 root unit gets the same treatment when there is one. Every
