@@ -105,18 +105,72 @@ the noise comes in on a port.
 
 ## Order of work
 
-Each line is one PR with its own test and planted fault. The first three
-are small and useful without the rest.
+Each line is one PR with its own test and planted fault.
 
-1. The answer at one position of a map.
-2. A map inside a recurrence, so the window can slide. Test: the small
-   `talk` above generating 40 letters with the noise as a stream.
-3. Weights in a ROM of their own, and a value memory deeper than 1,024.
-4. Counted loops in the schedule for a matrix times a vector, with the
-   proof asked once a loop. This is the large one, the size of the table
-   port.
+1. ~~The answer at one position of a map.~~ Done: 713 clocks for one
+   position of the small `talk` against 1,339 for all four.
+2. ~~A map inside a recurrence, so the window can slide.~~ Done: 24
+   letters from a 4-letter window, SEL's letters exactly. On a schedule
+   that build is refused: a table read has no unit there yet.
+3. A table read on a schedule, and a value memory deeper than 1,024 words
+   that reuses a word once nothing reads it.
+4. The program as loops (below). This is the large one, and it is three
+   PRs, not one.
 5. The full-size build, its testbench, and babytalk's PR: `gen_lm.py` off
    the burn-down list, `talk_lm.v` from `synth/chips/`.
+
+## What was measured after steps 1 and 2
+
+The small `talk` at three sizes, last position only, one multiplier and one
+divider (scratch runs, 2026-12-21, the memory limit lifted to see past it):
+
+| letters, features | clocks a step | values kept | program ROM | runs | row shapes |
+|---|---|---|---|---|---|
+| 4, 8 | 2,193 | 500 | 0.20 Mbit | 829 | 55 |
+| 8, 16 | 16,748 | 2,735 | 1.81 Mbit | 3,789 | 111 |
+| 16, 32 | 71,420 | 6,405 | 8.14 Mbit | 11,307 | 124 |
+
+A run is a stretch of rows alike but for their addresses and weights; a row
+shape is a row with those left out. Three things follow, and two of them
+correct what is written above.
+
+- **The weights are not in the value memory.** A weight is a number in the
+  program row that multiplies by it, 24 bits of a 114-bit row. What fills
+  the value memory is every intermediate result, each in a word of its own
+  that is never used again. So the memory needs reuse, not a second ROM,
+  and the weights need a ROM because the program has to stop carrying them.
+- **Runs alone are not enough.** A sum is one run, and its first and last
+  rows are runs of their own, so there are about two runs a value: 11,307
+  at half size, perhaps 25,000 at full size. At 70 bits a run that is 1.75
+  million bits, beside 0.55 million for the weights, on a chip with about 1
+  million. The saving has to come from the level above: a matrix times a
+  vector is the same few runs repeated once a row of the matrix, with every
+  address moved on by a fixed amount.
+- **There are few row shapes**: 124 at half size, growing slowly. So a
+  program row can be a shape number, a count, and the starting addresses.
+
+Step 4 is then:
+
+- **4a. Weights in a ROM, and vectors side by side.** A lane takes its
+  constant from a weight ROM at an address in the row. A vector's values
+  get neighbouring words, in the order a sum reads them. After this the
+  rows of a sum differ only by addresses that go up by one. Nothing is
+  compressed yet; the build is the same machine with one more ROM.
+- **4b. The program as loops.** The row stream is written as a small
+  program: play these rows `n` times, adding these steps to these
+  addresses each time, nested two deep. A decoder in the chip plays it
+  back into the same row stream as before, so everything after the
+  decoder is unchanged. That the stored program expands to the planner's
+  row stream is checked by expanding it, every row; that the decoder's
+  hardware does what the expansion does is one small proof.
+- **4c. The proof, once a shape.** The clock-by-clock proof treats stored
+  values as symbols already. Two clocks with the same row shape ask the
+  same question with different addresses, so it is asked once for each
+  shape and each kind of step from one shape to the next.
+
+Lowering the half-size model to an op graph took 38 seconds and scheduling
+it 1 second, so the planner is not a limit at full size; the proof would
+be, without 4c.
 
 ## What is not decided
 
