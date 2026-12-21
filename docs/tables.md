@@ -98,19 +98,21 @@ from the parrot's objective at 65 letters, each with
 
 | | clocks a letter | step memory | check |
 |---|---|---|---|
-| counting rule (`via exact`), 18 bits | 144 | 72 words | 3 s |
-| gradient step (`via sgd`), Q8.10 | 3,142 | 849 words | 26 s |
+| counting rule (`via exact`), 18 bits | 80 | 72 words | 3 s |
+| gradient step (`via sgd`), Q8.10 | 3,011 | 849 words | 27 s |
 
-The counting parrot is 65 fetches, 65 compares and one store, one after the
-other; the hand-written chip takes 66 clocks. Icarus agrees with the integer reference on every prediction and on all
-4,225 entries of the memory, and the build is proved (146 questions, 11 s).
-yosys `synth_ecp5`: 700 cells, of them 362 LUTs, 228 flip-flops, 15 block
+The counting parrot is 65 fetches, 65 compares and one store. The compares
+run a few clocks behind the fetches (they ran after them, 144 clocks, until
+the scheduler learned to overlap the two); the hand-written chip takes 66
+clocks. Icarus agrees with the integer reference on every prediction and on all
+4,225 entries of the memory, and the build is proved (82 questions, 12 s).
+yosys `synth_ecp5`: 692 cells, of them 362 LUTs, 227 flip-flops, 15 block
 RAMs (the table's depth is rounded up to 8,192 words) and 2 multiplier
 blocks. As registers the same program is 4,225 words of flip-flops
 and a multiply for each.
 
 The gradient-step parrot spends its clocks on 65 divides at one clock a bit.
-It has not been simulated or proved at 65 letters; at 5 letters it is 251
+It has not been simulated or proved at 65 letters; at 5 letters it is 239
 clocks and is both.
 
 ## How it is checked
