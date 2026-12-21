@@ -429,6 +429,32 @@ def gradients():
     refused(d("loss = @[w: [2]] E (w^2)\n" + via), "vector")
     refused(d(head.format("") + via + " start w: [1, 2]"), "shape")
     assert "w[0] = 3.0" in d(head.format("") + via + " start w: 3.0")()
+
+    # cross-entropy over a table: the slope in the logits is
+    # softmax - onehot, laid on the column the previous letter picks
+    rng = np.random.default_rng(20261222)
+    xe = "loss = @[B: [4, 4]] E (xent(B onehot(c, 4), y))\nloss via sgd(0.5)"
+    for _ in range(3):
+        B0, c, y = rng.normal(0, 1, (4, 4)), float(rng.integers(4)), float(rng.integers(4))
+        src = derive.derive_sgd(xe, ["c", "y"], 3, "f", init={"B": B0.tolist()})
+        got = np.asarray(sl.sel.Program(src, data={"c": [c] * 3, "y": [y] * 3})
+                         .eval("f(c, y)"))[1]
+
+        def xloss(B):
+            return float(sl.sel.Program("val = xent(B onehot(c, 4), y)",
+                                        data={"B": B, "c": c, "y": y}).eval("val"))
+        for i in range(4):
+            for j in range(4):
+                h = np.zeros((4, 4))
+                h[i, j] = 1e-5
+                want = (xloss(B0 + h) - xloss(B0 - h)) / 2e-5
+                assert abs((B0 - got)[i, j] / 0.5 - want) < 1e-6, (i, j)
+    refused(lambda: derive.derive_sgd(
+        "loss = @[B: [4, 4], w: R] E (xent(B onehot(c, 4), w))\nloss via sgd(0.5)",
+        ["c"], 3, "f"), "label of xent")
+    refused(lambda: derive.derive_sgd(
+        "loss = @[v: [4]] E (xent(v, y))\nloss via sgd(0.5)", ["y"], 3, "f"),
+        "logits of xent")
     print("derived steps match SEL's objective by difference quotient; what "
           "the deriver has no rule for is refused, not dropped")
 
