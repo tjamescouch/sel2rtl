@@ -46,6 +46,25 @@ class Refuse(Exception):
 
 
 # ---------------------------------------------------------------- op graph
+# top's compare chain, by the id of its result: (the result, the values it
+# picks among). A scheduled build runs one compare a clock from this note;
+# schedule.check still compares what that makes with the chain itself.
+_TOPS: dict = {}
+
+
+def _note_top(result, values) -> None:
+    import weakref
+    for k in [k for k, (r, _) in _TOPS.items() if r() is None]:
+        del _TOPS[k]
+    _TOPS[id(result)] = (weakref.ref(result), list(values))
+
+
+def top_values(op):
+    """The values `op` picks among when it is the result of a top, else None."""
+    note = _TOPS.get(id(op))
+    return note[1] if note and note[0]() is op else None
+
+
 @dataclasses.dataclass(frozen=True)
 class Op:
     # const | in | reg | add | sub | mul | neg | sin | relu | step | exp
@@ -1698,6 +1717,8 @@ def lower(expr, ctx, where_of: str, ienv, modc):
                     gt = Op("step", Op("sub", arr[ix], bval))
                     bval = _lang.select_scalar(gt, arr[ix], bval, Op)
                     bidx = _lang.select_scalar(gt, Op("const", float(ix)), bidx, Op)
+                if len(arr) > 1:
+                    _note_top(bidx, arr)
                 return bidx
 
             return _top_last(a)
@@ -3018,6 +3039,9 @@ def _cse_regs(reg_ops: list) -> list:
         node = Op(op.kind, ca, cb) if (ca is not op.a or cb is not op.b) else op
         cse_table[key] = node
         id_memo[oid] = node
+        among = top_values(op)
+        if among is not None and node is not op:
+            _note_top(node, [_cse(v) for v in among])   # the note follows
         return node
 
     return [(flat, _cse(op), b0) for flat, op, b0 in reg_ops]
@@ -4425,6 +4449,23 @@ def emit_scheduled(p) -> str:
                     "    end"]
         choose.append((p.sel("root"), "rv"))
     choose.append((p.sel("load"), "load"))
+    if p.picks:
+        # top, one compare a clock: the first value, then each later one
+        # takes the place when it exceeds the best so far (as the unrolled
+        # chain compares: the wrapped difference is positive)
+        kb = dict(p.layout)["ki"]
+        L += [f"  reg signed [{w - 1}:0] pv, kbest, kidx;",
+              f"  wire signed [{w - 1}:0] kd = pv - kbest;",
+              f"  wire kgt = kd > {w}'sd0;" if f < w - 1 else
+              "  wire kgt = 1'b0;",
+              f"  wire [{w - 1}:0] kix = {{{w - kb}'d0, u_ki}} << {f};"
+              if w > kb else f"  wire [{w - 1}:0] kix = u_ki << {f};"]
+        clocked += ["    pv <= mem[u_ka];",
+                    "    if (u_kf) begin", "      kbest <= pv;",
+                    f"      kidx <= {w}'sd0;",
+                    "    end else if (u_kg && kgt) begin",
+                    "      kbest <= pv;", "      kidx <= kix;", "    end"]
+        choose.append((p.sel("pick"), "kidx"))
 
     sb = dict(p.layout)["ws"]
     L += [f"  reg signed [{w - 1}:0] wv;", "  always @* begin",

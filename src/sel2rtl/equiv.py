@@ -495,6 +495,11 @@ class _Clock:
                         self.div(A, *s["div"][i])[0].items()]
         if s["root"]:
             out += list(self.root(A, *s["root"]).items())
+        if s["pv"] is not None:
+            out.append(("pv", self.v(A, s["pv"])))
+        if s["pk"]:
+            out += [("kbest", self.v(A, s["pk"][0])),
+                    ("kidx", self.v(A, s["pk"][1]))]
         out += [((a,), self.v(A, i)) for a, i in s["mem"].items()]
         out += [(f"o{o}", self.v(A, i)) for o, i in s["o"].items()]
         return out
