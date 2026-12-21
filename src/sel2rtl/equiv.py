@@ -144,12 +144,15 @@ class _Render:
             a = self.ev(op.a)
             e = f"(ite (bvslt {a} {_bv(0, w)}) {_bv(0, w)} {a})"
         elif k == "rom":
-            # the case statement: entry j when the index is exactly j << f
+            # the case statement: entry j when the index truncates to j
             a = self.ev(op.a)
             e = _bv(0, w)
             for j in reversed(range(len(op.b))):
                 v = _bv(sl._mask(sl._q(op.b[j], f), w), w)
-                e = self._def(f"(ite (= {a} {_bv(j << f, w)}) {v} {e})", w)
+                lo = (f"(bvsgt {a} {_bv(-(1 << f), w)})" if j == 0
+                      else f"(bvsge {a} {_bv(j << f, w)})")
+                hi = f"(bvslt {a} {_bv((j + 1) << f, w)})" if ((j + 1) << f) < (1 << (w - 1)) else "true"
+                e = self._def(f"(ite (and {lo} {hi}) {v} {e})", w)
         elif k == "zgate":
             c, x = self.ev(op.a), self.ev(op.b)
             e = f"(ite (= {c} {_bv(0, w)}) {_bv(0, w)} {x})"
@@ -258,7 +261,10 @@ def prove_emitter(name: str, verilog: str, d) -> dict:
              # multipliers equal is the classic bit-blast cliff. The
              # claim checked is yosys's INTERPRETATION of the text
              # (frontend + process semantics), not its optimizer.
-             f"read_verilog m.v; hierarchy -top {top}; proc; "
+             # -norom: proc_rom would turn a table's case statement into
+             # a memory whose contents write_smt2 does not carry, so the
+             # proof would see a free table; the mux tree is the text
+             f"read_verilog m.v; hierarchy -top {top}; proc -norom; "
              f"write_smt2 -wires {smt2.name}"],
             cwd=td, capture_output=True, text=True)
         if r.returncode != 0:

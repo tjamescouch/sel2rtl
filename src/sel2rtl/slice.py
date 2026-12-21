@@ -51,7 +51,7 @@ class Op:
     # const | in | reg | add | sub | mul | neg | sin | relu | step | exp
     # | expf | log | zgate | floor | div | sqrt | rom | __var__
     # rom: a = the index, b = the table (a tuple of floats); the entry at j
-    # when the index is exactly j, else 0 -- onehot(i, k) applied to a table
+    # when the index truncates to j, else 0 -- onehot(i, k) applied to a table
     kind: str
     a: object = None
     b: object = None          # for in/reg: the extra delay (int, 0 = none)
@@ -222,9 +222,26 @@ def _fold_const_seq(expr, ctx, ienv, modc):
 
 
 def _rom_pick(table, i):
-    """The table entry a rom op reads at index i: onehot's semantics."""
-    j = int(i) if float(i).is_integer() else -1
+    """The table entry a rom op reads at index i: onehot's semantics, which
+    truncate i toward zero as SEL's onehot does."""
+    j = int(i)
     return float(table[j]) if 0 <= j < len(table) else 0.0
+
+
+def _trunc_q(i, f):
+    """A Q value's integer part, truncated toward zero (SEL's int())."""
+    return i >> f if i >= 0 else -((-i) >> f)
+
+
+def _onehot_ops(x, k):
+    """onehot(x, k) as SEL means it: entry j is 1 when x truncates to j."""
+    c = lambda v: Op("const", float(v))
+    out = []
+    for j in range(k):
+        lo = (_lang.cmp_op(">", x, c(-1), Op) if j == 0
+              else _lang.cmp_op(">=", x, c(j), Op))
+        out.append(Op("zgate", lo, _lang.cmp_op("<", x, c(j + 1), Op)))
+    return out
 
 
 def _onehot_index(v):
@@ -232,14 +249,11 @@ def _onehot_index(v):
     if not v or not all(isinstance(e, Op) for e in v):
         return None
     try:
-        x = v[0].b.a.a                  # 1 - (step(x) + step(-x)), from x = 0
+        x = v[0].a.a.a                  # zgate(step(x - (-1)), ...), from j = 0
     except AttributeError:
         return None
-    if not isinstance(x, Op):
+    if not isinstance(x, Op) or v != _onehot_ops(x, len(v)):
         return None
-    for j, e in enumerate(v):
-        if e != _lang.cmp_op("=", x, Op("const", float(j)), Op):
-            return None
     return x
 
 
@@ -1887,7 +1901,7 @@ def lower(expr, ctx, where_of: str, ienv, modc):
             iv = lower(expr.args[0], ctx, where_of, ienv, modc)
 
             def _oh_scalar(x_op):
-                return [_lang.cmp_op("=", x_op, Op("const", float(c_)), Op) for c_ in range(kv)]
+                return _onehot_ops(x_op, kv)
 
             return _oh_scalar(iv) if _vshape(iv) is None else _emap(_oh_scalar, iv)
         if fn == "column" and len(expr.args) == 2:
@@ -3806,8 +3820,7 @@ def reference_run(d: Design, stream_vals: dict, steps: int | None = None) -> dic
         if op.kind == "zgate":
             return 0 if ev(op.a, ins) == 0 else ev(op.b, ins)
         if op.kind == "rom":
-            i = ev(op.a, ins)
-            j = i >> f if i >= 0 and i & ((1 << f) - 1) == 0 else -1
+            j = _trunc_q(ev(op.a, ins), f)
             return _mask(_q(op.b[j], f), w) if 0 <= j < len(op.b) else 0
         if op.kind == "floor":
             return _mask((ev(op.a, ins) >> f) << f, w)
@@ -4003,9 +4016,15 @@ def emit_verilog(d: Design, sqrt_wires: dict | None = None) -> str:
             a = ev(op.a)
             tmp[0] += 1
             n = f"rom_{tmp[0]}"
+            # the index truncated toward zero, as SEL's onehot reads it
+            lines.append(f"  wire signed [{w - 1}:0] {n}_a = {a};")
+            # toward zero: a negative index rounds up. Not -((-a) >>> f),
+            # which is wrong for the lowest word, whose negation is itself
+            lines.append(f"  wire signed [{w - 1}:0] {n}_i = (({n}_a < {w}'sd0) ? "
+                         f"({n}_a + {w}'sd{(1 << f) - 1}) : {n}_a) >>> {f};")
             lines.append(f"  reg signed [{w - 1}:0] {n};")
-            lines.append(f"  always @* case ({a})")
-            lines.extend(f"    {lit(j << f)}: {n} = {lit(_mask(_q(v, f), w))};"
+            lines.append(f"  always @* case ({n}_i)")
+            lines.extend(f"    {lit(j)}: {n} = {lit(_mask(_q(v, f), w))};"
                          for j, v in enumerate(op.b))
             lines.append(f"    default: {n} = {w}'sd0;")
             lines.append("  endcase")
@@ -4771,6 +4790,11 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
                 below_lsb.add(float(op.a))
             return
         if op.kind == "rom":
+            reach = (lim - 1) >> f       # the largest whole index in a word
+            if len(op.b) - 1 > reach:
+                raise Refuse(f"the table has {len(op.b)} entries and an index "
+                             f"in Q{w - f}.{f} reaches only entry {reach}; "
+                             "refusing the build")
             for x in op.b:
                 if not (abs(_q(x, f)) < lim):
                     raise Refuse(f"the table entry {x} does not fit "

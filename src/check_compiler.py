@@ -788,30 +788,52 @@ def table_reads(out):
           "float_check": {"call": "pick(c)", "max_error": 1e-9},
           "formal": {"bounds": {"c": [-2.0, 23.0]}},
           "constants": {"T": T.tolist()}}
-    # whole indices, on and off the table (a fractional index is the
-    # separate onehot ticket: SEL truncates it, slice matches exactly)
-    cs = [float(c) for c in range(20)] + [20.0, -1.0, 7.0, 23.0]
+    # on and off the table, and fractional: SEL's onehot truncates toward 0
+    cs = [float(c) for c in range(20)] + [20.0, -1.0, 23.0, 2.5, 19.75, -0.5, -1.5, 0.25]
     rep = sl.build(path, sc, out, {"c": [[c] for c in cs]})
     assert rep["max_error_vs_sel"] == 0.0, rep
     d = sl.read_design(path.read_text(), sc)
     assert sl.mul_count(d) == 0, sl.mul_count(d)
     ints = sl.reference_run(d, {sl._elem("c", 0): cs})
     for n, c in enumerate(cs):
-        j = int(c) if c.is_integer() and 0 <= c < 20 else None
+        j = int(c) if 0 <= int(c) < 20 else None
         got = [ints[f"y__{r}"][n] for r in range(12)]
         want = [sl._mask(sl._q(T[r, j], f), 18) if j is not None else 0 for r in range(12)]
         assert got == want, (c, got, want)
     r = formal.prove(path, sc, sc["constants"])
     assert r["status"] == "proved", r
     v = (out / "tab.v").read_text()
-    assert equiv.prove_emitter("tab", v, d)["status"] == "proved"
+    pe = equiv.prove_emitter("tab", v, d)
+    assert pe["status"] == "proved", pe
     q = sl._mask(sl._q(T[0, 5], f), 18)
-    old = f"18'sd{5 << f}: rom_"
+    old = "18'sd5: rom_"
     at = v.index(old)
     line = v[at:v.index("\n", at)]
     bad = line.rsplit("= ", 1)[0] + f"= 18'sd{(q + 1) % (1 << 17)};"
     assert equiv.prove_emitter("tab", v.replace(line, bad, 1), d)["status"] == "FAILED"
     refused(lambda: schedule.plan(d, {"multipliers": 1, "dividers": 1}), "no unit for 'rom'")
+    # as many entries as the index reaches: 64 in Q7.11, proved; one more is
+    # refused, as onehot(c, 65) is there for its constant 64.0
+    def wide(k):
+        sw = {**sc, "name": f"tab{k}", "constants": {"T": T[:3, :1].repeat(k, 1).tolist()},
+              "float_check": {"call": "pick(c)", "max_error": 1e-9}}
+        pw = out / f"tab{k}.sel"
+        pw.write_text(f"pick(c) = T onehot(c[0], {k})\n")
+        return sl.build(pw, sw, out, {"c": [[x] for x in (0.0, 63.0, -63.5, 63.5)]}), sw
+    rep, sw = wide(64)
+    assert rep["max_error_vs_sel"] == 0.0
+    dw = sl.read_design((out / "tab64.sel").read_text(), sw)
+    pw = equiv.prove_emitter("tab64", (out / "tab64.v").read_text(), dw)
+    assert pw["status"] == "proved", pw
+    refused(lambda: wide(65), "65 entries", "reaches only entry 63")
+    # onehot itself, at the indices where truncation and exact match differ
+    oh = out / "oh.sel"
+    oh.write_text("g(c) = onehot(c[0], 4)\n")
+    so = {"name": "oh", "eval": {"expr": "g(c)", "output": "y"},
+          "streams": [{"name": "c", "size": 1}], "format": {"width": 12, "fraction": 6},
+          "float_check": {"call": "g(c)", "max_error": 1e-9}}
+    xs = [-1.5, -1.0, -0.5, 0.0, 0.5, 0.984375, 1.0, 2.5, 3.0, 3.984375, 4.0, 5.5]
+    assert sl.build(oh, so, out, {"c": [[x] for x in xs]})["max_error_vs_sel"] == 0.0
     print("a table times onehot is a table read: no multiplies, 0 off the table, "
           "bit-exact, proved two ways; a wrong entry fails; the scheduler refuses it")
 
