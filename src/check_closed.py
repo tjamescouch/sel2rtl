@@ -22,7 +22,18 @@ only shrink:
 
 "Emits Verilog" is tested by the one string every emitter must write:
 endmodule.
+
+A project that builds its hardware with sel2rtl holds itself to the same
+rule:
+
+    python3 sel2rtl/src/check_closed.py --downstream ../babytalk
+
+There the compiler is sel2rtl, outside the repository, so no file in it
+may write design Verilog. The project's closed.json names its harnesses
+and its burn-down list, under the same two rules: an emitter on neither
+list fails, and a burn-down entry that no longer emits fails.
 """
+import json
 import pathlib
 import subprocess
 import sys
@@ -74,10 +85,40 @@ def self_test():
             (root / name).write_text("module m; endmodule\n")
         (root / "notes.md").write_text("no Verilog here\n")
         assert emitters(root) == {"gen.mjs", "hand.v", "gen.sh"}
+        (root / "closed.json").write_text(json.dumps(
+            {"harnesses": {"gen.sh": "a testbench"}, "burn_down": {"gen.mjs": "x", "gone.py": "y"}}))
+        errors, _ = downstream_errors(root)
+        assert any("NEW EMITTER: hand.v" in e for e in errors), errors
+        assert any("STALE ENTRY: gone.py" in e for e in errors), errors
+        assert not any("gen.sh" in e or "gen.mjs" in e for e in errors), errors
+
+
+def downstream_errors(root):
+    """A project built with sel2rtl: every file in it that writes Verilog
+    must be a harness or on its burn-down list (closed.json)."""
+    cfg = json.loads((root / "closed.json").read_text())
+    harnesses, burn_down = set(cfg.get("harnesses", {})), set(cfg.get("burn_down", {}))
+    emitting = emitters(root)
+    errors = [f"NEW EMITTER: {rel} writes Verilog; designs here come from sel2rtl "
+              "(THESIS.md T3) -- express it as .sel + sidecar, or list it in closed.json"
+              for rel in sorted(emitting - harnesses - burn_down)]
+    errors += [f"STALE ENTRY: {rel} no longer emits Verilog -- delete it from "
+               "burn_down in closed.json so the list keeps shrinking"
+               for rel in sorted(burn_down - emitting)]
+    return errors, len(burn_down & emitting)
 
 
 def main():
     self_test()
+    if sys.argv[1:2] == ["--downstream"]:
+        root = pathlib.Path(sys.argv[2]).resolve()
+        errors, n = downstream_errors(root)
+        if errors:
+            print("\n".join(errors))
+            raise SystemExit(1)
+        print(f"closed-language check ({root.name}): designs come from sel2rtl; "
+              f"{n or 'no'} hand-written emitters remain (THESIS.md T3)")
+        return
     emitting = emitters(ROOT)
 
     errors = []
