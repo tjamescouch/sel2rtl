@@ -163,8 +163,8 @@ comes after the parrot).
 - **Weights that do not change.** The trained parrot's table is a constant,
   and #25 already builds it as logic. A constant table too large for logic
   wants a ROM in block RAM, read through the same port. Not designed here.
-- **Loops and memory reuse** for talk's whole network: the step's memory
-  still gives each value its own word, with 1,024 in all.
+- **Loops** for talk's whole network (docs/storyteller.md). The step's memory
+  reuses its words since 2026-12-21 and holds 4,096.
 
 ## The test of this design
 

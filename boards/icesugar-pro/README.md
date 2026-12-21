@@ -48,9 +48,9 @@ except the contents of the exp table, which simulation checks.
 | whole design, LFE5U-25F | used |
 |---|---|
 | MULT18X18D | 6 of 28 (21%) |
-| TRELLIS_COMB | 1,861 of 24,288 (7%) |
-| TRELLIS_FF | 1,065 of 24,288 (4%) |
-| DP16KD | 17 of 56 (30%) |
+| TRELLIS_COMB | 1,862 of 24,288 (7%) |
+| TRELLIS_FF | 1,062 of 24,288 (4%) |
+| DP16KD | 16 of 56 (28%) |
 | clock | 56 MHz; the board runs at 25 |
 
 An answer takes 632 clocks, 25 us at 25 MHz. The 64-byte UART packet takes

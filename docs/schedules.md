@@ -42,7 +42,9 @@ each operation a unit and a clock, and the emitter writes that machine:
 - **A table port**, built only when the sidecar names a table: state that
   changes one column a step lives in a memory of its own. docs/tables.md.
 - **A memory for intermediate values**, in block RAM, copied once per read port, with one
-  write per clock.
+  write per clock. A word is used again once the last operation that reads it has, so
+  the memory is as deep as the most values needed at one time, up to 4,096 words,
+  and never under 128, so that a small one is still a block RAM and not LUTs.
 - **A step counter and a ROM** holding the assignment. Timing never depends on
   the data.
 
@@ -67,9 +69,9 @@ three seeds (yosys and nextpnr, `src/example_fmax.py`):
 
 | Multiplier blocks | Block RAMs | LUTs | Median clock | Clocks per step |
 |---|---|---|---|---|
-| 2 of 28 | 13 of 56 | 1,211 | 66.2 MHz | 435 |
+| 2 of 28 | 12 of 56 | 1,196 | 68.2 MHz | 435 |
 
-That is 6.6 us a step at 66.2 MHz and 17.4 us at the board's 25 MHz.
+That is 6.4 us a step at 68.2 MHz and 17.4 us at the board's 25 MHz.
 
 The table below is the estimate the choice was made from: clocks per step, from a
 scheduling model run on the real op graphs before anything was built. It said 464
@@ -117,8 +119,8 @@ that changes before `done`. Each must be caught. `src/check_compiler.py` schedul
 ## Refused by name in the first version
 
 `schedule` together with `pipeline` or `interleave`; a count below one; sine, log
-and unclamped exp; more than 1,024 values. Each value keeps its own
-word (attn4 uses 216), so nothing is ever overwritten within a step. Square root was on
+and unclamped exp; more than 4,096 values needed at one time. (Until 2026-12-21
+each value kept a word of its own for the whole step, 1,024 in all.) Square root was on
 this list until 2026-12-20. With it, the whole transformer block (`block4.sel`) is
 632 clocks on two lanes and two dividers, proves, and is the core the board
 build uses (`boards/icesugar-pro`).
