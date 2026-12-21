@@ -25,7 +25,8 @@ MAX_WORDS = 1024                 # one ECP5 block RAM is 1024 words of 18 bits
 
 # ------------------------------------------------------------- the ROM row
 def fields(lanes: int, dividers: int, w: int, ab: int, sb: int, lb: int,
-           ob: int, roots: int = 0, kb: int = 0) -> list[tuple[str, int]]:
+           ob: int, roots: int = 0, kb: int = 0,
+           tb: int = 0) -> list[tuple[str, int]]:
     """(name, bits) of one row, lowest bits first. A row acts during one
     clock; an operation's fields sit in the rows its pipeline stages reach."""
     out = []
@@ -40,6 +41,10 @@ def fields(lanes: int, dividers: int, w: int, ab: int, sb: int, lb: int,
     if kb:                       # the pick unit: its read, then next clock
         out += [("ka", ab), ("kf", 1), ("kg", 1), ("ki", kb)]
         #                   first value  a later one, at position ki
+    if tb:                       # the table port, a clock after its reads
+        out += [("tk", 1), ("td", 1), ("tr", tb),  # keep the address: the
+                #  row is the word on the second port, or the number tr
+                ("tg", 1), ("tw", 1)]  # then read the entry, or write it
     out += [("we", 1), ("wa", ab), ("ws", sb), ("ls", lb),
             ("oe", 1), ("oi", ob), ("cm", 1)]
     return out
@@ -62,6 +67,24 @@ class Plan:
     busy: dict                   # unit -> share of clocks in use
     roots: int = 0               # 1 when the program takes square roots
     picks: int = 0               # 1 when the program takes a top
+    table: dict = None           # name, k, m, base: state kept in a memory
+
+    def plain(self) -> list:
+        """The registers that are registers: every one outside the table."""
+        if not self.table:
+            return self.d.regs
+        return [r for r in self.d.regs if self.entry(r[0]) is None]
+
+    def tbits(self) -> int:
+        """The width of the table's address."""
+        return _bits(self.table["k"] * self.table["m"])
+
+    def entry(self, reg: str):
+        """Which entry of the table a register is, or None."""
+        t = self.table
+        if t and reg.startswith(t["name"] + "__"):
+            return int(reg[len(t["name"]) + 2:])
+        return None
 
     @property
     def clocks(self) -> int:
@@ -73,6 +96,8 @@ class Plan:
                 "clocks_per_step": self.clocks, "memory_words": self.words,
                 **({"square_root_units": 1} if self.roots else {}),
                 **({"pick_units": 1} if self.picks else {}),
+                **({"table_words": self.table["k"] * self.table["m"]}
+                   if self.table else {}),
                 "rom_bits": len(self.rows) * sum(b for _, b in self.layout),
                 "share_of_clocks_busy": self.busy}
 
@@ -97,7 +122,8 @@ class Plan:
                 "cmp": self.lanes + self.dividers + 1,
                 "load": self.lanes + self.dividers + 2,
                 "root": self.lanes + self.dividers + 3,
-                "pick": self.lanes + self.dividers + 4}[unit]
+                "pick": self.lanes + self.dividers + 4,
+                "fetch": self.lanes + self.dividers + 5}[unit]
 
 
 # ------------------------------------------------------- graph -> operations
@@ -146,22 +172,216 @@ def _share(d) -> list:
             tops[table[key]] = [go(v) for v in among]
         return memo[id(op)]
 
+    def mk(kind, a=None, b=None):
+        """The one node of this kind over these, made if it is new."""
+        key = (kind, id(a) if isinstance(a, _Node) else a,
+               id(b) if isinstance(b, _Node) else b)
+        if key not in table:
+            table[key] = _Node(kind, a, b)
+        return table[key]
+
     regs = [(n, go(op)) for n, op, _ in d.regs]
-    return regs, tops
+    return regs, tops, mk
+
+
+def _tables(d, name: str, regs, tops, mk):
+    """docs/tables.md: the matrix recurrence `name` as a memory. Its reads
+    become fetches and its writes stores; what does not qualify is refused
+    by name. Nothing here is trusted: `check` compares what the rows make
+    of this with the op graph, entry by entry."""
+    w, f = d.width, d.frac
+    q = lambda v: sl._mask(sl._q(float(v), f), w)  # noqa: E731
+    one, pre = q(1), name + "__"
+    ents = [(n, node) for n, node in regs if n.startswith(pre)]
+    E = len(ents)
+    if not E or [n for n, _ in ents] != [f"{pre}{e}" for e in range(E)]:
+        raise sl.Refuse(f"tables: '{name}' is not a matrix recurrence of "
+                        "this program")
+    if any(n in d.rdelay for n, _ in ents):
+        raise sl.Refuse(f"the table '{name}' is read more than one step back")
+    whole = {q(j): j for j in range(1, (((1 << (w - 1)) - 1) >> f) + 1)}
+    mine = {id(mk("reg", n, 0)): e for e, (n, _) in enumerate(ents)}
+
+    def entry(n):
+        """(x, j) when n is entry j of onehot(x, ...) as slice lowers it."""
+        if not isinstance(n, _Node) or n.kind != "zgate" or n.b.kind != "step":
+            return None
+        up, lo = n.b.a, n.a
+        if not (up.kind == "sub" and up.a.kind == "const" and up.a.a in whole):
+            return None
+        x, j = up.b, whole[up.a.a] - 1
+        if j == 0:
+            ok = (lo.kind == "step" and lo.a.kind == "sub" and lo.a.a is x
+                  and lo.a.b.kind == "const" and lo.a.b.a == q(-1))
+        else:
+            c = lo.b.a if lo.kind == "sub" and lo.b.kind == "step" else None
+            ok = (c is not None and lo.a.kind == "const" and lo.a.a == one
+                  and c.kind == "sub" and c.a.kind == "const"
+                  and c.a.a == q(j) and c.b is x)
+        return (x, j) if ok else None
+
+    def factor(n):
+        """(the other factor, an onehot entry) of a product, or None."""
+        if isinstance(n, _Node) and n.kind == "mul":
+            for other, o in ((n.a, n.b), (n.b, n.a)):
+                e = entry(o)
+                if e:
+                    return other, e
+        return None
+
+    def split(n):
+        """(amount, onehot entry, constant factor or None) of a change."""
+        got = factor(n)
+        if got:
+            return (*got, None)
+        if n.kind == "mul":
+            for c, rest in ((n.a, n.b), (n.b, n.a)):
+                got = factor(rest) if c.kind == "const" else None
+                if got:
+                    return (*got, c)
+        return None
+
+    no = (f"the table '{name}' qualifies when every entry is its old value "
+          "plus or minus a change in one column, `... * onehot(c, m)`; ")
+    wr = []                      # per entry: None, or (sign, amount, x, j, c)
+    for n, node in ents:
+        me = mk("reg", n, 0)
+        if node is me:
+            wr.append(None)
+            continue
+        if node.kind in ("add", "sub") and node.a is me:
+            sign, change = (1 if node.kind == "add" else -1), node.b
+        elif node.kind == "add" and node.b is me:
+            sign, change = 1, node.a
+        else:
+            raise sl.Refuse(no + f"'{n}' is not written that way")
+        got = split(change)
+        if not got:
+            raise sl.Refuse(no + f"'{n}' is not written that way")
+        wr.append((sign, got[0], *got[1], got[2]))
+    live = [x for x in wr if x]
+    if not live:
+        raise sl.Refuse(f"the table '{name}' is never written: a constant "
+                        "table is a ROM, which a schedule does not build yet")
+    m = max(x[3] for x in live) + 1
+    if E % m or any(x and x[3] != e % m for e, x in enumerate(wr)) \
+            or len({id(x[2]) for x in live}) != 1:
+        raise sl.Refuse(f"the table '{name}' is written at more than one "
+                        "column in a step")
+    k, x = E // m, live[0][2]
+    rows = []                    # per row: None, or (sign, amount, c)
+    for i in range(k):
+        r = wr[i * m:(i + 1) * m]
+        if all(v is None for v in r):
+            rows.append(None)
+            continue
+        if any(v is None for v in r) or len(
+                {(v[0], id(v[1]), id(v[4])) for v in r}) != 1:
+            raise sl.Refuse(no + f"row {i} changes by column")
+        rows.append((r[0][0], r[0][1], r[0][4]))
+
+    def read(n):
+        """(row, x) when n is `name onehot(x, m)` at one row."""
+        ts, todo = [], [n]
+        while todo:
+            t = todo.pop()
+            if t.kind == "add" and (m > 1 or t is not n):
+                todo += [t.a, t.b]
+            else:
+                ts.append(t)
+            if len(ts) + len(todo) > m:
+                return None
+        if len(ts) != m:
+            return None
+        seen, at = set(), None
+        for t in ts:
+            got = factor(t)
+            if not got or id(got[0]) not in mine:
+                return None
+            i, j = divmod(mine[id(got[0])], m)
+            if got[1][1] != j or (at and (at[0] != i or at[1] is not got[1][0])):
+                return None
+            at = (i, got[1][0])
+            seen.add(j)
+        return at if len(seen) == m else None
+
+    memo = {}
+
+    def rw(n):
+        if not isinstance(n, _Node):
+            return n
+        if id(n) in memo:
+            return memo[id(n)]
+        got = read(n) if n.kind in ("add", "mul") else None
+        if got:
+            out = mk("tget", got[0], rw(got[1]))
+        elif id(n) in mine:
+            raise sl.Refuse(f"the table '{name}' is read other than as a "
+                            f"whole column, `{name} onehot(c, {m})`")
+        elif n.kind in ("const", "in", "reg"):
+            out = n
+        else:
+            out = mk(n.kind, rw(n.a), rw(n.b))
+        memo[id(n)] = out
+        return out
+
+    def amount(u, c):
+        if u is None:            # the change is the constant, or one
+            return c if c is not None else mk("const", one)
+        return mk("mul", c, rw(u)) if c is not None else rw(u)
+
+    # a change that is itself `v * onehot(y, k)` down the rows touches one
+    # entry: its row comes from the data too
+    by_row = None
+    if all(rows):
+        found = []
+        for i, (sign, u, c) in enumerate(rows):
+            e, v = entry(u), None
+            if e is None and factor(u):
+                v, e = factor(u)
+            if e is None or e[1] != i:
+                break
+            found.append((sign, e[0], v, c))
+        if len(found) == k and len({(s_, id(y), id(v), id(c))
+                                    for s_, y, v, c in found}) == 1:
+            by_row = found[0]
+    stores, xr = [], rw(x)
+    if by_row:
+        sign, y, v, c = by_row
+        yr = rw(y)
+        stores.append((yr, xr, mk("add" if sign > 0 else "sub",
+                                  mk("tget", yr, xr), amount(v, c))))
+    else:
+        for i, r in enumerate(rows):
+            if r:
+                stores.append((i, xr, mk("add" if r[0] > 0 else "sub",
+                                         mk("tget", i, xr),
+                                         amount(r[1], r[2]))))
+    plain = [(n, rw(node)) for n, node in regs if not n.startswith(pre)]
+    tops = {rw(n): [rw(v) for v in vs] for n, vs in tops.items()}
+    base = [q(b) for n, _, b in d.regs if n.startswith(pre)]
+    if any(base):
+        raise sl.Refuse(f"the table '{name}' must start at zero in the "
+                        "first version")
+    return plain, tops, stores, {"name": name, "k": k, "m": m}
 
 
 def _kids(n):
     return [x for x in (n.a, n.b) if isinstance(x, _Node)]
 
 
-def _operations(d):
-    """(ops, outputs, sources). ops: node -> (unit, terms or operands). A lane
+def _operations(d, table=None):
+    """(ops, outputs, sources, table). ops: node -> (unit, terms or operands). A lane
     operation is a list of (sign, y, x): y alone, or x * y; y may be an int
     constant, and everything else is a node held in memory."""
     w, f = d.width, d.frac
-    regs, tops = _share(d)
+    regs, tops, mk = _share(d)
+    stores, tb = [], None
+    if table:
+        regs, tops, stores, tb = _tables(d, table, regs, tops, mk)
     uses, seen, stack = collections.Counter(), set(), []
-    for _, n in regs:
+    for n in [n for _, n in regs] + [
+            x for st in stores for x in st if isinstance(x, _Node)]:
         uses[n] += 1
         stack.append(n)
     while stack:
@@ -203,7 +423,8 @@ def _operations(d):
             return [(sign, b.a if b.kind == "const" else b, a)]
         return [(sign, n.a if n.kind == "const" else n, None)]
 
-    todo = [n for _, n in regs]
+    todo = [n for _, n in regs] + [
+        x for st in stores for x in st if isinstance(x, _Node)]
     while todo:
         n = todo.pop()
         if n in ops or n.kind == "const":
@@ -216,6 +437,11 @@ def _operations(d):
             continue
         if n in tops:
             ops[n] = ("pick", [word(k) for k in tops[n]])
+            todo += ops[n][1]
+            continue
+        if n.kind == "tget":     # the column's word, then the row's if any
+            ops[n] = ("fetch", [word(n.b)] + (
+                [word(n.a)] if isinstance(n.a, _Node) else []))
             todo += ops[n][1]
             continue
         if n.kind in ("add", "sub", "neg", "mul"):
@@ -239,7 +465,13 @@ def _operations(d):
             n = copy
         taken.add(n)
         outs.append((name, n))
-    return ops, outs, sources
+    # stores last: they keep no word of the step's memory
+    for row, x, v in stores:
+        what = [word(x), word(v)] + ([word(row)] if isinstance(row, _Node)
+                                     else [])
+        ops[_Node("store", None if isinstance(row, _Node) else row)] = (
+            "store", what)
+    return ops, outs, sources, tb
 
 
 def _needs(op):
@@ -262,26 +494,46 @@ def _count(spec, key):
 def plan(d, spec: dict) -> Plan:
     """Longest path first: at each clock every free unit takes the ready
     operation with the most work still behind it."""
-    if not isinstance(spec, dict) or set(spec) != {"multipliers", "dividers"}:
-        raise sl.Refuse('schedule takes exactly "multipliers" and "dividers"')
+    if not isinstance(spec, dict) \
+            or set(spec) - {"tables"} != {"multipliers", "dividers"}:
+        raise sl.Refuse('schedule takes exactly "multipliers" and "dividers"'
+                        ', and "tables" if state is kept in a memory')
     N, D = _count(spec, "multipliers"), _count(spec, "dividers")
+    names = spec.get("tables", [])
+    if not isinstance(names, list) or not all(isinstance(x, str)
+                                              for x in names) \
+            or ("tables" in spec and not names):
+        raise sl.Refuse("schedule: tables is a list of recurrence names")
+    if len(names) > 1:
+        raise sl.Refuse("schedule: one table in the first version, and "
+                        f"{len(names)} are named")
     w = d.width
     n_div = w + d.frac
-    ops, outs, sources = _operations(d)
+    ops, outs, sources, tb = _operations(d, names[0] if names else None)
+    kept = [n for n in ops if ops[n][0] == "store"]
+    fetched = {n for n in ops if ops[n][0] == "fetch"}
+    if tb:
+        _decoder(w, d.frac, max(tb["k"], tb["m"]))
+        if _bits(tb["k"] * tb["m"]) > w:
+            raise sl.Refuse(f"a table of {tb['k'] * tb['m']} entries needs "
+                            f"an address wider than the {w}-bit word")
     if not any(u == "div" for u, _ in ops.values()):
         D = 0                    # no divide in the program: build none
     roots = int(any(u == "root" for u, _ in ops.values()))
     picks = int(any(u == "pick" for u, _ in ops.values()))
-    words = len(ops)
+    words = len(ops) - len(kept)
     if words > MAX_WORDS:
         raise sl.Refuse(f"this schedule keeps {words} values and the memory "
                         f"holds {MAX_WORDS}")
 
     # rows from the one that reads the last operand to the one that writes
     wait = {"lane": 3, "tab": 3, "cmp": 2, "div": n_div + 2, "load": 0,
-            "root": (w + d.frac) // 2 + 2, "pick": 2}
+            "root": (w + d.frac) // 2 + 2, "pick": 2, "fetch": 3, "store": 2}
     order = {n: i for i, n in enumerate(ops)}
-    needs = {n: _needs(op) for n, op in ops.items()}
+    # a store waits for every fetch: fetches read the table as it was when
+    # the step began
+    needs = {n: _needs(op) | (fetched if op[0] == "store" else set())
+             for n, op in ops.items()}
     succ = collections.defaultdict(list)
     for n, ds in needs.items():
         for x in ds:
@@ -314,7 +566,7 @@ def plan(d, spec: dict) -> Plan:
     writes, start, unit_of = {}, {}, {}
     # a divider or the root unit holds its result until the port is free
     lane_free, free = [0] * N, {"div": [0] * D, "root": [0] * roots}
-    pick_free = 0
+    pick_free = port_free = 0
 
     def place(n, t, k, at):
         assert at not in writes
@@ -358,10 +610,12 @@ def plan(d, spec: dict) -> Plan:
             placed += 1
         # the other units share one pair of read ports: one start per clock
         best = None
-        for unit in ("div", "root", "tab", "cmp"):
+        for unit in ("div", "root", "tab", "cmp", "fetch", "store"):
+            if t < port_free:    # a store reads its value a clock later
+                break
             if unit in free and not any(x <= t for x in free[unit]):
                 continue
-            if unit in free:
+            if unit in free or unit == "store":
                 e = heapq.heappop(queue[unit]) if queue[unit] else None
             else:
                 e = take(unit, t)
@@ -371,7 +625,10 @@ def plan(d, spec: dict) -> Plan:
                 best = (unit, e)
             elif e:
                 heapq.heappush(queue[unit], e)
-        if best:
+        if best and best[0] == "store":
+            start[best[1][2]], port_free = t, t + 2
+            placed += 1
+        elif best:
             unit, (_, _, n) = best
             k, at = 0, t + wait[unit]
             if unit in free:
@@ -387,16 +644,19 @@ def plan(d, spec: dict) -> Plan:
             placed += 1
         t += 1
 
-    total = max(writes) + 2                      # the last row commits
-    ab, sb = _bits(words), _bits(N + D + (5 if picks else 3 + roots))
+    total = max(max(writes) + 2,                 # the last row commits
+                max((start[n] + 3 for n in kept), default=0))
+    ab = _bits(words)
+    sb = _bits(N + D + (6 if tb else 5 if picks else 3 + roots))
     lb, ob = _bits(len(sources) or 1), _bits(len(outs))
     kb = _bits(max((size[n] for n in ops if ops[n][0] == "pick"),
                    default=1)) if picks else 0
     if kb > w:
         raise sl.Refuse(f"top over more than {1 << w} values does not fit "
                         f"a {w}-bit word")
-    layout = fields(N, D, w, ab, sb, lb, ob, roots, kb)
-    p = Plan(d, N, D, [], layout, sources, words, ab, {}, roots, picks)
+    layout = fields(N, D, w, ab, sb, lb, ob, roots, kb,
+                    _bits(tb["k"]) if tb else 0)
+    p = Plan(d, N, D, [], layout, sources, words, ab, {}, roots, picks, tb)
     rows = [collections.defaultdict(int) for _ in range(total)]
     out_ix = {n: i for i, (_, n) in enumerate(outs)}
     for at, n in writes.items():
@@ -407,6 +667,13 @@ def plan(d, spec: dict) -> Plan:
             r[at].update(oe=1, oi=out_ix[n])
         if unit == "load":
             r[at]["ls"] = sources.index(what)
+        elif unit == "fetch":
+            r[s]["pa"] = order[what[0]]
+            if len(what) > 1:
+                r[s]["qa"] = order[what[1]]
+            r[s + 1].update(tk=1, td=int(len(what) > 1),
+                            tr=0 if len(what) > 1 else n.a)
+            r[s + 2]["tg"] = 1
         elif unit == "pick":
             for i, v in enumerate(what):
                 r[s + i]["ka"] = order[v]
@@ -434,6 +701,14 @@ def plan(d, spec: dict) -> Plan:
                 r[s + 1]["rs"] = 1
             elif unit == "cmp":
                 r[s + 1]["co"] = CMP[n.kind]
+    for n in kept:               # its two indices, then its value
+        s, what = start[n], ops[n][1]
+        rows[s]["pa"] = order[what[0]]
+        if len(what) > 2:
+            rows[s]["qa"] = order[what[2]]
+        rows[s + 1].update(tk=1, td=int(len(what) > 2),
+                           tr=0 if len(what) > 2 else n.a, pa=order[what[1]])
+        rows[s + 2]["tw"] = 1
     rows[-1]["cm"] = 1
     for r in rows:
         v, at = 0, 0
@@ -501,6 +776,18 @@ class Ints:
         q = abs(a << self.f) // abs(b)
         return sl._mask(q if (a >= 0) == (b >= 0) else -q, self.w)
 
+    def taddr(self, tb, row, col, data: bool):
+        """Where the table port points: (row, column), on the table or off."""
+        return (sl._trunc_q(row, self.f) if data else row,
+                sl._trunc_q(col, self.f))
+
+    def tfetch(self, tb, at):
+        """The entry there as the step began, or 0 off the table."""
+        r, c = at
+        if 0 <= r < tb["k"] and 0 <= c < tb["m"]:
+            return self.at[("reg", f"{tb['name']}__{r * tb['m'] + c}", 0)]
+        return 0
+
 
 class Syms(Ints):
     """The same operations on canonical forms. A form is a small int naming
@@ -562,7 +849,17 @@ class Syms(Ints):
         va, vb = self.value(a), self.value(b)
         if va is not None and vb is not None:
             return self.const(super().mul(va, vb))
+        if va == 0 or vb == 0:
+            return self.const(0)             # exact: half an LSB rounds to 0
+        if (1 << self.f) in (va, vb):
+            return b if vb is None else a    # exact: x * 1.0 is x
         return self._id(("mul", min(a, b), max(a, b)))
+
+    def taddr(self, tb, row, col, data: bool):
+        return (("f", row) if data else row, col)
+
+    def tfetch(self, tb, at):
+        return self._id(("tget", at))
 
     def relu(self, a):
         return self._id(("relu", a))
@@ -602,6 +899,7 @@ def idle(p: Plan) -> dict:
             "acc": [None] * p.lanes, "P": None, "Q": None, "cmp": None,
             "ix": None, "tab": None, "div": [None] * p.dividers,
             "root": None, "pv": None, "pk": None,
+            "ta": None, "tq": None, "tb": (),
             "mem": {}, "o": {}}
 
 
@@ -652,6 +950,19 @@ def clock(p: Plan, s: dict, u: dict, A) -> dict:
         elif u["kg"]:
             n["pk"] = none(lambda v, bk: link(A, *bk, v, u["ki"]),
                            s["pv"], s["pk"])
+    if p.table:
+        if u["tk"]:
+            n["ta"] = None if s["P"] is None or (
+                u["td"] and s["Q"] is None) else A.taddr(
+                p.table, s["Q"] if u["td"] else u["tr"], s["P"], bool(u["td"]))
+        if u["tg"]:
+            if s["tb"]:
+                raise AssertionError("a row fetches after a store")
+            n["tq"] = s["ta"]
+        if u["tw"]:
+            if s["ta"] is None or s["P"] is None:
+                raise AssertionError("a row stores what is not there")
+            n["tb"] = s["tb"] + ((s["ta"], s["P"]),)
     was = s["root"]              # (a, bits done)
     if p.roots and u["rs"]:
         n["root"] = none(lambda a: (a, 0), s["P"])
@@ -670,6 +981,8 @@ def clock(p: Plan, s: dict, u: dict, A) -> dict:
                  else None)
         elif p.picks and ws == p.sel("pick"):
             v = s["pk"][1] if s["pk"] else None
+        elif p.table and ws == p.sel("fetch"):
+            v = None if s["tq"] is None else A.tfetch(p.table, s["tq"])
         else:
             v = {p.sel("tab"): s["tab"], p.sel("cmp"): s["cmp"],
                  p.sel("load"): A.src(p.sources[u["ls"]])
@@ -694,9 +1007,171 @@ def run(p: Plan, A):
 
 def step_ints(p: Plan, values: dict) -> list:
     """One program step in integers, by the rows alone."""
-    for s in run(p, Ints(p.d, values)):
+    A = Ints(p.d, values)
+    for s in run(p, A):
         pass
-    return [s["o"][i] for i in range(len(p.d.regs))]
+    if not p.table:
+        return [s["o"][i] for i in range(len(p.d.regs))]
+    tb, new, out, i = p.table, {}, [], 0
+    for at, v in s["tb"]:
+        if 0 <= at[0] < tb["k"] and 0 <= at[1] < tb["m"]:
+            new[at[0] * tb["m"] + at[1]] = v
+    for name, _, _ in p.d.regs:
+        e = p.entry(name)
+        if e is None:
+            out.append(s["o"][i])
+            i += 1
+        else:
+            out.append(new.get(e, values[("reg", name, 0)]))
+    return out
+
+
+_DECODED = set()
+
+
+def _decoder(w: int, f: int, K: int) -> None:
+    """The table port finds a column by truncating the index; the op graph
+    finds it by onehot's compares. They agree for every word: tried on all
+    of them, once per format."""
+    if (w, f, K) in _DECODED:
+        return
+    import numpy as np
+    one, lim = 1 << f, 1 << (w - 1)
+    no = sl.Refuse(f"onehot over {K} positions does not fit "
+                   f"Q{w - f}.{f}, so a table of that size cannot be indexed")
+    if K * one >= lim or f >= w - 1 or w > 26:
+        raise no
+    wrap = lambda a: ((a + lim) & ((1 << w) - 1)) - lim  # noqa: E731
+    step = lambda a: np.where(a > 0, one, 0)  # noqa: E731
+    for lo in range(-lim, lim, 1 << 20):
+        x = np.arange(lo, min(lo + (1 << 20), lim), dtype=np.int64)
+        t = np.where(x >= 0, x >> f, -((-x) >> f))
+        for j in range(K):
+            low = (step(wrap(x + one)) if j == 0
+                   else wrap(one - step(wrap(j * one - x))))
+            oh = np.where(low == 0, 0, step(wrap((j + 1) * one - x)))
+            if not np.array_equal(oh, np.where(t == j, one, 0)):
+                raise no
+    _DECODED.add((w, f, K))
+
+
+def _entry_form(A, x, j: int):
+    """Entry j of onehot(x, ...) in the operations slice lowers it to."""
+    c = lambda v: A.const(sl._mask(sl._q(float(v), A.f), A.w))  # noqa: E731
+    lo = (A.step(A.sub(x, c(-1))) if j == 0
+          else A.sub(c(1), A.step(A.sub(c(j), x))))
+    return A.zgate(lo, A.step(A.sub(c(j + 1), x)))
+
+
+def _check_table(p: Plan, A, s, form) -> None:
+    """A table build against the op graph, where every entry is a register.
+
+    An index either truncates to one position of its onehot or to none, so
+    a step is one of finitely many cases (_decoder is why). In each, every
+    onehot entry is 1 or 0 and every fetch is one old entry or 0; both
+    sides are rewritten that way, exactly, and must be equal: the plain
+    registers, every entry a store reaches, and every entry whose equation
+    holds a onehot that is 1. The others are compared in the case where no
+    index is on the table, whose rewriting of them is the same."""
+    import itertools
+    import sys
+    sys.setrecursionlimit(max(sys.getrecursionlimit(), 20000))
+    tb, d = p.table, p.d
+    k, m, name = tb["k"], tb["m"], tb["name"]
+    plain = p.plain()
+    g_plain = [form(op) for _, op, _ in plain]
+    g_tab = [form(op) for n, op, _ in d.regs if p.entry(n) is not None]
+    size = {}
+    for at in [t[1] for t in A.table if t[0] == "tget"] + [
+            at for at, _ in s["tb"]]:
+        size[at[1]] = max(size.get(at[1], 0), m)
+        if isinstance(at[0], tuple):
+            size[at[0][1]] = max(size.get(at[0][1], 0), k)
+    names = sorted(size)
+    entry = {_entry_form(A, x, j): (x, j) for x in names
+             for j in range(size[x])}
+    one, case = 1 << A.f, {}
+
+    def where(at):
+        r = case[at[0][1]] if isinstance(at[0], tuple) else at[0]
+        c = case[at[1]]
+        return None if r is None or c is None or r >= k or c >= m \
+            else r * m + c
+
+    seen = {}
+
+    def turns(i):
+        """The onehot entries and fetches a form's value turns on."""
+        if i not in seen:
+            t = A.table[i]
+            if i in entry or t[0] == "tget":
+                seen[i] = (i,)
+            elif t[0] == "src":
+                seen[i] = ()
+            else:
+                kids = [a for a, _ in t[1]] if t[0] == "sum" else t[1:]
+                seen[i] = tuple(sorted({x for a in kids for x in turns(a)}))
+        return seen[i]
+
+    def now(i):
+        return case[entry[i][0]] == entry[i][1] if i in entry \
+            else where(A.table[i][1])
+
+    memo = {}
+
+    def under(i):
+        on = turns(i)
+        if not on:
+            return i
+        key = (i, tuple(now(x) for x in on))
+        if key not in memo:
+            t = A.table[i]
+            if i in entry:
+                out = A.const(one if now(i) else 0)
+            elif t[0] == "tget":
+                at = now(i)
+                out = A.const(0) if at is None else A.src(
+                    ("reg", f"{name}__{at}", 0))
+            elif t[0] == "sum":
+                out = A.const(t[2])
+                for a, c in t[1]:
+                    out = A._combine(out, under(a), c)
+            else:
+                out = getattr(A, t[0])(*[under(a) for a in t[1:]])
+            memo[key] = out
+        return memo[key]
+
+    touched = collections.defaultdict(list)
+    for e, g in enumerate(g_tab):
+        for x in turns(g):
+            touched[x].append(e)
+    lit = {v: i for i, v in entry.items()}
+    for combo in itertools.product(*[[None, *range(size[x])] for x in names]):
+        case.clear()
+        case.update(zip(names, combo))
+        for i, (reg, _, _) in enumerate(plain):
+            got = s["o"].get(i)
+            if got is None or under(got) != under(g_plain[i]):
+                raise AssertionError(f"the schedule does not compute '{reg}'")
+        new = {}
+        for at, v in s["tb"]:
+            e = where(at)
+            if e is not None:
+                if e in new:
+                    raise AssertionError("two stores reach one entry")
+                new[e] = under(v)
+        if all(c is None for c in combo):
+            look = range(len(g_tab))
+        else:
+            look = set(new)
+            for x, j in case.items():
+                if j is not None:
+                    look.update(touched[lit[(x, j)]])
+        for e in look:
+            old = A.src(("reg", f"{name}__{e}", 0))
+            if new.get(e, old) != under(g_tab[e]):
+                raise AssertionError(
+                    f"the schedule does not compute '{name}__{e}'")
 
 
 def check(p: Plan) -> None:
@@ -724,7 +1199,9 @@ def check(p: Plan) -> None:
         memo[id(op)] = v
         return v
 
-    for i, (name, op, _) in enumerate(p.d.regs):
+    if p.table:
+        _check_table(p, A, s, form)
+    for i, (name, op, _) in enumerate(() if p.table else p.d.regs):
         if s["o"].get(i) != form(op):
             raise AssertionError(f"the schedule does not compute '{name}'")
     if not p.decode(p.rows[-1])["cm"] or any(

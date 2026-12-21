@@ -500,14 +500,57 @@ class _Clock:
         if s["pk"]:
             out += [("kbest", self.v(A, s["pk"][0])),
                     ("kidx", self.v(A, s["pk"][1]))]
+        if p.table:
+            flag = lambda ok: f"(ite {ok} #b1 #b0)"  # noqa: E731
+            if s["ta"] is not None:
+                a, ok = self.at(A, s["ta"])
+                out += [("ta", a), ("tv", flag(ok))]
+            if s["tq"] is not None:
+                a, ok = self.at(A, s["tq"])
+                out += [("tq", f"(select T0 {a})"), ("tv2", flag(ok))]
+            out.append(("tbl", self.tbl(A, s["tb"])))
         out += [((a,), self.v(A, i)) for a, i in s["mem"].items()]
         out += [(f"o{o}", self.v(A, i)) for o, i in s["o"].items()]
+        return out
+
+    def whole(self, v):
+        """A word's whole part, toward zero, as onehot truncates an index."""
+        w, f = self.w, self.f
+        return (f"(bvashr (ite (bvslt {v} {_bv(0, w)}) (bvadd {v} "
+                f"{_bv((1 << f) - 1, w)}) {v}) {_bv(f, w)})")
+
+    def at(self, A, where):
+        """(address, on the table?) of the table port at (row, column)."""
+        w, tb = self.w, self.p.table
+        row, col = where
+        inside = lambda x, n: (f"(bvsge {x} {_bv(0, w)}) "  # noqa: E731
+                               f"(bvslt {x} {_bv(n, w)})")
+        c = self.whole(self.v(A, col))
+        ok = inside(c, tb["m"])
+        if isinstance(row, tuple):
+            r = self.whole(self.v(A, row[1]))
+            ok += " " + inside(r, tb["k"])
+        else:
+            r = _bv(row, w)
+        return (f"((_ extract {self.p.tbits() - 1} 0) (bvadd (bvmul {r} "
+                f"{_bv(tb['m'], w)}) {c}))", f"(and {ok})")
+
+    def tbl(self, A, stores):
+        """The memory after these stores, from T0 as the step began."""
+        out = "T0"
+        for where, v in stores:
+            a, ok = self.at(A, where)
+            out = f"(ite {ok} (store {out} {a} {self.v(A, v)}) {out})"
         return out
 
     def meaning(self, A, op, args, res) -> str | None:
         """One operation as its definition, in the op graph's own terms."""
         w, f, p = self.w, self.f, self.p
         zero = _bv(0, w)
+        if op == "tfetch":
+            a, ok = self.at(A, args[1])
+            return (f"(= {self.v(A, res)} (ite {ok} (select T0 {a}) "
+                    f"{zero}))")
         a = self.v(A, args[0]) if args else None
         if op in ("add", "sub"):
             e = f"(bv{op} {a} {self.v(A, args[1])})"
@@ -750,7 +793,7 @@ def prove_scheduled(name: str, verilog: str, p, jobs: int = 4) -> dict:
         return go
 
     for op in ("add", "sub", "mul", "relu", "step", "floor", "zgate", "exp",
-               "div", "sqrt"):
+               "div", "sqrt", "tfetch"):
         setattr(Logged, op, logged(op))
 
     d, w, f = p.d, p.d.width, p.d.frac
@@ -764,12 +807,15 @@ def prove_scheduled(name: str, verilog: str, p, jobs: int = 4) -> dict:
     for s, dd in {**{s: 0 for s in d.streams}, **d.sdelay}.items():
         for j in range(dd + 1):
             wire[("in", s, j)] = f"d_{s}_{j}" if j else f"in_{s}"
-    for n, _, _ in d.regs:
+    for n, _, _ in p.plain():
         for j in range(d.rdelay.get(n, 0) + 1):
             wire[("reg", n, j)] = f"dr_{n}_{j}" if j else f"r_{n}"
+    if p.table:                  # the memory as the step begins
+        q.names["T0"] = hw.sort[hw.reg["tbl"][0]]
     val = {s: q.v(A, A.src(s)) for s in wire}
     held = [s for s in wire if s[0] == "reg" or s[2]]     # registers
     tab = [("elut", "elut")] if q.table else []
+    same = [("tbl", "T0")] if p.table else []     # outside a step it stays
     flag = lambda b: "#b1" if b else "#b0"  # noqa: E731
 
     def control(busy, pc, row):
@@ -781,15 +827,15 @@ def prove_scheduled(name: str, verilog: str, p, jobs: int = 4) -> dict:
     base_of = {n: _bv(sl._mask(sl._q(b, f), w), w) for n, _, b in d.regs}
     stopped, begun = control(False, 0, 0), control(True, 0, 0)
     run = [
-        ("reset", [("rst", "#b1")], [], stopped + quiet + [
+        ("reset", [("rst", "#b1")] + same, [], stopped + quiet + same + [
             (wire[s], base_of[s[1]] if s[0] == "reg" else _bv(0, w))
             for s in held]),
-        ("waiting", ready + stopped + [("start", "#b0")], [],
-         stopped + quiet + kept),
-        ("start", ready + stopped + [("start", "#b1")], [],
-         begun + quiet + kept),
-        ("first", ready + begun, [],
-         control(R > 1, 1 % R, p.rows[0]) + quiet + kept)]
+        ("waiting", ready + same + stopped + [("start", "#b0")], [],
+         stopped + quiet + kept + same),
+        ("start", ready + same + stopped + [("start", "#b1")], [],
+         begun + quiet + kept + same),
+        ("first", ready + same + begun, [],
+         control(R > 1, 1 % R, p.rows[0]) + quiet + kept + same)]
     q.sym("go", 1)
     s = schedule.idle(p)
     for t, row in enumerate(p.rows):
@@ -807,7 +853,7 @@ def prove_scheduled(name: str, verilog: str, p, jobs: int = 4) -> dict:
             # the step is over: every register takes its new value at once
             want += [("done", "#b1"), ("busy", "go"), ("pc", _bv(0, pb)),
                      ("u", _bv(0, rb))]
-            regs = [n_ for n_, _, _ in d.regs]
+            regs = [n_ for n_, _, _ in p.plain()]
             want += [(wire[x], val[(x[0], x[1], x[2] - 1)] if x[2]
                       else q.v(A, n["o"][regs.index(x[1])])) for x in held]
         run.append((f"row {t}", given, facts, want))
