@@ -1052,8 +1052,35 @@ def _dims(v):
     return "ragged"
 
 
+def _read_output(output, taken):
+    """`output=(name, expression)`: what the derived machine publishes at
+    each step, in place of its whole state. Returns the name and the tree."""
+    try:
+        name, text = output
+        stmts = parse(f"{name} = {text}")
+    except (TypeError, ValueError):
+        raise Refuse("output is a pair: a name and a SEL expression") from None
+    except ParseError as e:
+        raise Refuse(f"SEL cannot read the output: {e}") from None
+    if (len(stmts) != 1 or not isinstance(stmts[0], N.Def)
+            or stmts[0].name != name or stmts[0].params is not None
+            or stmts[0].index is not None or stmts[0].where):
+        raise Refuse("the output is one name and one expression")
+    if name in taken:
+        raise Refuse(f"the output's name '{name}' is already in use")
+    return name, stmts[0].body
+
+
+def _output_lines(name, rhs):
+    """The output as a register: the expression over the previous step's
+    state and samples. SEL reads an earlier iterate only from a recurrence,
+    hence the term that multiplies the register's own past by zero."""
+    return [f"        {name}[t: 0..N] = 0.0 * {name}[t-1] + {rhs}",
+            f"        {name}[0] = 0"]
+
+
 def _derive_exact(d, pick, mean, via, stream_names: list, steps: int,
-                  fn_name: str) -> str:
+                  fn_name: str, output=None) -> str:
     """`via exact`: the minimiser in closed form, kept as a running
     statistic. Today one closed form is known, cross-entropy over a table:
 
@@ -1089,6 +1116,25 @@ def _derive_exact(d, pick, mean, via, stream_names: list, steps: int,
     c = z.arg.args[0].id
     n = _fresh_name("n", {b.name, fn_name} | set(stream_names))
     zeros = "[" + ", ".join("[" + ", ".join(["0.0"] * m) + "]" for _ in range(k)) + "]"
+    ret, out = n, []
+    if output is not None:
+        ret, o = _read_output(output, {b.name, fn_name, n, "N", "t"} | set(stream_names))
+        # the counts stand in for the table only where a constant per column
+        # cannot matter: the largest entry of one column
+        if not (isinstance(o, N.Call) and o.fn == N.Name("top") and len(o.args) == 1
+                and isinstance(o.args[0], N.App) and o.args[0].fn == N.Name(b.name)
+                and isinstance(o.args[0].arg, N.Call)
+                and o.args[0].arg.fn == N.Name("onehot")
+                and len(o.args[0].arg.args) == 2
+                and isinstance(o.args[0].arg.args[0], N.Name)
+                and o.args[0].arg.args[0].id in stream_names
+                and _fold(o.args[0].arg.args[1], {}, {}, {}) == m):
+            raise Refuse(f"under `exact` the machine keeps counts, which equal "
+                         f"log {b.name} only up to a constant per column; the "
+                         f"one output they give is `top({b.name} onehot(s, {m}))` "
+                         "for a stream s")
+        s_ = o.args[0].arg.args[0].id
+        out = _output_lines(ret, f"top({n}[t-1] onehot({s_}[t-1], {m}))")
     return "\n".join([
         "-- DERIVED by sel2rtl.derive (THESIS.md T2): nobody wrote",
         "-- the update below. It is the exact minimiser of",
@@ -1097,17 +1143,23 @@ def _derive_exact(d, pick, mean, via, stream_names: list, steps: int,
         f"-- column, where {n}[i, j] counts the samples with {y.id} = i and",
         f"-- {c} = j. So top({b.name} onehot({c}, {m})) = top({n} onehot({c}, {m})).",
         f"N = {steps - 1}", "",
-        f"{fn_name}({', '.join(stream_names)}) = {n}",
+        f"{fn_name}({', '.join(stream_names)}) = {ret}",
         f"  where {n}[t: 0..N] = {n}[t-1] + (reshape(onehot({y.id}[t-1], {k}), {k}, 1)"
         f" * reshape(onehot({c}[t-1], {m}), 1, {m}))",
-        f"        {n}[0] = {zeros}"]) + "\n"
+        f"        {n}[0] = {zeros}", *out]) + "\n"
 
 
 def derive_sgd(selection: str, stream_names: list, steps: int,
                fn_name: str, init: dict = None,
-               constants: dict = None, price_floor: float = None) -> str:
+               constants: dict = None, price_floor: float = None,
+               output: tuple = None) -> str:
     """Turn an objective (+ optional constraints) + solver line
-    (`sgd`, `pgd`, or `dual_ascent`) into the update recurrence as SEL.
+    (`sgd`, `pgd`, `exact` or `dual_ascent`) into the update recurrence as SEL.
+
+    The derived function returns its first unknown. With
+    `output=(name, expression)` it returns the expression instead, a number
+    worked out at each step from the unknowns and samples of the step
+    before: `output=("pred", "top(B onehot(c, 65))")`.
 
     `cap C` holds a balance's price to [-C, C]: the price of an equality can
     take either sign. Where it is known not to fall below some value, say so
@@ -1117,8 +1169,11 @@ def derive_sgd(selection: str, stream_names: list, steps: int,
         if init or price_floor is not None:
             raise Refuse("`exact` takes no start and no price floor")
         return _derive_exact(d_top, pick_top, mean_top, via_top,
-                             stream_names, steps, fn_name)
+                             stream_names, steps, fn_name, output=output)
     if via_top.solver.fn.id == "dual_ascent":
+        if output is not None:
+            raise Refuse("an output is not derived for dual_ascent, whose "
+                         "machine returns its prices")
         return _derive_dual_ascent(d_top, pick_top, mean_top, via_top,
                                    stream_names, steps, fn_name,
                                    init=init, constants=constants,
@@ -1164,8 +1219,12 @@ def derive_sgd(selection: str, stream_names: list, steps: int,
              f"--   {to_ascii(expr)}",
              f"-- at step size {step!r}; numeric factors fold into the step."]
     lines += _emit_const_lines(constants)
+    ret, out_tree = unknowns[0][0], None
+    if output is not None:
+        ret, out_tree = _read_output(output, names | {fn_name, "N", "t"}
+                                     | set(constants or {}))
     lines += [f"N = {steps - 1}", "",
-              f"{fn_name}({', '.join(stream_names)}) = {unknowns[0][0]}"]
+              f"{fn_name}({', '.join(stream_names)}) = {ret}"]
 
     shapes = {u: (n if isinstance(n, tuple) else n)
               for u, n in unknowns}
@@ -1203,6 +1262,8 @@ def derive_sgd(selection: str, stream_names: list, steps: int,
         else:
             base = "0"
         lines.append(f"        {u}[0] = {base}")
+    if out_tree is not None:
+        lines += _output_lines(ret, _render_ast(out_tree, names))
     return "\n".join(lines) + "\n"
 
 

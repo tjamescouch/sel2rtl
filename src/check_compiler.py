@@ -690,7 +690,32 @@ def gradients():
         "no closed form")
     refused(lambda: derive.derive_sgd(ex + "exact", ["c", "y"], 3, "f",
                                       init={"B": np.zeros((V, V)).tolist()}), "no start")
-    print("derived steps match SEL's objective by difference quotient; what "
+
+    # an output: the derived machine returns a number worked out from its
+    # state, here the letter its table ranks highest after c
+    data = {"c": cs + [0.0], "y": ys + [0.0]}
+    pick = ("pred", f"top(B onehot(c, {V}))")
+    for solver in ("exact", "sgd(0.5)"):
+        state = np.asarray(sl.sel.Program(
+            derive.derive_sgd(ex + solver, ["c", "y"], T + 1, "f"),
+            data=data).eval("f(c, y)"))
+        pred = np.asarray(sl.sel.Program(
+            derive.derive_sgd(ex + solver, ["c", "y"], T + 1, "f", output=pick),
+            data=data).eval("f(c, y)"))
+        want = [int(np.argmax(state[t - 1][:, int(cs[t - 1])])) for t in range(1, T + 1)]
+        assert pred[1:].astype(int).tolist() == want, solver
+        assert len(set(want)) > 1
+    refused(lambda: derive.derive_sgd(ex + "exact", ["c", "y"], 3, "f",
+                                      output=("pred", f"B onehot(c, {V})")),
+            "only up to a constant per column")
+    refused(lambda: derive.derive_sgd(ex + "exact", ["c", "y"], 3, "f",
+                                      output=("c", f"top(B onehot(c, {V}))")),
+            "already in use")
+    refused(lambda: derive.derive_sgd(ex + "sgd(0.5)", ["c", "y"], 3, "f",
+                                      output=("pred", "top(B onehot(c,")),
+            "cannot read the output")
+    print("derived steps match SEL's objective by difference quotient; an "
+          "output is read from the state of the step before; what "
           "the deriver has no rule for is refused, not dropped")
 
 
