@@ -3179,15 +3179,16 @@ def read_map_function(src: str, fn_name: str, seq: dict, consts: dict,
                 for e, op_e in enumerate(flat_v):
                     reg_ops.append((_elem(out.id, i * len(flat_v) + e), op_e, 0.0))
     else:
+        # an answer that is not indexed by position: a whole sequence, or a
+        # number or vector worked out from some of the positions, such as
+        # the readout at the last one. Only what it reads is built.
         val = lower(out, ctx, fn_name, {}, modc)
-        sh = _vshape(val)
-        if sh is None or sh[0] != L:
-            raise Refuse(f"the answer of '{fn_name}' must be one of its "
-                         "single-position definitions")
         out_nm = out.id if isinstance(out, N.Name) else "y"
-        flat_all = _lang.flat_ops(val)
-        for k_ix, op_e in enumerate(flat_all):
-            reg_ops.append((_elem(out_nm, k_ix), op_e, 0.0))
+        if _vshape(val) is None:
+            reg_ops.append((out_nm, val, 0.0))
+        else:
+            for k_ix, op_e in enumerate(_lang.flat_ops(val)):
+                reg_ops.append((_elem(out_nm, k_ix), op_e, 0.0))
 
     reg_ops = _strip_sg_regs(reg_ops)
     if dm is None:
