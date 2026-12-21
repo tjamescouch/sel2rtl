@@ -26,7 +26,7 @@ MAX_WORDS = 4096                 # four ECP5 block RAMs of 1024 words a read por
 # ------------------------------------------------------------- the ROM row
 def fields(lanes: int, dividers: int, w: int, ab: int, sb: int, lb: int,
            ob: int, roots: int = 0, kb: int = 0,
-           tb: int = 0) -> list[tuple[str, int]]:
+           tb: int = 0, rom: tuple = ()) -> list[tuple[str, int]]:
     """(name, bits) of one row, lowest bits first. A row acts during one
     clock; an operation's fields sit in the rows its pipeline stages reach."""
     out = []
@@ -45,6 +45,8 @@ def fields(lanes: int, dividers: int, w: int, ab: int, sb: int, lb: int,
         out += [("tk", 1), ("td", 1), ("tr", tb),  # keep the address: the
                 #  row is the word on the second port, or the number tr
                 ("tg", 1), ("tw", 1)]  # then read the entry, or write it
+    if rom:                      # a constant table: where its row starts,
+        out += [("rb", rom[0]), ("rl", rom[1])]        # and how long it is
     out += [("we", 1), ("wa", ab), ("ws", sb), ("ls", lb),
             ("oe", 1), ("oi", ob), ("cm", 1)]
     return out
@@ -68,6 +70,7 @@ class Plan:
     roots: int = 0               # 1 when the program takes square roots
     picks: int = 0               # 1 when the program takes a top
     table: dict = None           # name, k, m, base: state kept in a memory
+    rom: tuple = ()              # constant tables end to end; word 0 is 0
 
     def plain(self) -> list:
         """The registers that are registers: every one outside the table."""
@@ -98,6 +101,7 @@ class Plan:
                 **({"pick_units": 1} if self.picks else {}),
                 **({"table_words": self.table["k"] * self.table["m"]}
                    if self.table else {}),
+                **({"constant_table_words": len(self.rom)} if self.rom else {}),
                 "rom_bits": len(self.rows) * sum(b for _, b in self.layout),
                 "share_of_clocks_busy": self.busy}
 
@@ -123,7 +127,8 @@ class Plan:
                 "load": self.lanes + self.dividers + 2,
                 "root": self.lanes + self.dividers + 3,
                 "pick": self.lanes + self.dividers + 4,
-                "fetch": self.lanes + self.dividers + 5}[unit]
+                "fetch": self.lanes + self.dividers + 5,
+                "rom": self.lanes + self.dividers + 6}[unit]
 
 
 # ------------------------------------------------------- graph -> operations
@@ -135,7 +140,7 @@ class _Node:
 
 
 _HANDLED = {"const", "in", "reg", "add", "sub", "mul", "neg", "exp", "div",
-            "sqrt",
+            "sqrt", "rom",
             *CMP}
 
 
@@ -450,7 +455,8 @@ def _operations(d, table=None):
             todo += [x for _, y, x in ts if x is not None]
             todo += [y for _, y, _ in ts if isinstance(y, _Node)]
         else:
-            unit = {"div": "div", "exp": "tab", "sqrt": "root"}.get(n.kind, "cmp")
+            unit = {"div": "div", "exp": "tab", "sqrt": "root",
+                    "rom": "rom"}.get(n.kind, "cmp")
             args = [word(k) for k in _kids(n)]
             ops[n] = (unit, args)
             todo += args
@@ -523,7 +529,7 @@ def plan(d, spec: dict) -> Plan:
     picks = int(any(u == "pick" for u, _ in ops.values()))
 
     # rows from the one that reads the last operand to the one that writes
-    wait = {"lane": 3, "tab": 3, "cmp": 2, "div": n_div + 2, "load": 0,
+    wait = {"lane": 3, "tab": 3, "rom": 3, "cmp": 2, "div": n_div + 2, "load": 0,
             "root": (w + d.frac) // 2 + 2, "pick": 2, "fetch": 3, "store": 2}
     order = {n: i for i, n in enumerate(ops)}
     # a store waits for every fetch: fetches read the table as it was when
@@ -626,7 +632,7 @@ def plan(d, spec: dict) -> Plan:
                 placed += 1
             # the other units share one pair of read ports: one start per clock
             best = None
-            for unit in ("div", "root", "tab", "cmp", "fetch", "store"):
+            for unit in ("div", "root", "tab", "rom", "cmp", "fetch", "store"):
                 if t < port_free:    # a store reads its value a clock later
                     break
                 if unit in free and not any(x <= t for x in free[unit]):
@@ -757,7 +763,21 @@ def plan(d, spec: dict) -> Plan:
     # at least 128 words, so that a small memory is still a block RAM: yosys
     # builds a smaller one from LUTs, about 1,000 of them for block4
     ab = max(_bits(words), 7)
-    sb = _bits(N + D + (6 if tb else 5 if picks else 3 + roots))
+    # constant tables, end to end in one ROM. Word 0 is 0, where a read off
+    # its table lands; equal rows are kept once
+    rom, rom_at = [0], {}
+    for n, (unit, _) in ops.items():
+        if unit == "rom":
+            row = tuple(sl._mask(sl._q(c, d.frac), w) for c in n.b)
+            if row not in rom_at:
+                rom_at[row] = len(rom)
+                rom += row
+            rom_at[n] = (rom_at[row], len(row))
+    if _bits(len(rom)) > w:
+        raise sl.Refuse(f"constant tables of {len(rom)} entries need an "
+                        f"address wider than the {w}-bit word")
+    sb = _bits(N + D + (7 if rom_at else 6 if tb else 5 if picks
+                        else 3 + roots))
     lb, ob = _bits(len(sources) or 1), _bits(len(outs))
     kb = _bits(max((size[n] for n in ops if ops[n][0] == "pick"),
                    default=1)) if picks else 0
@@ -765,8 +785,12 @@ def plan(d, spec: dict) -> Plan:
         raise sl.Refuse(f"top over more than {1 << w} values does not fit "
                         f"a {w}-bit word")
     layout = fields(N, D, w, ab, sb, lb, ob, roots, kb,
-                    _bits(tb["k"]) if tb else 0)
-    p = Plan(d, N, D, [], layout, sources, words, ab, {}, roots, picks, tb)
+                    _bits(tb["k"]) if tb else 0,
+                    (_bits(len(rom)), _bits(1 + max(
+                        v[1] for k, v in rom_at.items()
+                        if isinstance(k, _Node)))) if rom_at else ())
+    p = Plan(d, N, D, [], layout, sources, words, ab, {}, roots, picks, tb,
+             tuple(rom) if rom_at else ())
     rows = [collections.defaultdict(int) for _ in range(total)]
     out_ix = {n: i for i, (_, n) in enumerate(outs)}
     for at, n in writes.items():
@@ -811,6 +835,8 @@ def plan(d, spec: dict) -> Plan:
                 r[s + 1]["rs"] = 1
             elif unit == "cmp":
                 r[s + 1]["co"] = CMP[n.kind]
+            elif unit == "rom":
+                r[s + 1]["rb"], r[s + 1]["rl"] = rom_at[n]
     for n in kept:               # its two indices, then its value
         s, what = start[n], ops[n][1]
         rows[s]["pa"] = addr[what[0]]
@@ -879,6 +905,11 @@ class Ints:
 
     def sqrt(self, a):
         return sl._sqrt_q(a, self.f)
+
+    def rom(self, a, row):
+        """Entry trunc(a) of a constant table, or 0 off it."""
+        i = sl._trunc_q(a, self.f)
+        return row[i] if 0 <= i < len(row) else 0
 
     def div(self, a, b):
         if b == 0:
@@ -997,6 +1028,12 @@ class Syms(Ints):
     def sqrt(self, a):
         return self._id(("sqrt", a))
 
+    def rom(self, a, row):
+        va = self.value(a)
+        if va is not None:
+            return self.const(super().rom(va, row))
+        return self._id(("rom", a, row))
+
     def div(self, a, b):
         return self._id(("div", a, b))
 
@@ -1007,7 +1044,8 @@ def idle(p: Plan) -> dict:
     return {"x": [None] * p.lanes, "y": [None] * p.lanes,
             "p": [None] * p.lanes, "y2": [None] * p.lanes,
             "acc": [None] * p.lanes, "P": None, "Q": None, "cmp": None,
-            "ix": None, "tab": None, "div": [None] * p.dividers,
+            "ix": None, "tab": None, "ri": None, "rv": None,
+            "div": [None] * p.dividers,
             "root": None, "pv": None, "pk": None,
             "ta": None, "tq": None, "tb": (),
             "mem": {}, "o": {}}
@@ -1046,6 +1084,10 @@ def clock(p: Plan, s: dict, u: dict, A) -> dict:
                 lambda: none(A.zgate, s["P"], s["Q"])][u["co"]]()
     n["ix"] = s["P"]
     n["tab"] = none(A.exp, s["ix"])
+    if p.rom:                    # the address a clock, the entry the next
+        n["ri"] = None if s["P"] is None or not u["rl"] else (
+            s["P"], p.rom[u["rb"]:u["rb"] + u["rl"]])
+        n["rv"] = none(lambda at: A.rom(*at), s["ri"])
     last = p.div_clocks()
     for i in range(p.dividers):
         was = s["div"][i]        # (a, b, bits done)
@@ -1093,6 +1135,8 @@ def clock(p: Plan, s: dict, u: dict, A) -> dict:
             v = s["pk"][1] if s["pk"] else None
         elif p.table and ws == p.sel("fetch"):
             v = None if s["tq"] is None else A.tfetch(p.table, s["tq"])
+        elif p.rom and ws == p.sel("rom"):
+            v = s["rv"]
         else:
             v = {p.sel("tab"): s["tab"], p.sel("cmp"): s["cmp"],
                  p.sel("load"): A.src(p.sources[u["ls"]])
@@ -1219,7 +1263,8 @@ def _check_table(p: Plan, A, s, form) -> None:
             elif t[0] == "src":
                 seen[i] = ()
             else:
-                kids = [a for a, _ in t[1]] if t[0] == "sum" else t[1:]
+                kids = [a for a, _ in t[1]] if t[0] == "sum" else \
+                    t[1:2] if t[0] == "rom" else t[1:]
                 seen[i] = tuple(sorted({x for a in kids for x in turns(a)}))
         return seen[i]
 
@@ -1246,6 +1291,8 @@ def _check_table(p: Plan, A, s, form) -> None:
                 out = A.const(t[2])
                 for a, c in t[1]:
                     out = A._combine(out, under(a), c)
+            elif t[0] == "rom":
+                out = A.rom(under(t[1]), t[2])
             else:
                 out = getattr(A, t[0])(*[under(a) for a in t[1:]])
             memo[key] = out
@@ -1304,6 +1351,9 @@ def check(p: Plan) -> None:
             v = A.sub(A.const(0), form(op.a))
         elif k in ("relu", "step", "floor", "exp", "sqrt"):
             v = getattr(A, k)(form(op.a))
+        elif k == "rom":
+            v = A.rom(form(op.a), tuple(
+                sl._mask(sl._q(c, A.f), A.w) for c in op.b))
         else:
             v = getattr(A, k)(form(op.a), form(op.b))
         memo[id(op)] = v

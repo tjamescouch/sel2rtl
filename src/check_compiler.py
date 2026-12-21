@@ -351,11 +351,45 @@ story(g) = tok
                                        "win[0] = [4.0, 4.0, 0.0, 2.0]"), sc)
     assert [v >> 14 for v in sl.reference_run(
         other, {f"g__{k}": [row[k] for row in data["g"]] for k in range(V)})["tok"]] != toks
-    refused(lambda: sl.build(out / "story.sel", dict(sc, schedule={
-        "multipliers": 1, "dividers": 1}), out, data), "no unit for 'rom'")
+    # on a schedule: the embedding is a table read, one entry a clock
+    from sel2rtl import equiv
+    ss = dict(sc, name="story_s", schedule={"multipliers": 1, "dividers": 1})
+    srep = sl.build(out / "story.sel", ss, out, data)
+    assert srep["max_error_vs_sel"] == 0.0, srep
+    proof = equiv.prove_build(out / "story.sel", ss, out)
+    if not tools.proof(proof, "proved"):
+        raise SystemExit(f"story: the scheduled build is not proved: {proof}")
+    p = schedule.plan(sl.read_design(src, ss), ss["schedule"])
+    v = (out / "story_s.v").read_text()
+    ra = dict(p.layout)["rb"]
+    faults = {"an entry of the table is another number":
+              (f"      {ra}'d3: rov <= 24'sd{p.rom[3]};",
+               f"      {ra}'d3: rov <= 24'sd{p.rom[3] + 1};"),
+              "a read off the table is not 0":
+              (f": {ra}'d0;\n    case (ri)", f": {ra}'d1;\n    case (ri)"),
+              "the index rounds down, not toward zero":
+              ("(g + 24'sd16383) : g) >>> 14;", "g : g) >>> 14;"),
+              "the row's length is not checked":
+              ("wire cok = !cg[23] && (cgu <", "wire cok = !cg[23] || (cgu <")}
+    for what, (old, new) in faults.items():
+        assert v.count(old) == 1, what
+        bad = equiv.prove_scheduled("story_s", v.replace(old, new), p)
+        assert bad["status"] == "FAILED", (what, bad)
+    at = 0
+    for name, bits in p.layout:              # a row reads another table row
+        if name == "rb":
+            break
+        at += bits
+    i = next(i for i, r in enumerate(p.rows) if p.decode(r)["rl"])
+    wrong = dataclasses.replace(p, rows=list(p.rows))
+    wrong.rows[i] ^= 1 << at
+    bad = equiv.prove_scheduled("story_s", v, wrong)
+    assert bad["status"] == "FAILED" and "does not compute" in bad["verdict"], bad
     print(f"a map inside a recurrence: {T} letters of a story from a sliding window, "
           f"SEL's letters exactly, bit-exact in Icarus ({''.join(str(t) for t in toks)}); "
-          "on a schedule it is refused until table reads have a unit")
+          f"on a schedule the same letters in {srep['schedule']['clocks_per_step']} "
+          f"clocks each, proved over {proof['questions']} questions; "
+          f"{len(faults) + 1} planted faults are caught")
 
 
 def deep_memory(out):
@@ -1207,8 +1241,8 @@ def table_reads(out):
     """A constant table applied to onehot(i, k) is a table read: a rom op
     per output and no multiplies, with onehot's meaning (0 off the table),
     bit-exact against SEL, proved by intervals and by yosys equivalence,
-    and a wrong entry in the Verilog is caught. The scheduler refuses it by
-    name."""
+    and a wrong entry in the Verilog is caught. On a schedule it is the
+    constant-table unit, the same integers, proved."""
     rng = np.random.default_rng(20261221)
     T = np.round(rng.uniform(-3.0, 3.0, (12, 20)) * 2048) / 2048   # on the Q.11 grid
     path = out / "tab.sel"
@@ -1243,7 +1277,14 @@ def table_reads(out):
     line = v[at:v.index("\n", at)]
     bad = line.rsplit("= ", 1)[0] + f"= 18'sd{(q + 1) % (1 << 17)};"
     assert equiv.prove_emitter("tab", v.replace(line, bad, 1), d)["status"] == "FAILED"
-    refused(lambda: schedule.plan(d, {"multipliers": 1, "dividers": 1}), "no unit for 'rom'")
+    # on a schedule (refused by name until 2026-12-21): the same integers on
+    # and off the table, and the build proved, the ROM's contents with it
+    ss = dict(sc, name="tab_s", schedule={"multipliers": 1, "dividers": 1})
+    srep = sl.build(path, ss, out, {"c": [[c] for c in cs]})
+    assert srep["max_error_vs_sel"] == 0.0, srep
+    assert srep["schedule"]["constant_table_words"] == 1 + 12 * 20, srep
+    ps = equiv.prove_build(path, ss, out)
+    assert ps["status"] == "proved", ps
     # as many entries as the index reaches: 64 in Q7.11, proved; one more is
     # refused, as onehot(c, 65) is there for its constant 64.0
     def wide(k):
@@ -1267,7 +1308,7 @@ def table_reads(out):
     xs = [-1.5, -1.0, -0.5, 0.0, 0.5, 0.984375, 1.0, 2.5, 3.0, 3.984375, 4.0, 5.5]
     assert sl.build(oh, so, out, {"c": [[x] for x in xs]})["max_error_vs_sel"] == 0.0
     print("a table times onehot is a table read: no multiplies, 0 off the table, "
-          "bit-exact, proved two ways; a wrong entry fails; the scheduler refuses it")
+          "bit-exact, proved two ways; a wrong entry fails; on a schedule the same integers, proved")
 
 
 def main():

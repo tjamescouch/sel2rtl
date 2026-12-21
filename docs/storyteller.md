@@ -110,10 +110,11 @@ Each line is one PR with its own test and planted fault.
 1. ~~The answer at one position of a map.~~ Done: 713 clocks for one
    position of the small `talk` against 1,339 for all four.
 2. ~~A map inside a recurrence, so the window can slide.~~ Done: 24
-   letters from a 4-letter window, SEL's letters exactly. On a schedule
-   that build is refused: a table read has no unit there yet.
-3. A table read on a schedule, and a value memory deeper than 1,024 words
-   that reuses a word once nothing reads it.
+   letters from a 4-letter window, SEL's letters exactly.
+3. ~~A table read on a schedule, and a value memory deeper than 1,024
+   words that reuses a word once nothing reads it.~~ Done: the same 24
+   letters on a schedule, 566 clocks each, proved; the half-size model
+   keeps 1,180 words where it made 6,405 values.
 4. The program as loops (below). This is the large one, and it is three
    PRs, not one.
 5. The full-size build, its testbench, and babytalk's PR: `gen_lm.py` off

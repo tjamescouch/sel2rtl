@@ -41,6 +41,13 @@ each operation a unit and a clock, and the emitter writes that machine:
   1,932 clocks for `top(x + e)` over 65 values, 268 with it.
 - **A table port**, built only when the sidecar names a table: state that
   changes one column a step lives in a memory of its own. docs/tables.md.
+- **A constant-table unit**, built only when the program reads a constant
+  matrix at a onehot (`Emb onehot(c, 65)`, in a recurrence). The tables sit
+  end to end in one ROM; a row of the schedule names where a table row
+  starts and how long it is, the unit adds the index, and the entry is there
+  two clocks later. A read off its table lands on word 0, which is 0, as in
+  SEL. The proof covers the ROM's contents: z3 is asked that the entry at
+  that address is the entry SEL's reading gives, for every index.
 - **A memory for intermediate values**, in block RAM, copied once per read port, with one
   write per clock. A word is used again once the last operation that reads it has, so
   the memory is as deep as the most values needed at one time, up to 4,096 words,
