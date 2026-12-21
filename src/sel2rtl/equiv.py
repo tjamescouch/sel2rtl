@@ -143,6 +143,13 @@ class _Render:
         elif k == "relu":
             a = self.ev(op.a)
             e = f"(ite (bvslt {a} {_bv(0, w)}) {_bv(0, w)} {a})"
+        elif k == "rom":
+            # the case statement: entry j when the index is exactly j << f
+            a = self.ev(op.a)
+            e = _bv(0, w)
+            for j in reversed(range(len(op.b))):
+                v = _bv(sl._mask(sl._q(op.b[j], f), w), w)
+                e = self._def(f"(ite (= {a} {_bv(j << f, w)}) {v} {e})", w)
         elif k == "zgate":
             c, x = self.ev(op.a), self.ev(op.b)
             e = f"(ite (= {c} {_bv(0, w)}) {_bv(0, w)} {x})"

@@ -124,6 +124,10 @@ def _ival_ev(d, bounds_q, iv, clamp_sqrt=False):
             ev(op.a)
             lo, hi = ev(op.b)
             return (min(lo, 0), max(hi, 0))
+        if op.kind == "rom":            # an entry, or 0 off the table
+            ev(op.a)
+            qs = [sl._mask(sl._q(x, f), w) for x in op.b] + [0]
+            return (min(qs), max(qs))
         if op.kind == "floor":
             alo, ahi = ev(op.a)
             return ((alo >> f) << f, (ahi >> f) << f)
@@ -362,6 +366,18 @@ def _eval_step_int(s, d, regs_sym, rhist_sym, ins_sym, iv_for_sqrt,
                 s.add(v == z3.If(a > 0, one, 0))
             obligations.append((op.kind, v))
             return v
+        if op.kind == "rom":
+            a = ev(op.a)
+            qs = [sl._mask(sl._q(x, f), w) for x in op.b]
+            if isinstance(a, int):
+                j = a >> f if a >= 0 and a % (1 << f) == 0 else -1
+                return qs[j] if 0 <= j < len(qs) else 0
+            v = 0
+            for j in reversed(range(len(qs))):
+                v = z3.If(a == (j << f), qs[j], v)
+            r = z3.Int(f"rom_{tag}_{k}")
+            s.add(r == v)
+            return r
         if op.kind == "zgate":
             c, x = ev(op.a), ev(op.b)
             if isinstance(c, int):

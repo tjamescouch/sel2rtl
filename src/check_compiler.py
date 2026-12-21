@@ -771,6 +771,51 @@ def wide_picks(out):
           "two open gates and a wrapping wire are not proved")
 
 
+def table_reads(out):
+    """A constant table applied to onehot(i, k) is a table read: a rom op
+    per output and no multiplies, with onehot's meaning (0 off the table),
+    bit-exact against SEL, proved by intervals and by yosys equivalence,
+    and a wrong entry in the Verilog is caught. The scheduler refuses it by
+    name."""
+    rng = np.random.default_rng(20261221)
+    T = np.round(rng.uniform(-3.0, 3.0, (12, 20)) * 2048) / 2048   # on the Q.11 grid
+    path = out / "tab.sel"
+    path.write_text("pick(c) = concat(y, [top(y)])\n  where y = T onehot(c[0], 20)\n")
+    f = 11
+    sc = {"name": "tab", "eval": {"expr": "pick(c)", "output": "y"},
+          "streams": [{"name": "c", "size": 1}],
+          "format": {"width": 18, "fraction": f},
+          "float_check": {"call": "pick(c)", "max_error": 1e-9},
+          "formal": {"bounds": {"c": [-2.0, 23.0]}},
+          "constants": {"T": T.tolist()}}
+    # whole indices, on and off the table (a fractional index is the
+    # separate onehot ticket: SEL truncates it, slice matches exactly)
+    cs = [float(c) for c in range(20)] + [20.0, -1.0, 7.0, 23.0]
+    rep = sl.build(path, sc, out, {"c": [[c] for c in cs]})
+    assert rep["max_error_vs_sel"] == 0.0, rep
+    d = sl.read_design(path.read_text(), sc)
+    assert sl.mul_count(d) == 0, sl.mul_count(d)
+    ints = sl.reference_run(d, {sl._elem("c", 0): cs})
+    for n, c in enumerate(cs):
+        j = int(c) if c.is_integer() and 0 <= c < 20 else None
+        got = [ints[f"y__{r}"][n] for r in range(12)]
+        want = [sl._mask(sl._q(T[r, j], f), 18) if j is not None else 0 for r in range(12)]
+        assert got == want, (c, got, want)
+    r = formal.prove(path, sc, sc["constants"])
+    assert r["status"] == "proved", r
+    v = (out / "tab.v").read_text()
+    assert equiv.prove_emitter("tab", v, d)["status"] == "proved"
+    q = sl._mask(sl._q(T[0, 5], f), 18)
+    old = f"18'sd{5 << f}: rom_"
+    at = v.index(old)
+    line = v[at:v.index("\n", at)]
+    bad = line.rsplit("= ", 1)[0] + f"= 18'sd{(q + 1) % (1 << 17)};"
+    assert equiv.prove_emitter("tab", v.replace(line, bad, 1), d)["status"] == "FAILED"
+    refused(lambda: schedule.plan(d, {"multipliers": 1, "dividers": 1}), "no unit for 'rom'")
+    print("a table times onehot is a table read: no multiplies, 0 off the table, "
+          "bit-exact, proved two ways; a wrong entry fails; the scheduler refuses it")
+
+
 def main():
     check_milestone2_constructs()
     rng = random.Random(20261219)
@@ -780,6 +825,7 @@ def main():
         pipelining(rng, out)
         scopes_and_slopes(out)
         wide_picks(out)
+        table_reads(out)
         root_unit()
         schedules(random.Random(20261220), out)
         arithmetic(out)
