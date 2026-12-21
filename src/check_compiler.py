@@ -8,6 +8,7 @@ answer that nothing caught: a rewrite that changed the answer, a term
 dropped from a derived gradient, a builtin standing in for the program's
 own function, a constant wider than its declaration.
 """
+import dataclasses
 import pathlib
 import random
 import sys
@@ -175,6 +176,71 @@ def root_unit():
         assert bad["status"] == "FAILED", (what, bad)
     print(f"schedules: the square root unit is proved, and {len(faults)} "
           "faults planted in it are caught")
+
+
+def pick_unit(out):
+    """top on a scheduled build is one compare a clock: the same integers as
+    the unrolled chain, ties included, in fewer clocks, proved; faults in the
+    unit and in its rows are caught."""
+    src = ("f(a, b) = y where y[0] = 0\n"
+           "  y[t] = 0.25 * top([a[t-1], b[t-1], y[t-1], a[t-2] - b[t-1], 0.5,"
+           " b[t-2]]) + 0.5 * a[t-1]")
+    spec = {"multipliers": 1, "dividers": 1}
+    d = read(src, ["a", "b"], 18, 11)
+    p = schedule.plan(d, spec)
+    schedule.check(p)
+    assert p.picks == 1 and p.report()["pick_units"] == 1
+    noted, sl.top_values = sl.top_values, lambda op: None
+    try:
+        chain = schedule.plan(d, spec)       # the same graph without the note
+    finally:
+        sl.top_values = noted
+    assert not chain.picks and p.clocks < chain.clocks, (p.clocks, chain.clocks)
+
+    T = 40
+    rng = random.Random(20261222)
+    data = {s_: [rng.randint(-3, 3) / 2 for _ in range(T)] for s_ in "ab"}
+    for t in (5, 6, 7, 20):                  # ties: the first of equals wins
+        data["b"][t] = data["a"][t]
+    data["a"][11] = data["b"][11] = 0.5
+    want = sl.reference_run(d, data)
+    q = lambda v: sl._mask(sl._q(v, d.frac), d.width)  # noqa: E731
+    ins = {s_: [q(v) for v in data[s_]] for s_ in "ab"}
+    base = {n: q(b) for n, _, b in d.regs}
+    for t in range(T):
+        at = {}
+        for kind, s_, j in p.sources:
+            k = t - j
+            at[(kind, s_, j)] = ((ins[s_][k] if k >= 0 else 0) if kind == "in"
+                                 else want[s_][k - 1] if k > 0 else base[s_])
+        assert schedule.step_ints(p, at) == [want[n][t] for n, _, _ in d.regs], t
+    assert len({v for v in want["y"]}) > 6       # several positions win
+    v = emit_bench(out, "pick1", p, want, data, T)
+    tools.icarus("pick1", out)
+    if not tools.proof(equiv.prove_scheduled("pick1", v, p), "proved"):
+        return
+    faults = {"the last of equal values wins": ("kd > 18'sd0", "kd >= 18'sd0"),
+              "the position is not kept": ("      kidx <= kix;", "      kidx <= pv;"),
+              "a later value always wins": ("else if (u_kg && kgt)", "else if (u_kg)"),
+              "the first value is skipped": ("    if (u_kf) begin\n      kbest <= pv;",
+                                             "    if (u_kf) begin\n      kbest <= 18'sd0;")}
+    for what, (old, new) in faults.items():
+        assert v.count(old) == 1, what
+        bad = equiv.prove_scheduled("pick1", v.replace(old, new), p)
+        assert bad["status"] == "FAILED", (what, bad)
+    at = 0
+    for name, bits in p.layout:              # one row names another position
+        if name == "ki":
+            break
+        at += bits
+    i = next(i for i, r in enumerate(p.rows) if p.decode(r)["kg"])
+    wrong = dataclasses.replace(p, rows=list(p.rows))
+    wrong.rows[i] ^= 1 << at
+    bad = equiv.prove_scheduled("pick1", v, wrong)
+    assert bad["status"] == "FAILED" and "does not compute" in bad["verdict"], bad
+    print(f"schedules: top takes {p.clocks} clocks on the pick unit against "
+          f"{chain.clocks} as a chain, the same integers, proved; "
+          f"{len(faults) + 1} planted faults are caught")
 
 
 def schedules(rng, out):
@@ -894,6 +960,7 @@ def main():
         wide_picks(out)
         table_reads(out)
         root_unit()
+        pick_unit(out)
         schedules(random.Random(20261220), out)
         arithmetic(out)
         own_names(out)

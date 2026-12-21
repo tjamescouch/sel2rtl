@@ -33,6 +33,12 @@ each operation a unit and a clock, and the emitter writes that machine:
   bit instead of one very long clock.
 - **One square root unit**, built only when the program takes a root. It also
   takes one clock per bit of the answer, and rounds to nearest.
+- **One pick unit**, built only when the program takes a `top`. It reads one
+  value a clock and keeps the best so far and its position, so `top` over k
+  values is k clocks. The first of equal values wins, as in the unrolled
+  compare chain, and the compare is the chain's own (the wrapped difference
+  is positive). Before this unit a `top` ran as that chain on the lanes:
+  1,932 clocks for `top(x + e)` over 65 values, 268 with it.
 - **A memory for intermediate values**, in block RAM, copied once per read port, with one
   write per clock.
 - **A step counter and a ROM** holding the assignment. Timing never depends on
