@@ -4364,14 +4364,22 @@ def emit_scheduled(p) -> str:
     for k in range(N):
         L += [f"  reg signed [{w - 1}:0] x{k}, y{k}, z{k}, acc{k};",
               f"  reg signed [{2 * w - 1}:0] p{k};",
-              f"  wire signed [{w - 1}:0] b{k} = u_kc{k} ? $signed(u_kv{k}) "
-              f": y{k};",
+              f"  reg signed [{w - 1}:0] wq{k};"    # the weight ya names
+              if p.weights else f"  wire signed [{w - 1}:0] wq{k} = {w}'sd0;",
+              f"  wire signed [{w - 1}:0] b{k} = u_kc{k} ? wq{k} : y{k};",
               f"  wire signed [{2 * w - 1}:0] m{k} = p{k} + "
               f"{2 * w}'sd{1 << (f - 1)};",
               f"  wire signed [{w - 1}:0] s{k} = m{k} >>> {f};",
               f"  wire signed [{w - 1}:0] t{k} = u_pl{k} ? z{k} : s{k};",
               f"  wire signed [{w - 1}:0] a{k} = u_fr{k} ? {w}'sd0 : acc{k};"]
-        clocked += [f"    x{k} <= mem[u_xa{k}];", f"    y{k} <= mem[u_ya{k}];",
+        yb = dict(p.layout)[f"ya{k}"]
+        if p.weights:
+            clocked += ["    case (u_ya{})".format(k)]
+            clocked += [f"      {yb}'d{i}: wq{k} <= {lit(_mask(v, w))};"
+                        for i, v in enumerate(p.weights)]
+            clocked += [f"      default: wq{k} <= {w}'sd0;", "    endcase"]
+        clocked += [f"    x{k} <= mem[u_xa{k}];",
+                    f"    y{k} <= mem[u_ya{k}[{ab - 1}:0]];",
                     f"    p{k} <= x{k} * b{k};", f"    z{k} <= b{k};",
                     f"    acc{k} <= u_sg{k} ? (a{k} - t{k}) : (a{k} + t{k});"]
         choose.append((p.sel("lane", k), f"acc{k}"))

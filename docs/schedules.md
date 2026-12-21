@@ -41,6 +41,12 @@ each operation a unit and a clock, and the emitter writes that machine:
   1,932 clocks for `top(x + e)` over 65 values, 268 with it.
 - **A table port**, built only when the sidecar names a table: state that
   changes one column a step lives in a memory of its own. docs/tables.md.
+- **A ROM of weights.** The constants the lanes multiply by and add are
+  not in the schedule's rows: a row names a weight by its address, in the
+  field that otherwise names a word of the memory, and the weight is there
+  the next clock. A sum's weights sit side by side in the order it reads
+  them, and a run that occurs again is kept once, so a row of a matrix is
+  stored once however many positions use it. The proof covers the contents.
 - **A constant-table unit**, built only when the program reads a constant
   matrix at a onehot (`Emb onehot(c, 65)`, in a recurrence). The tables sit
   end to end in one ROM; a row of the schedule names where a table row
@@ -76,9 +82,9 @@ three seeds (yosys and nextpnr, `src/example_fmax.py`):
 
 | Multiplier blocks | Block RAMs | LUTs | Median clock | Clocks per step |
 |---|---|---|---|---|
-| 2 of 28 | 12 of 56 | 1,196 | 68.2 MHz | 435 |
+| 2 of 28 | 11 of 56 | 1,319 | 69.2 MHz | 435 |
 
-That is 6.4 us a step at 68.2 MHz and 17.4 us at the board's 25 MHz.
+That is 6.3 us a step at 69.2 MHz and 17.4 us at the board's 25 MHz.
 
 The table below is the estimate the choice was made from: clocks per step, from a
 scheduling model run on the real op graphs before anything was built. It said 464

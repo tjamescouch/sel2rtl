@@ -483,6 +483,9 @@ class _Clock:
                     out.append((f"{reg}{k}", self.v(A, s[key][k])))
             if s["p"][k] is not None:
                 out.append((f"p{k}", self.prod(A, s["p"][k])))
+            if s["kq"][k] is not None and p.weights:
+                out.append((f"wq{k}", _bv(sl._mask(s["kq"][k], self.w),
+                                          self.w)))
         for reg, key in (("g", "P"), ("h", "Q"), ("cmp", "cmp"),
                          ("tab", "tab")):
             if s[key] is not None and (key != "tab" or self.table):

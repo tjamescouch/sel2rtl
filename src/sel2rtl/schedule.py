@@ -26,13 +26,15 @@ MAX_WORDS = 4096                 # four ECP5 block RAMs of 1024 words a read por
 # ------------------------------------------------------------- the ROM row
 def fields(lanes: int, dividers: int, w: int, ab: int, sb: int, lb: int,
            ob: int, roots: int = 0, kb: int = 0,
-           tb: int = 0, rom: tuple = ()) -> list[tuple[str, int]]:
+           tb: int = 0, rom: tuple = (),
+           kb2: int = 0) -> list[tuple[str, int]]:
     """(name, bits) of one row, lowest bits first. A row acts during one
     clock; an operation's fields sit in the rows its pipeline stages reach."""
     out = []
     for k in range(lanes):
-        out += [(f"xa{k}", ab), (f"ya{k}", ab),        # read addresses
-                (f"kc{k}", 1), (f"kv{k}", w),          # next clock: y is kv
+        # read addresses; ya is a word of the memory, or of the weights
+        out += [(f"xa{k}", ab), (f"ya{k}", max(ab, kb2)),
+                (f"kc{k}", 1),                   # next clock: y is the weight
                 (f"pl{k}", 1), (f"sg{k}", 1), (f"fr{k}", 1)]
         #        plain term    subtract it   first term: clock after that
     out += [("pa", ab), ("qa", ab), ("co", 2)]         # the other units' reads
@@ -71,6 +73,7 @@ class Plan:
     picks: int = 0               # 1 when the program takes a top
     table: dict = None           # name, k, m, base: state kept in a memory
     rom: tuple = ()              # constant tables end to end; word 0 is 0
+    weights: tuple = ()          # the constants the lanes multiply and add
 
     def plain(self) -> list:
         """The registers that are registers: every one outside the table."""
@@ -102,6 +105,7 @@ class Plan:
                 **({"table_words": self.table["k"] * self.table["m"]}
                    if self.table else {}),
                 **({"constant_table_words": len(self.rom)} if self.rom else {}),
+                **({"weight_words": len(self.weights)} if self.weights else {}),
                 "rom_bits": len(self.rows) * sum(b for _, b in self.layout),
                 "share_of_clocks_busy": self.busy}
 
@@ -776,6 +780,31 @@ def plan(d, spec: dict) -> Plan:
     if _bits(len(rom)) > w:
         raise sl.Refuse(f"constant tables of {len(rom)} entries need an "
                         f"address wider than the {w}-bit word")
+    # the lanes' constants, in a ROM of their own. The constants a sum
+    # multiplies by sit side by side in the order it reads them (a row of a
+    # matrix), and equal runs are kept once: the row is there once however
+    # many positions use it. A constant that is added (a bias) is a run of
+    # its own, so that it does not make the row beside it a different one
+    def runs(what):
+        """(first term, constants) for each run of a lane operation."""
+        out = []
+        for i, (_, y, x) in enumerate(what):
+            if not isinstance(y, int):
+                continue
+            if (x is not None and out and out[-1][2] and
+                    out[-1][0] + len(out[-1][1]) == i):
+                out[-1][1].append(y)
+            else:
+                out.append((i, [y], x is not None))
+        return [(i, tuple(ys)) for i, ys, _ in out]
+
+    weights, weights_at = [], {}
+    for n in sorted((n for n in ops if ops[n][0] == "lane"),
+                    key=lambda n: (start[n], order[n])):
+        for _, run in runs(ops[n][1]):
+            if run not in weights_at:
+                weights_at[run] = len(weights)
+                weights += run
     sb = _bits(N + D + (7 if rom_at else 6 if tb else 5 if picks
                         else 3 + roots))
     lb, ob = _bits(len(sources) or 1), _bits(len(outs))
@@ -788,9 +817,10 @@ def plan(d, spec: dict) -> Plan:
                     _bits(tb["k"]) if tb else 0,
                     (_bits(len(rom)), _bits(1 + max(
                         v[1] for k, v in rom_at.items()
-                        if isinstance(k, _Node)))) if rom_at else ())
+                        if isinstance(k, _Node)))) if rom_at else (),
+                    _bits(len(weights)) if weights else 0)
     p = Plan(d, N, D, [], layout, sources, words, ab, {}, roots, picks, tb,
-             tuple(rom) if rom_at else ())
+             tuple(rom) if rom_at else (), tuple(weights))
     rows = [collections.defaultdict(int) for _ in range(total)]
     out_ix = {n: i for i, (_, n) in enumerate(outs)}
     for at, n in writes.items():
@@ -814,12 +844,14 @@ def plan(d, spec: dict) -> Plan:
                 r[s + i + 1]["kf" if i == 0 else "kg"] = 1
                 r[s + i + 1]["ki"] = i
         elif unit == "lane":
+            wat = {i + j: weights_at[run] + j for i, run in runs(what)
+                   for j in range(len(run))}
             for i, (sign, y, x) in enumerate(what):
                 if x is not None:
                     r[s + i][f"xa{k}"] = addr[x]
                 if isinstance(y, int):
                     r[s + i + 1][f"kc{k}"] = 1
-                    r[s + i + 1][f"kv{k}"] = y & ((1 << w) - 1)
+                    r[s + i][f"ya{k}"] = wat[i]
                 else:
                     r[s + i][f"ya{k}"] = addr[y]
                 r[s + i + 2][f"pl{k}"] = int(x is None)
@@ -1043,7 +1075,7 @@ def idle(p: Plan) -> dict:
     """Every register of the datapath; None is a value nobody may use."""
     return {"x": [None] * p.lanes, "y": [None] * p.lanes,
             "p": [None] * p.lanes, "y2": [None] * p.lanes,
-            "acc": [None] * p.lanes, "P": None, "Q": None, "cmp": None,
+            "acc": [None] * p.lanes, "kq": [None] * p.lanes, "P": None, "Q": None, "cmp": None,
             "ix": None, "tab": None, "ri": None, "rv": None,
             "div": [None] * p.dividers,
             "root": None, "pv": None, "pk": None,
@@ -1070,8 +1102,11 @@ def clock(p: Plan, s: dict, u: dict, A) -> dict:
     mem = s["mem"]
     for k in range(p.lanes):
         n["x"][k], n["y"][k] = mem.get(u[f"xa{k}"]), mem.get(u[f"ya{k}"])
-        y = (A.const(sl._mask(u[f"kv{k}"], p.d.width)) if u[f"kc{k}"]
-             else s["y"][k])
+        at = u[f"ya{k}"]            # the weight there, if there is one
+        n["kq"][k] = p.weights[at] if at < len(p.weights) else None
+        y = (A.const(sl._mask(s["kq"][k], p.d.width))
+             if u[f"kc{k}"] and s["kq"][k] is not None else
+             None if u[f"kc{k}"] else s["y"][k])
         n["p"][k] = none(lambda a, b: (a, b), s["x"][k], y)
         n["y2"][k] = y
         t = (s["y2"][k] if u[f"pl{k}"]
