@@ -157,6 +157,9 @@ Step 4 is then:
   get neighbouring words, in the order a sum reads them. After this the
   rows of a sum differ only by addresses that go up by one. Nothing is
   compressed yet; the build is the same machine with one more ROM.
+  The weights' half is done: the half-size model has 10,583 weights in
+  their ROM, its 10,800 or so stored once each, and its rows are 83 bits
+  for 114, so its program is 6.0 Mbit for 8.1. The memory's half is next.
 - **4b. The program as loops.** The row stream is written as a small
   program: play these rows `n` times, adding these steps to these
   addresses each time, nested two deep. A decoder in the chip plays it

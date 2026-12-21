@@ -371,10 +371,27 @@ story(g) = tok
               ("(g + 24'sd16383) : g) >>> 14;", "g : g) >>> 14;"),
               "the row's length is not checked":
               ("wire cok = !cg[23] && (cgu <", "wire cok = !cg[23] || (cgu <")}
+    # the lanes' constants are a ROM too (docs/storyteller.md, 4a)
+    yb = dict(p.layout)["ya0"]
+    line = next(x for x in v.splitlines() if x.startswith(f"      {yb}'d1: wq0 <= "))
+    faults["a weight is another number"] = (
+        line + "\n", f"      {yb}'d1: wq0 <= 24'sd{abs(p.weights[1]) + 1};\n")
+    assert len(p.weights) > 100 and "kv0" not in dict(p.layout)
     for what, (old, new) in faults.items():
         assert v.count(old) == 1, what
         bad = equiv.prove_scheduled("story_s", v.replace(old, new), p)
         assert bad["status"] == "FAILED", (what, bad)
+    at = 0
+    for name, bits in p.layout:              # a row names another weight
+        if name == "ya0":
+            break
+        at += bits
+    i = next(i for i, r in enumerate(p.rows[:-1])
+             if p.decode(p.rows[i + 1])["kc0"] and p.decode(r)["ya0"] == 1)
+    wrong = dataclasses.replace(p, rows=list(p.rows))
+    wrong.rows[i] ^= 1 << at
+    bad = equiv.prove_scheduled("story_s", v, wrong)
+    assert bad["status"] == "FAILED" and "does not compute" in bad["verdict"], bad
     at = 0
     for name, bits in p.layout:              # a row reads another table row
         if name == "rb":
@@ -389,7 +406,8 @@ story(g) = tok
           f"SEL's letters exactly, bit-exact in Icarus ({''.join(str(t) for t in toks)}); "
           f"on a schedule the same letters in {srep['schedule']['clocks_per_step']} "
           f"clocks each, proved over {proof['questions']} questions; "
-          f"{len(faults) + 1} planted faults are caught")
+          f"{len(faults) + 2} planted faults are caught; "
+          f"{len(p.weights)} weights are in a ROM of their own")
 
 
 def deep_memory(out):
