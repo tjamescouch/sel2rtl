@@ -358,6 +358,34 @@ story(g) = tok
           "on a schedule it is refused until table reads have a unit")
 
 
+def deep_memory(out):
+    """docs/storyteller.md, step 3: a word of a schedule's memory is used
+    again once the last operation that reads it has, and the memory may be
+    deeper than one block RAM. 1,100 values that are all needed at once
+    (v = relu(A x), then v . v) take more than 1,024 words and fewer than
+    the 2,200 values the program makes; the build is SEL's answer, bit-exact
+    in Icarus, and proved clock by clock."""
+    from sel2rtl import equiv
+    K = 1100
+    rng = np.random.default_rng(20261223)
+    (out / "deep.sel").write_text("f(x) = [v . v]\n  where v = relu(A x)\n")
+    sc = {"name": "deep", "eval": {"expr": "f(x)", "output": "p"},
+          "streams": [{"name": "x", "size": 2}],
+          "format": {"width": 30, "fraction": 18},
+          "constants": {"A": (rng.normal(size=(K, 2)) * 0.1).round(3).tolist()},
+          "schedule": {"multipliers": 1, "dividers": 1},
+          "float_check": {"call": "f(x)", "max_error": 1e-3}}
+    data = {"x": [[0.5, -0.25], [1.0, 0.75], [-0.5, 0.5]]}
+    rep = sl.build(out / "deep.sel", sc, out, data)
+    words = rep["schedule"]["memory_words"]
+    assert 1024 < words < 2 * K, words
+    r = equiv.prove_build(out / "deep.sel", sc, out)
+    if not tools.proof(r, "proved"):
+        raise SystemExit(f"deep: the build is not proved: {r}")
+    print(f"memory: {K} values needed at once, of the {2 * K} and more the program "
+          f"makes, take {words} words; the build is proved over {r['clocks']} clocks")
+
+
 def table_port(out):
     """docs/tables.md: a table that changes one column a step is a memory.
     Both learners `derive` writes for the parrot's objective build that
@@ -556,10 +584,13 @@ def schedules(rng, out):
                 "multipliers is", "whole number")
     refused(lambda: schedule.plan(d, {"multipliers": 1}), "exactly")
     refused(lambda: schedule.plan(d, {**ok, "adders": 1}), "exactly")
-    wide = " + ".join(f"exp(x[t-1]*{k / 1000 + 0.001:.3f})" for k in range(600))
-    big = read(f"f(x) = y\n  where y[t: 0..9] = 0*y[t-1] + {wide}\n"
-               "        y[0] = 0\n", ["x"])
-    refused(lambda: schedule.plan(big, ok), "memory holds 1024")
+    # (600 values were too many when each kept a word for the whole step
+    # and the memory held 1,024; words are reused now and it holds 4,096)
+    big = sl.read_function(
+        "f(x) = y\n  where y[t: 0..9] = 0*y[t-1] + (+[k: 0..4199] exp(x[t-1]*c[k]))\n"
+        "        y[0] = 0\n", "f", ["x"],
+        {"c": [k / 10000 + 0.0001 for k in range(4200)]}, W, F, "probe")
+    refused(lambda: schedule.plan(big, ok), "values at once", "memory holds 4096")
     src = ("N = 3\nf(x) = y\n  where y[t: 0..N] = 0*y[t-1] + 0.5*x[t-1]\n"
            "        y[0] = 0\n")
     x = {"x": [0.1, 0.2, 0.3, 0.0]}
@@ -1254,6 +1285,7 @@ def main():
         table_port(out)
         one_position(out)
         story(out)
+        deep_memory(out)
         schedules(random.Random(20261220), out)
         arithmetic(out)
         own_names(out)

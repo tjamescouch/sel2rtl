@@ -20,7 +20,7 @@ import heapq
 from . import slice as sl
 
 CMP = {"relu": 0, "step": 1, "floor": 2, "zgate": 3}
-MAX_WORDS = 1024                 # one ECP5 block RAM is 1024 words of 18 bits
+MAX_WORDS = 4096                 # four ECP5 block RAMs of 1024 words a read port
 
 
 # ------------------------------------------------------------- the ROM row
@@ -521,10 +521,6 @@ def plan(d, spec: dict) -> Plan:
         D = 0                    # no divide in the program: build none
     roots = int(any(u == "root" for u, _ in ops.values()))
     picks = int(any(u == "pick" for u, _ in ops.values()))
-    words = len(ops) - len(kept)
-    if words > MAX_WORDS:
-        raise sl.Refuse(f"this schedule keeps {words} values and the memory "
-                        f"holds {MAX_WORDS}")
 
     # rows from the one that reads the last operand to the one that writes
     wait = {"lane": 3, "tab": 3, "cmp": 2, "div": n_div + 2, "load": 0,
@@ -726,7 +722,41 @@ def plan(d, spec: dict) -> Plan:
     writes, start, unit_of = min((attempt(False), attempt(True)),
                                  key=lambda r: length(r[0], r[1]))
     total = length(writes, start)
-    ab = _bits(words)
+
+    # a word of the memory is free again once the last operation that reads
+    # it has: each value takes the lowest word free when it is written
+    last = {n: at for at, n in writes.items()}
+    for n, (unit, what) in ops.items():
+        s = start[n]
+        if unit == "lane":
+            reads = [(v, s + i) for i, (_, y, x) in enumerate(what) for v in (x, y)]
+        elif unit == "pick":
+            reads = [(v, s + i) for i, v in enumerate(what)]
+        elif unit == "load":
+            reads = []
+        elif unit == "store":
+            reads = [(what[0], s), (what[1], s + 1)] + [(v, s) for v in what[2:]]
+        else:
+            reads = [(v, s) for v in what]
+        for v, at in reads:
+            if isinstance(v, _Node) and v in last:
+                last[v] = max(last[v], at)
+    addr, free, busy, words = {}, [], [], 0
+    for at, n in sorted(writes.items()):
+        while busy and busy[0][0] < at:
+            heapq.heappush(free, heapq.heappop(busy)[1])
+        if free:
+            addr[n] = heapq.heappop(free)
+        else:
+            addr[n], words = words, words + 1
+        heapq.heappush(busy, (last[n], addr[n]))
+    words = max(words, 1)
+    if words > MAX_WORDS:
+        raise sl.Refuse(f"this schedule keeps {words} values at once and the "
+                        f"memory holds {MAX_WORDS}")
+    # at least 128 words, so that a small memory is still a block RAM: yosys
+    # builds a smaller one from LUTs, about 1,000 of them for block4
+    ab = max(_bits(words), 7)
     sb = _bits(N + D + (6 if tb else 5 if picks else 3 + roots))
     lb, ob = _bits(len(sources) or 1), _bits(len(outs))
     kb = _bits(max((size[n] for n in ops if ops[n][0] == "pick"),
@@ -742,39 +772,39 @@ def plan(d, spec: dict) -> Plan:
     for at, n in writes.items():
         unit, what = ops[n]
         s, k, r = start[n], unit_of[n], rows
-        r[at].update(we=1, wa=order[n], ws=p.sel(unit, k))
+        r[at].update(we=1, wa=addr[n], ws=p.sel(unit, k))
         if n in out_ix:
             r[at].update(oe=1, oi=out_ix[n])
         if unit == "load":
             r[at]["ls"] = sources.index(what)
         elif unit == "fetch":
-            r[s]["pa"] = order[what[0]]
+            r[s]["pa"] = addr[what[0]]
             if len(what) > 1:
-                r[s]["qa"] = order[what[1]]
+                r[s]["qa"] = addr[what[1]]
             r[s + 1].update(tk=1, td=int(len(what) > 1),
                             tr=0 if len(what) > 1 else n.a)
             r[s + 2]["tg"] = 1
         elif unit == "pick":
             for i, v in enumerate(what):
-                r[s + i]["ka"] = order[v]
+                r[s + i]["ka"] = addr[v]
                 r[s + i + 1]["kf" if i == 0 else "kg"] = 1
                 r[s + i + 1]["ki"] = i
         elif unit == "lane":
             for i, (sign, y, x) in enumerate(what):
                 if x is not None:
-                    r[s + i][f"xa{k}"] = order[x]
+                    r[s + i][f"xa{k}"] = addr[x]
                 if isinstance(y, int):
                     r[s + i + 1][f"kc{k}"] = 1
                     r[s + i + 1][f"kv{k}"] = y & ((1 << w) - 1)
                 else:
-                    r[s + i][f"ya{k}"] = order[y]
+                    r[s + i][f"ya{k}"] = addr[y]
                 r[s + i + 2][f"pl{k}"] = int(x is None)
                 r[s + i + 2][f"sg{k}"] = int(sign < 0)
                 r[s + i + 2][f"fr{k}"] = int(i == 0)
         else:
-            r[s]["pa"] = order[what[0]]
+            r[s]["pa"] = addr[what[0]]
             if len(what) > 1:
-                r[s]["qa"] = order[what[1]]
+                r[s]["qa"] = addr[what[1]]
             if unit == "div":
                 r[s + 1][f"ds{k}"] = 1
             elif unit == "root":
@@ -783,11 +813,11 @@ def plan(d, spec: dict) -> Plan:
                 r[s + 1]["co"] = CMP[n.kind]
     for n in kept:               # its two indices, then its value
         s, what = start[n], ops[n][1]
-        rows[s]["pa"] = order[what[0]]
+        rows[s]["pa"] = addr[what[0]]
         if len(what) > 2:
-            rows[s]["qa"] = order[what[2]]
+            rows[s]["qa"] = addr[what[2]]
         rows[s + 1].update(tk=1, td=int(len(what) > 2),
-                           tr=0 if len(what) > 2 else n.a, pa=order[what[1]])
+                           tr=0 if len(what) > 2 else n.a, pa=addr[what[1]])
         rows[s + 2]["tw"] = 1
     rows[-1]["cm"] = 1
     for r in rows:
