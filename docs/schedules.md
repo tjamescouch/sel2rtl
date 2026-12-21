@@ -39,6 +39,8 @@ each operation a unit and a clock, and the emitter writes that machine:
   compare chain, and the compare is the chain's own (the wrapped difference
   is positive). Before this unit a `top` ran as that chain on the lanes:
   1,932 clocks for `top(x + e)` over 65 values, 268 with it.
+- **A table port**, built only when the sidecar names a table: state that
+  changes one column a step lives in a memory of its own. docs/tables.md.
 - **A memory for intermediate values**, in block RAM, copied once per read port, with one
   write per clock.
 - **A step counter and a ROM** holding the assignment. Timing never depends on

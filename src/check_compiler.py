@@ -243,6 +243,142 @@ def pick_unit(out):
           f"{len(faults) + 1} planted faults are caught")
 
 
+def table_port(out):
+    """docs/tables.md: a table that changes one column a step is a memory.
+    Both learners `derive` writes for the parrot's objective build that
+    way: the same integers as the registers they replace, every entry of
+    the memory included, in Icarus and by proof; faults in the port and in
+    its rows are caught; what does not qualify is refused by name."""
+    V, T = 5, 48
+    obj = f"loss = @[B: [{V}, {V}]] E (xent(B onehot(c, {V}), y))\nloss via "
+    rng = random.Random(20261223)
+    seq = [rng.randrange(V) for _ in range(T + 1)]
+    data = {"c": [float(v) for v in seq[:-1]], "y": [float(v) for v in seq[1:]]}
+    # off the table and between positions: SEL's onehot truncates toward 0
+    for t, (c, y) in {4: (-1.0, 2.0), 9: (1.0, float(V)), 13: (0.5, -0.5),
+                      21: (V + 1.0, 0.0), 30: (-0.75, 1.75)}.items():
+        data["c"][t], data["y"][t] = c, y
+
+    def learner(via, table, fmt):
+        src = derive.derive_sgd(obj + via, ["c", "y"], T, "f")
+        head = f"f(c, y) = {table}\n"
+        assert src.count(head) == 1
+        return src.replace(head, "f(c, y) = pred\n") + (
+            f"        pred[t: 0..N] = 0.0 * pred[t-1] + "
+            f"top({table}[t-1] onehot(c[t-1], {V}))\n        pred[0] = 0\n"), \
+            {"name": "tp_" + table, "function": "f", "streams": ["c", "y"],
+             "format": {"width": fmt[0], "fraction": fmt[1]}}
+
+    def same_integers(d, p):
+        want = sl.reference_run(d, data)
+        q = lambda v: sl._mask(sl._q(v, d.frac), d.width)  # noqa: E731
+        for t in range(T):
+            at = {("in", s_, 0): q(data[s_][t]) for s_ in "cy"}
+            for n, _, b in d.regs:
+                at[("reg", n, 0)] = want[n][t - 1] if t else q(b)
+            assert schedule.step_ints(p, at) == [want[n][t] for n, _, _ in d.regs], t
+        return want
+
+    lanes = {"multipliers": 1, "dividers": 1}
+    shown = []
+    for via, table, fmt in (("exact", "n", (18, 2)), ("sgd(0.0625)", "B", (18, 10))):
+        src, sc = learner(via, table, fmt)
+        d = sl.read_design(src, sc)
+        p = schedule.plan(d, {**lanes, "tables": [table]})
+        schedule.check(p)
+        assert p.table == {"name": table, "k": V, "m": V}
+        assert p.report()["table_words"] == V * V and len(p.plain()) == 1
+        want = same_integers(d, p)
+        assert len(set(want["pred"])) > 2 and max(
+            want[f"{table}__{e}"][-1] for e in range(V * V)) > 0
+        name = sc["name"]
+        (out / f"{name}.v").write_text(sl.emit_scheduled(p))
+        (out / f"{name}_tb.v").write_text(sl.emit_tb(
+            d, {"pred": want["pred"]}, data, T, p.clocks,
+            [want[f"{table}__{e}"][-1] for e in range(V * V)]))
+        tools.icarus(name, out)
+        v = (out / f"{name}.v").read_text()
+        if not tools.proof(equiv.prove_scheduled(name, v, p), "proved"):
+            return
+        shown.append(f"{via.split('(')[0]} {p.clocks}")
+        if via != "exact":
+            # a row names the next row of the table: the rows are checked
+            at = sum(b for n, b in p.layout[:[n for n, _ in p.layout].index("tr")])
+            i = next(i for i, r in enumerate(p.rows)
+                     if p.decode(r)["tk"] and p.decode(r)["tr"] == 2)
+            wrong = dataclasses.replace(p, rows=list(p.rows))
+            wrong.rows[i] ^= 1 << at
+            bad = equiv.prove_scheduled(name, v, wrong)
+            assert bad["status"] == "FAILED" and "does not compute" in bad["verdict"], bad
+            continue
+        # the counting rule touches one entry: its row is data too
+        assert sum(p.decode(r)["tw"] for r in p.rows) == 1
+        assert schedule.plan(d, lanes).clocks > 2 * p.clocks
+        faults = {
+            "a fetch from the next column": ("tq <= tbl[ta];", "tq <= tbl[ta + 5'd1];"),
+            "a store to the next row": ("tbl[ta] <= g;", "tbl[ta + 5'd5] <= g;"),
+            "a store that also changes a second entry": (
+                "    if (u_tw && tv && !rst) tbl[ta] <= g;",
+                "    if (u_tw && tv && !rst) tbl[ta] <= g;\n"
+                "    if (u_tw && tv && !rst) tbl[ta ^ 5'd1] <= g;"),
+            "a store off the table lands": ("if (u_tw && tv && !rst)", "if (u_tw && !rst)"),
+            "a read off the table is not 0": ("fv = tv2 ? tq : 18'sd0;", "fv = tq;"),
+            "the index is rounded down, not toward zero": (
+                "tci = (((g < 18'sd0) ? (g + 18'sd3) : g) >>> 2);", "tci = (g >>> 2);"),
+            "the row is not checked": ("&& (thi < 18'sd5)", "&& (thi < 18'sd6)"),
+            "rst clears nothing but lets a store land": ("tv && !rst)", "tv)")}
+        for what, (old, new) in faults.items():
+            assert v.count(old) == 1, what
+            bad = equiv.prove_scheduled(name, v.replace(old, new), p)
+            assert bad["status"] == "FAILED", (what, bad)
+        i = next(i for i, r in enumerate(p.rows) if p.decode(r)["tw"])
+        at = sum(b for n, b in p.layout[:[n for n, _ in p.layout].index("tw")])
+        early = dataclasses.replace(p, rows=list(p.rows))
+        early.rows[i] ^= 1 << at
+        early.rows[i - 1] ^= 1 << at             # the store, one clock early
+        bad = equiv.prove_scheduled(name, v, early)
+        assert bad["status"] == "FAILED", bad
+        # the memory itself, in simulation: one entry off by one
+        tb = (out / f"{name}_tb.v").read_text()
+        line = next(x for x in tb.splitlines() if "dut.tbl[7] !==" in x)
+        (out / f"{name}_tb.v").write_text(tb.replace(
+            line, line.replace("dut.tbl[7] !==", "(dut.tbl[7] + 18'sd1) !==")))
+        try:
+            tools.icarus(name, out)
+        except Exception:
+            pass
+        else:
+            raise SystemExit("a wrong table entry passed the bench")
+        (out / f"{name}_tb.v").write_text(tb)
+
+    src, sc = learner("exact", "n", (18, 2))
+    upd = next(x for x in src.splitlines() if "n[t: 0..N]" in x)
+    plan_ = lambda text, **more: schedule.plan(  # noqa: E731
+        sl.read_design(text, sc), {**lanes, "tables": ["n"], **more})
+    refused(lambda: plan_(src.replace(upd, upd + f" + (reshape(onehot(y[t-1], {V}), {V}, 1)"
+                                            f" * reshape(onehot(y[t-1], {V}), 1, {V}))")),
+            "qualifies when every entry", "one column")
+    refused(lambda: plan_(src.replace(f"top(n[t-1] onehot(c[t-1], {V}))",
+                                      f"top(n[t-1] (onehot(c[t-1], {V}) + onehot(y[t-1], {V})))")),
+            "other than as a whole column")
+    refused(lambda: plan_(src.replace("n[0] = [[0.0,", "n[0] = [[1.0,")),
+            "must start at zero")
+    refused(lambda: plan_(src, tables=["n", "pred"]), "one table in the first version")
+    refused(lambda: plan_(src, tables=["zz"]), "not a matrix recurrence")
+    refused(lambda: plan_(src, tables=[]), "list of recurrence names")
+    refused(lambda: schedule._decoder(18, 11, 65), "65 positions does not fit")
+    path = out / "tp_n.sel"
+    path.write_text(src)
+    refused(lambda: sl.build(path, {**sc, "schedule": {**lanes, "tables": ["n"]},
+                                    "float_check": {"call": "f(c, y)", "register": "n__3",
+                                                    "max_error": 1e-9}}, out, data),
+            "is kept in a memory and is not an output")
+    print(f"tables: both derived learners keep their table in a memory "
+          f"(clocks a step: {', '.join(shown)}), the same integers as the "
+          f"registers, proved; {len(faults) + 3} planted faults are caught "
+          "and 8 misuses are refused by name")
+
+
 def schedules(rng, out):
     """Any program on shared units gives the integers of its op graph: by the
     rows alone for every program, and for some as Verilog, in Icarus and by
@@ -975,6 +1111,7 @@ def main():
         table_reads(out)
         root_unit()
         pick_unit(out)
+        table_port(out)
         schedules(random.Random(20261220), out)
         arithmetic(out)
         own_names(out)
