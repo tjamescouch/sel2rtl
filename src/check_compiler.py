@@ -455,6 +455,39 @@ def gradients():
     refused(lambda: derive.derive_sgd(
         "loss = @[v: [4]] E (xent(v, y))\nloss via sgd(0.5)", ["y"], 3, "f"),
         "logits of xent")
+
+    # via exact: the counts it derives are the counts, and B = log n is
+    # where the summed gradient vanishes -- measured with the step above
+    V, T = 3, 240
+    seq = rng.integers(0, V, T + 1)
+    cs, ys = [float(v) for v in seq[:-1]], [float(v) for v in seq[1:]]
+    ex = f"loss = @[B: [{V}, {V}]] E (xent(B onehot(c, {V}), y))\nloss via "
+    src = derive.derive_sgd(ex + "exact", ["c", "y"], T + 1, "f")
+    n = np.asarray(sl.sel.Program(src, data={"c": cs + [0.0], "y": ys + [0.0]})
+                   .eval("f(c, y)"))[T]
+    want = np.zeros((V, V))
+    for c, y in zip(seq[:-1], seq[1:]):
+        want[y, c] += 1
+    assert (n == want).all() and n.min() > 0, n
+    total = np.zeros((V, V))
+    for j in range(V):
+        for i in range(V):
+            one = derive.derive_sgd(ex + "sgd(1.0)", ["c", "y"], 3, "f",
+                                    init={"B": np.log(n).tolist()})
+            after = np.asarray(sl.sel.Program(
+                one, data={"c": [float(j)] * 3, "y": [float(i)] * 3}).eval("f(c, y)"))[1]
+            total += n[i, j] * (np.log(n) - after)
+    assert np.abs(total).max() < 1e-9 * T, np.abs(total).max()
+    off = np.log(n) + np.eye(V) * 0.05           # not the minimiser: must show
+    one = derive.derive_sgd(ex + "sgd(1.0)", ["c", "y"], 3, "f", init={"B": off.tolist()})
+    moved = np.asarray(sl.sel.Program(one, data={"c": [0.0] * 3, "y": [0.0] * 3})
+                       .eval("f(c, y)"))[1]
+    assert np.abs(off - moved).max() > 1e-3
+    refused(lambda: derive.derive_sgd(
+        "loss = @[w: R] E ((w * x0 - yt)^2)\nloss via exact", ["x0", "yt"], 3, "f"),
+        "no closed form")
+    refused(lambda: derive.derive_sgd(ex + "exact", ["c", "y"], 3, "f",
+                                      init={"B": np.zeros((V, V)).tolist()}), "no start")
     print("derived steps match SEL's objective by difference quotient; what "
           "the deriver has no rule for is refused, not dropped")
 

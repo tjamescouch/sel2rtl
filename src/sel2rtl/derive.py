@@ -951,12 +951,19 @@ def _parse_top_selection(selection: str):
         raise Refuse("the expectation is over the streams' own samples, "
                      "written `E (...)`; a named draw is not derived")
     vias = [v for v in stmts if isinstance(v, N.Strategy)]
+    if len(vias) == 1 and vias[0].target == d.name \
+            and vias[0].solver == N.Name("exact"):
+        for st in stmts:
+            if st is not d and st is not vias[0]:
+                raise Refuse(f"the deriver does not read `{to_ascii([st])}`: "
+                             "one objective and its solver line are the input")
+        return d, pick, mean, vias[0]
     if (len(vias) != 1 or vias[0].target != d.name
             or not isinstance(vias[0].solver, N.Call)
             or not isinstance(vias[0].solver.fn, N.Name)
             or vias[0].solver.fn.id not in ("sgd", "pgd", "dual_ascent")):
         raise Refuse("no solver line of the form `name via sgd(step)`, "
-                     "`name via pgd(step)`, or "
+                     "`name via pgd(step)`, `name via exact`, or "
                      "`name via dual_ascent(alpha[, beta])` found")
     for st in stmts:
         if st is not d and st is not vias[0]:
@@ -1045,6 +1052,57 @@ def _dims(v):
     return "ragged"
 
 
+def _derive_exact(d, pick, mean, via, stream_names: list, steps: int,
+                  fn_name: str) -> str:
+    """`via exact`: the minimiser in closed form, kept as a running
+    statistic. Today one closed form is known, cross-entropy over a table:
+
+        @[B: [k, m]] E (xent(B onehot(c, m), y))
+
+    Setting the gradient in column j to zero over the samples with c = j,
+    sum (softmax(B_j) - onehot(y, k)) = 0, gives softmax(B_j) = n_j / sum n_j
+    where n[i, j] counts the samples with y = i and c = j. So B_j = log n_j
+    up to a constant per column, and the statistic n is all there is to
+    keep: one increment per sample."""
+    no = ("`exact` has no closed form for this objective; it derives "
+          "`@[B: [k, m]] E (xent(B onehot(c, m), y))` with c and y streams")
+    if via.options or len(pick.binds) != 1 or pick.constraints:
+        raise Refuse(no)
+    b = pick.binds[0]
+    ty = getattr(b, "type", None)
+    dims = ([_fold(x, {}, {}, {}) for x in ty.shape]
+            if isinstance(b, N.BindType) and isinstance(ty, N.TShape) else [])
+    if len(dims) != 2 or any(x is None or x < 1 or x != int(x) for x in dims):
+        raise Refuse(no)
+    k, m = (int(x) for x in dims)
+    e = mean.body
+    if not (isinstance(e, N.Call) and e.fn == N.Name("xent") and len(e.args) == 2):
+        raise Refuse(no)
+    z, y = e.args
+    if not (isinstance(z, N.App) and z.fn == N.Name(b.name)
+            and isinstance(z.arg, N.Call) and z.arg.fn == N.Name("onehot")
+            and len(z.arg.args) == 2 and _fold(z.arg.args[1], {}, {}, {}) == m
+            and isinstance(z.arg.args[0], N.Name) and isinstance(y, N.Name)
+            and {z.arg.args[0].id, y.id} <= set(stream_names)
+            and z.arg.args[0].id != y.id):
+        raise Refuse(no)
+    c = z.arg.args[0].id
+    n = _fresh_name("n", {b.name, fn_name} | set(stream_names))
+    zeros = "[" + ", ".join("[" + ", ".join(["0.0"] * m) + "]" for _ in range(k)) + "]"
+    return "\n".join([
+        "-- DERIVED by sel2rtl.derive (THESIS.md T2): nobody wrote",
+        "-- the update below. It is the exact minimiser of",
+        f"--   {to_ascii(e)}",
+        f"-- over the samples so far: {b.name} = log {n} up to a constant per",
+        f"-- column, where {n}[i, j] counts the samples with {y.id} = i and",
+        f"-- {c} = j. So top({b.name} onehot({c}, {m})) = top({n} onehot({c}, {m})).",
+        f"N = {steps - 1}", "",
+        f"{fn_name}({', '.join(stream_names)}) = {n}",
+        f"  where {n}[t: 0..N] = {n}[t-1] + (reshape(onehot({y.id}[t-1], {k}), {k}, 1)"
+        f" * reshape(onehot({c}[t-1], {m}), 1, {m}))",
+        f"        {n}[0] = {zeros}"]) + "\n"
+
+
 def derive_sgd(selection: str, stream_names: list, steps: int,
                fn_name: str, init: dict = None,
                constants: dict = None, price_floor: float = None) -> str:
@@ -1055,6 +1113,11 @@ def derive_sgd(selection: str, stream_names: list, steps: int,
     take either sign. Where it is known not to fall below some value, say so
     with price_floor; nothing here checks it."""
     d_top, pick_top, mean_top, via_top = _parse_top_selection(selection)
+    if via_top.solver == N.Name("exact"):
+        if init or price_floor is not None:
+            raise Refuse("`exact` takes no start and no price floor")
+        return _derive_exact(d_top, pick_top, mean_top, via_top,
+                             stream_names, steps, fn_name)
     if via_top.solver.fn.id == "dual_ascent":
         return _derive_dual_ascent(d_top, pick_top, mean_top, via_top,
                                    stream_names, steps, fn_name,
