@@ -937,6 +937,20 @@ def table_reads(out):
     bad = line.rsplit("= ", 1)[0] + f"= 18'sd{(q + 1) % (1 << 17)};"
     assert equiv.prove_emitter("tab", v.replace(line, bad, 1), d)["status"] == "FAILED"
     refused(lambda: schedule.plan(d, {"multipliers": 1, "dividers": 1}), "no unit for 'rom'")
+    # as many entries as the index reaches: 64 in Q7.11, proved; one more is
+    # refused, as onehot(c, 65) is there for its constant 64.0
+    def wide(k):
+        sw = {**sc, "name": f"tab{k}", "constants": {"T": T[:3, :1].repeat(k, 1).tolist()},
+              "float_check": {"call": "pick(c)", "max_error": 1e-9}}
+        pw = out / f"tab{k}.sel"
+        pw.write_text(f"pick(c) = T onehot(c[0], {k})\n")
+        return sl.build(pw, sw, out, {"c": [[x] for x in (0.0, 63.0, -63.5, 63.5)]}), sw
+    rep, sw = wide(64)
+    assert rep["max_error_vs_sel"] == 0.0
+    dw = sl.read_design((out / "tab64.sel").read_text(), sw)
+    pw = equiv.prove_emitter("tab64", (out / "tab64.v").read_text(), dw)
+    assert pw["status"] == "proved", pw
+    refused(lambda: wide(65), "65 entries", "reaches only entry 63")
     # onehot itself, at the indices where truncation and exact match differ
     oh = out / "oh.sel"
     oh.write_text("g(c) = onehot(c[0], 4)\n")
