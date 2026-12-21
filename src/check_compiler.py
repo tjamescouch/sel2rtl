@@ -301,6 +301,63 @@ talk(cs) = y
           f"{clocks['all', True]} for all {L}")
 
 
+def story(out):
+    """docs/storyteller.md, step 2: a map inside a recurrence. A helper with
+    per-position definitions, called from a recurrence, is a map over what
+    it is handed, so a window of letters can slide: each step the small
+    transformer reads the window, noise is added to its logits, the largest
+    is the next letter, and that letter enters the window. The letters are
+    SEL's, exactly, and Icarus agrees bit for bit."""
+    L, DM, DK, DH, V, T = 4, 4, 2, 8, 5, 24
+    rng = np.random.default_rng(20261222)
+    r = lambda *sh: (rng.normal(size=sh) * (0.6 / np.sqrt(sh[-1]))).round(4).tolist()  # noqa: E731
+    consts = {"Emt": r(DM, V), "P": r(L, DM), "Wq": r(DK, DM), "Wk": r(DK, DM),
+              "Wv": r(DM, DM), "W1": r(DH, DM), "b1": r(DH), "W2": r(DM, DH),
+              "b2": r(DM), "Wo": r(V, DM),
+              "M": [[100.0 * (j > i) for j in range(L)] for i in range(L)]}
+    shift = ", ".join([f"win[t-1][{i}]" for i in range(1, L)] + ["tok[t-1]"])
+    src = f"""ln(z) = c * (mean(c * c) + 1e-4) ^ (0 - 0.5)
+  where c = z - mean(z)
+
+talk(cs) = y
+  where h[i] = Emt onehot(cs[i], {V}) + P[i]
+        z[i] = h[i] + E[j ~ %[j; sqrt({DK})] (M[i, j] - (Wq h[i]) . (Wk h[j]))] (Wv h[j])
+        o[i] = z[i] + W2 relu(W1 z[i] + b1) + b2
+        y = Wo ln(o[{L - 1}])
+
+N = {T - 1}
+story(g) = tok
+  where win[t: 0..N] = [{shift}]
+        win[0] = [0.0, 1.0, 2.0, 3.0]
+        tok[t: 0..N] = 0.0 * tok[t-1] + top(talk(win[t-1]) + g[t-1])
+        tok[0] = 0
+"""
+    (out / "story.sel").write_text(src)
+    sc = {"name": "story", "function": "story", "streams": [{"name": "g", "size": V}],
+          "format": {"width": 24, "fraction": 14}, "constants": consts,
+          "float_check": {"call": "story(g)", "register": "tok", "max_error": 1e-9}}
+    data = {"g": [(rng.gumbel(size=V) * 0.25).round(3).tolist() for _ in range(T)]}
+    rep = sl.build(out / "story.sel", sc, out, data)       # SEL and Icarus
+    assert rep["max_error_vs_sel"] == 0.0, rep
+    d = sl.read_design(src, sc)
+    toks = [v >> 14 for v in sl.reference_run(
+        d, {f"g__{k}": [row[k] for row in data["g"]] for k in range(V)})["tok"]]
+    assert len(set(toks[1:])) >= 3, toks                   # a story, not one letter
+    # the noise decides some letters: without it the story is another one
+    quiet = sl.reference_run(d, {f"g__{k}": [0.0] * T for k in range(V)})["tok"]
+    assert [v >> 14 for v in quiet] != toks
+    # and the window matters: the same noise from another start differs
+    other = sl.read_design(src.replace("win[0] = [0.0, 1.0, 2.0, 3.0]",
+                                       "win[0] = [4.0, 4.0, 0.0, 2.0]"), sc)
+    assert [v >> 14 for v in sl.reference_run(
+        other, {f"g__{k}": [row[k] for row in data["g"]] for k in range(V)})["tok"]] != toks
+    refused(lambda: sl.build(out / "story.sel", dict(sc, schedule={
+        "multipliers": 1, "dividers": 1}), out, data), "no unit for 'rom'")
+    print(f"a map inside a recurrence: {T} letters of a story from a sliding window, "
+          f"SEL's letters exactly, bit-exact in Icarus ({''.join(str(t) for t in toks)}); "
+          "on a schedule it is refused until table reads have a unit")
+
+
 def table_port(out):
     """docs/tables.md: a table that changes one column a step is a memory.
     Both learners `derive` writes for the parrot's objective build that
@@ -1196,6 +1253,7 @@ def main():
         pick_unit(out)
         table_port(out)
         one_position(out)
+        story(out)
         schedules(random.Random(20261220), out)
         arithmetic(out)
         own_names(out)

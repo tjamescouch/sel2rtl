@@ -1108,6 +1108,12 @@ def _apply_callable(fn_desc, arg_exprs: list, ctx, where_of: str, ienv, modc,
                 inner[mkey] = ctx[mkey]
         if cname != "lambda":
             inner["__calls__"] = active + (cname,)
+            if inner.get("__t__", ("",))[0] == "t" and any(
+                    getattr(wd, "index", None) for wd in wdefs):
+                # a helper with per-position definitions, called from a
+                # recurrence: its body is a map over what it was handed. The
+                # step index is not in scope there, so nothing is lost.
+                inner["__t__"] = ("map", None)
         inner["__own__"] = frozenset(inner.get("__own__", ())) | set(params) | {
             wd.name for wd in wdefs if getattr(wd, "name", None)
         }
