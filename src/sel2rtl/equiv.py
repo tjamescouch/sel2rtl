@@ -489,6 +489,10 @@ class _Clock:
                 out.append((reg, self.v(A, s[key])))
         if s["ix"] is not None and self.table:
             out.append(("ix", self.index(s["ix"])))
+        if p.rom and s["ri"] is not None:
+            out.append(("ri", self.rom_at(A, *s["ri"])))
+        if p.rom and s["rv"] is not None:
+            out.append(("rov", self.v(A, s["rv"])))
         for i in range(p.dividers):
             if s["div"][i]:
                 out += [(f"{reg}{i}", val) for reg, val in
@@ -543,6 +547,21 @@ class _Clock:
             out = f"(ite {ok} (store {out} {a} {self.v(A, v)}) {out})"
         return out
 
+    def rom_at(self, A, a, row) -> str:
+        """The address register for entry trunc(a) of the table `row`: where
+        that entry is in the ROM, or 0, which holds 0, off the table."""
+        w, f, p = self.w, self.f, self.p
+        ra = dict(p.layout)["rb"]
+        base = next(b for b in range(1, len(p.rom))
+                    if p.rom[b:b + len(row)] == row)
+        va = self.v(A, a)
+        i = (f"(bvashr (ite (bvslt {va} {_bv(0, w)}) (bvadd {va} "
+             f"{_bv((1 << f) - 1, w)}) {va}) {_bv(f, w)})")
+        ok = (f"(and (bvsge {i} {_bv(0, w)}) (bvslt {i} "
+              f"{_bv(len(row), w)}))")
+        return (f"(ite {ok} (bvadd {_bv(base, ra)} ((_ extract {ra - 1} 0) "
+                f"{i})) {_bv(0, ra)})")
+
     def meaning(self, A, op, args, res) -> str | None:
         """One operation as its definition, in the op graph's own terms."""
         w, f, p = self.w, self.f, self.p
@@ -572,6 +591,16 @@ class _Clock:
             if not self.table:       # the model's table unit, not built here
                 return None
             e = f"(select elut {self.index(args[0])})"
+        elif op == "rom":
+            # the op graph's own reading (Equiv.ev): entry j when the index
+            # truncates to j, 0 off the table
+            e = zero
+            for j in reversed(range(len(args[1]))):
+                lo = (f"(bvsgt {a} {_bv(-(1 << f), w)})" if j == 0
+                      else f"(bvsge {a} {_bv(j << f, w)})")
+                hi = (f"(bvslt {a} {_bv((j + 1) << f, w)})"
+                      if ((j + 1) << f) < (1 << (w - 1)) else "true")
+                e = f"(ite (and {lo} {hi}) {_bv(args[1][j], w)} {e})"
         elif op == "sqrt":
             B = p.root_clocks()
             r = self.root(A, args[0], B)
@@ -793,7 +822,7 @@ def prove_scheduled(name: str, verilog: str, p, jobs: int = 4) -> dict:
         return go
 
     for op in ("add", "sub", "mul", "relu", "step", "floor", "zgate", "exp",
-               "div", "sqrt", "tfetch"):
+               "div", "sqrt", "tfetch", "rom"):
         setattr(Logged, op, logged(op))
 
     d, w, f = p.d, p.d.width, p.d.frac

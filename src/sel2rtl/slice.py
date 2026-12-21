@@ -4404,6 +4404,22 @@ def emit_scheduled(p) -> str:
                     f"{EXPB}'d{EXPN} : exs[{EXPB - 1}:0]);",
                     "    tab <= elut[ix];"]
         choose.append((p.sel("tab"), "tab"))
+    if p.rom:
+        # constant tables: the address one clock, the entry the next. A
+        # read off its table goes to word 0, which is 0
+        ra, rl = dict(p.layout)["rb"], dict(p.layout)["rl"]
+        L += [f"  reg [{ra - 1}:0] ri;", f"  reg signed [{w - 1}:0] rov;",
+              f"  wire signed [{w - 1}:0] cg = ((g < {w}'sd0) ? "
+              f"(g + {w}'sd{(1 << f) - 1}) : g) >>> {f};",
+              f"  wire [{w - 1}:0] cgu = cg;",
+              f"  wire cok = !cg[{w - 1}] && (cgu < {{{w - rl}'d0, u_rl}});"
+              if w > rl else f"  wire cok = !cg[{w - 1}] && (cgu < u_rl);"]
+        clocked += [f"    ri <= cok ? (u_rb + cgu[{ra - 1}:0]) : {ra}'d0;",
+                    "    case (ri)"]
+        clocked += [f"      {ra}'d{i}: rov <= {lit(v)};"
+                    for i, v in enumerate(p.rom)]
+        clocked += [f"      default: rov <= {w}'sd0;", "    endcase"]
+        choose.append((p.sel("rom"), "rov"))
     for i in range(D):
         # restoring division of |a| << F by |b|, one quotient bit a clock
         L += [f"  reg [{nb - 1}:0] nq{i};", f"  reg [{w - 1}:0] rem{i}, den{i};",
