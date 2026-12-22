@@ -1258,6 +1258,36 @@ def build_specs() -> dict[str, tuple[dict, dict]]:
         "float_check": {"call": "[score(W), klref(W)]", "max_error": 0.015},
     }, {})
 
+    # convection/onset.sel: the marginal mode between solid plates, at 6 coefficients
+    specs["convection/onset.sel"] = _cheb1d(
+        "ex_convection_onset", "rigid", "eigen disc p1: cheb(6), q1: cheb(6) quad 16",
+        "[wall(p1)(zp), slip(q1)(zp)]", [0.2, 0.5, 0.8], stream_name="zp",
+        width=32, frac=16,
+    )
+
+    # convection/rolls.sel: the steady roll at 3 by 4 modes: one mode each of its stream function and
+    # temperature, from the solved coefficients. The file's own psi and temp are not compiled: f0 and g0
+    # (a helper with a recurrence in its where) crash the integer reference with AssertionError('__var__')
+    specs["convection/rolls.sel"] = ({
+        "name": "ex_convection_rolls",
+        "constants": {"M": 2, "N": 4, "J": 4, "I": 6, "Ra": 2000.0},
+        "solve": {"target": "roll", "via": "newton(40)", "bind": "*", "allow_partial": True},
+        "eval": {"expr": "[X[1, 0] zp^2 (1 - zp)^2 sin(k xp), 1 - zp + Y[0, 1] zp (1 - zp) (2 zp - 1)]", "output": "y"},
+        "streams": ["xp", "zp"],
+        "format": {"width": 32, "fraction": 16},
+        "float_check": {"call": "[X[1, 0] zp^2 (1 - zp)^2 sin(k xp), 1 - zp + Y[0, 1] zp (1 - zp) (2 zp - 1)]", "max_error": 0.01},
+    }, {"xp": [0.3, 1.1], "zp": [0.25, 0.7]})
+
+    # flow/flow.sel: one Runge-Kutta step of the starting vorticity, on an 8 by 8 grid with 5 by 5 modes
+    specs["flow/flow.sel"] = ({
+        "name": "ex_flow",
+        "constants": {"n": 8, "m": 2, "dt": 0.05, "nu": 0.01, "d": 0.6},
+        "eval": {"expr": "step(Qt w0 Q, G(nu))", "output": "w1"},
+        "streams": [], "steps": 1,
+        "format": {"width": 32, "fraction": 16},
+        "float_check": {"call": "step(Qt w0 Q, G(nu))", "max_error": 0.01},
+    }, {})
+
     return specs
 
 
@@ -1292,8 +1322,8 @@ def main() -> None:
 
     ensure_example_data()
     files = sorted(EXAMPLES.rglob("*.sel"))
-    if len(files) < 88:
-        raise SystemExit(f"expected >= 88 .sel files in {EXAMPLES}, found {len(files)}")
+    if len(files) < 91:
+        raise SystemExit(f"expected >= 91 .sel files in {EXAMPLES}, found {len(files)}")
 
     specs = build_specs()
     discovered = [str(f.relative_to(EXAMPLES)) for f in files]

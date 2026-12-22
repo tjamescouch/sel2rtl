@@ -73,12 +73,12 @@ slice with a sidecar and nothing else.
   the board; a schedule for it needs a square root unit first.
 - [ ] The survey headline moves off 0 of 19 compiling as spelled.
   Target: at least the attention and router families (proposed).
-  Status 2026-12-20: 7 of 19 compile -- transformer attn, stories
+  Status 2026-12-20: 7 of 20 compile -- transformer attn, stories
   multi-head attn, modern, rosetta's head, and the router's dense, pool
   and route, with no model-specific code in slice. (The corpus check,
-  src/check_sel_examples.py, is a different count: 90 files, one build
-  each: 11 compile a definition from the file, 59 a streamed expression
-  written in the checker, and 20 an expression with no input.) Compiling now means built:
+  src/check_sel_examples.py, is a different count: 93 files, one build
+  each: 11 compile a definition from the file, 61 a streamed expression
+  written in the checker, and 21 an expression with no input.) Compiling now means built:
   example_map.py, example_router.py and the survey build each from its
   own file, the learned matrices given to the hardware and to SEL alike
   (before F144 they only lowered). Stories' 2-index q[h, i] family and

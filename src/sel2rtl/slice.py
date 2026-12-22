@@ -2253,7 +2253,7 @@ def _lower_index(expr, ctx, where_of, ienv, modc):
     if not isinstance(expr.base, N.Name):
         base_val = lower(expr.base, ctx, where_of, ienv, modc)
         return _index_lowered_tensor(base_val, expr.args, ctx, where_of, ienv, modc)
-    name, tname = expr.base.id, ctx["__t__"][1]
+    name, tname = expr.base.id, ctx.get("__t__", ("eval", None))[1]
     k = _lookup_ctx(name, ctx, modc)
     if k is None and name in modc and isinstance(modc[name], list):
         k = _lang.const_entry(modc[name])
@@ -2291,7 +2291,7 @@ def _lower_index(expr, ctx, where_of, ienv, modc):
     if k[0] in ("constv", "constm", "const3", "constn"):
         nf = _lang.entry_to_ops if False else _lang.floats_to_ops(_lang.entry_to_floats(k), Op)
         # Preserve legacy refusal message when indexing a constant matrix by 1 index in a time recurrence
-        if k[0] == "constm" and len(expr.args) == 1 and ctx["__t__"][0] == "t":
+        if k[0] == "constm" and len(expr.args) == 1 and ctx.get("__t__", ("eval", None))[0] == "t":
             # Allow if in eval/map or when partial row read is intended? Let's check:
             # No existing test checks 1-arg constm refusal, and row reads W[c, a] / C[0] use it!
             pass
