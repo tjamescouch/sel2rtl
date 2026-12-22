@@ -79,6 +79,18 @@ against `math.isqrt`, and both builds are proved by yosys/z3.
 SEL. Inputs of a few LSBs lose their energy to rounding, so a stream that
 has them drifts past the bound and is refused; so is a negative argument.
 
+## A register that stops short
+
+A fixed-point learner stops when its update falls below one LSB, and the
+float run of the same graph does not. With a loose `max_error` the build
+passes and the hardware sits short of the answer. The build now says so: a
+register that stopped changing while the float run went on to travel two
+LSBs or more is listed in the report under `stalled`, with the clock of its
+last change, and a `note:` line names it. Rosenbrock by gradient descent at
+step 0.008 freezes at clock 1786 of 4000 in Q8.16 and at 3545 in Q8.24
+(`check_compiler.py`, `stalls`). It is a note, not a refusal: the bound is
+still what decides the build.
+
 ## Attention compiles from source: a map over positions
 
 `attn4.sel` is causal attention -- `y[i] = xs[i] + E[j ~ %[j; sqrt(dk)]
