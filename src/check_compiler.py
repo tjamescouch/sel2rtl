@@ -1453,6 +1453,40 @@ def where_blocks(out):
           "three builds match SEL and run bit-exact")
 
 
+def register_names(out):
+    """A float_check register that the build does not have is refused with
+    the names it does have. A matrix is flattened, so B: [2, 2] is B__0 to
+    B__3, and a guess of B__0__0 used to get only "is not a register"
+    (field notes, 2026-12-22)."""
+    src = """N = 20
+
+f(x) = B
+  where B[t: 0..N] = B[t-1] + 0.01 * (reshape(x[t-1], 2, 1) * reshape(x[t-1], 1, 2))
+        B[0] = [[0, 0], [0, 0]]
+"""
+    data = {"x": [[0.5, -0.25]] * 20}
+
+    def go(reg):
+        path = out / "names.sel"
+        path.write_text(src)
+        sc = {"name": "names", "function": "f",
+              "streams": [{"name": "x", "size": 2}],
+              "format": {"width": 24, "fraction": 16},
+              "float_check": {"call": "f(x)", "register": reg,
+                              "max_error": 0.01}}
+        return sl.build(path, sc, out, data)
+
+    for bad in ("B__0__0", "B", "w"):
+        refused(lambda: go(bad), f"float_check register '{bad}' is not a register",
+                "its registers are 'B__0' to 'B__3' (flattened row by row)")
+    assert go("B__3")["max_error_vs_sel"] < 0.01
+    assert sl.register_names(["w0", "w__0", "w__1", "th", "y__0"]) == \
+        "'w0', 'w__0' to 'w__1' (flattened row by row), 'th', 'y__0'"
+    assert sl.register_names([]) == "none"
+    print("register names: a float_check register the build lacks is refused "
+          "with the names it has")
+
+
 def main():
     check_milestone2_constructs()
     rng = random.Random(20261219)
@@ -1477,6 +1511,7 @@ def main():
         recurrences_without_bases(out)
         gradients()
         complete_primitives_and_ad(out)
+        register_names(out)
     print("\nthe compiler's rules hold on programs no example ships")
 
 

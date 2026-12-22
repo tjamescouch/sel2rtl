@@ -166,6 +166,18 @@ The idiom, for writing your own:
     outgrow the word or whose rounding error grows; a loop that diverges
     slowly diverges in both alike, and passes.
 
+Two things about naming and counting, when you check a build yourself:
+
+  - **registers of an array are flattened.** A vector `w: [4]` is `w__0`
+    to `w__3`; a matrix `B: [3, 3]` is `B__0` to `B__8`, row by row, so
+    `B[r][c]` is `B__{3r + c}`. `float_check.register` takes one of those
+    names, and a name the build does not have is refused with the ones it
+    has.
+  - **a trace starts one clock in.** `reference_run` (and `float_run`)
+    return, at index `t`, each register after clock `t`: that is
+    `u[t+1]` of the recurrence, with `u[0]` the base case and not in the
+    trace. The float check lines the two up that way.
+
 For purely feed-forward logic (a filter's taps, a plant's input
 matrix) the sidecar does the cut mechanically: `"pipeline":
 {"stages": 2}` registers each feed-forward multiply. It takes scalar
