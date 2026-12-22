@@ -4794,6 +4794,30 @@ def _flatten_streams(streams, data):
     return vals
 
 
+def stalled_registers(trace: dict, fl: dict, f: int) -> dict:
+    """Registers that stopped changing while the float run of the same graph
+    went on moving: the update fell below one LSB, so the hardware holds a
+    value the float run has left behind. Index t of a trace is the register
+    after clock t; `last_change_clock` is the last t whose value differs from
+    the one before. A register is named when the float run then travels two
+    LSBs or more from where it stood at that clock."""
+    lsb = 1.0 / (1 << f)
+    out = {}
+    for rname, fixed in trace.items():
+        n = len(fixed)
+        last = next((t for t in range(n - 1, 0, -1)
+                     if fixed[t] != fixed[t - 1]), 0)
+        if n < 2 or last == n - 1:
+            continue
+        tail = fl[rname][last:]
+        moved = max(abs(v - tail[0]) for v in tail)
+        if moved >= 2 * lsb:          # a NaN compares false and is not named
+            out[rname] = {"last_change_clock": last, "clocks": n,
+                          "float_moved_after": moved,
+                          "float_moved_after_lsb": moved / lsb}
+    return out
+
+
 def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
           data: dict) -> dict:
     """Compile one example. Returns the report dict."""
@@ -5058,6 +5082,17 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
                         sched.clocks if sched else 0)
     (out_dir / f"{name}_tb.v").write_text(bench)
     shared = {"schedule": sched.report()} if sched else {}
+    stalled = stalled_registers(trace, fl, f)
+    if stalled:
+        shared["stalled"] = stalled
+        for rname, st in stalled.items():
+            print(f"note: {name}: '{rname}' stopped changing at clock "
+                  f"{st['last_change_clock']} of {st['clocks']} while the "
+                  f"float run of the same graph moved a further "
+                  f"{st['float_moved_after']:.3g} "
+                  f"({st['float_moved_after_lsb']:.0f} LSB of Q{w - f}.{f}): "
+                  "its update is below one LSB; more fraction bits or a "
+                  "larger step would follow it")
 
     fmt_consts = {k: repr(v) for k, v in consts.items() if not _is_callable_val(v)}
     call = sidecar["float_check"]["call"].format(**fmt_consts)

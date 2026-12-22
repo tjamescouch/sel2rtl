@@ -1453,6 +1453,56 @@ def where_blocks(out):
           "three builds match SEL and run bit-exact")
 
 
+def stalls(out):
+    """A register whose update falls below one LSB stops while the float run
+    goes on. The build passed its bound and said nothing (field notes,
+    2026-12-22, Rosenbrock): now the report names the register and the clock."""
+    def go(src, fn, n, w, f, bound=0.05):
+        path = out / "stall.sel"
+        path.write_text(src)
+        sc = {"name": "stall", "function": fn, "streams": ["d"],
+              "format": {"width": w, "fraction": f},
+              "float_check": {"call": f"{fn}(d)", "register": "x",
+                              "max_error": bound}}
+        return sl.build(path, sc, out, {"d": [0.0] * n})
+
+    rosen = """N = 4000
+
+rosen(d) = x
+  where x[t: 0..N] = x[t-1] - 0.008 * (0.0 * d[t-1] - 2 * (1 - x[t-1]) - 40 * x[t-1] * (y[t-1] - x[t-1] * x[t-1]))
+        y[t: 0..N] = y[t-1] - 0.008 * (0.0 * d[t-1] + 20 * (y[t-1] - x[t-1] * x[t-1]))
+        x[0] = -1
+        y[0] = 1
+"""
+    rep = go(rosen, "rosen", 4000, 24, 16)
+    st = rep["stalled"]
+    assert set(st) == {"x", "y"}, st
+    assert 1500 < st["x"]["last_change_clock"] < 2100, st
+    assert st["x"]["float_moved_after_lsb"] > 50, st
+    wide = go(rosen, "rosen", 4000, 32, 24)["stalled"]
+    assert wide["x"]["last_change_clock"] > st["x"]["last_change_clock"], wide
+    # a register that reaches its fixed point with the float run is not named:
+    # x -> 1 by halving the gap, which both runs finish
+    settle = """N = 200
+
+settle(d) = x
+  where x[t: 0..N] = x[t-1] + 0.5 * (1 - x[t-1]) + 0.0 * d[t-1]
+        x[0] = 0
+"""
+    assert "stalled" not in go(settle, "settle", 200, 24, 16), "settled is not stalled"
+    # the rule itself, on traces written by hand
+    lsb = 1.0 / (1 << 16)
+    moving = {"r": [5, 5, 5, 5]}
+    assert sl.stalled_registers(moving, {"r": [0.0, lsb, 2 * lsb, 3 * lsb]}, 16) \
+        == {"r": {"last_change_clock": 0, "clocks": 4,
+                  "float_moved_after": 3 * lsb, "float_moved_after_lsb": 3.0}}
+    assert sl.stalled_registers(moving, {"r": [0.0, lsb, lsb, 1.5 * lsb]}, 16) == {}
+    assert sl.stalled_registers({"r": [5, 5, 5, 6]}, {"r": [0.0, 1.0, 2.0, 3.0]}, 16) == {}
+    assert sl.stalled_registers(moving, {"r": [0.0, float("nan"), 0.0, 0.0]}, 16) == {}
+    print("stalls: a register frozen below one LSB while the float run moves is named, "
+          "with its clock; a settled one is not")
+
+
 def main():
     check_milestone2_constructs()
     rng = random.Random(20261219)
@@ -1477,6 +1527,7 @@ def main():
         recurrences_without_bases(out)
         gradients()
         complete_primitives_and_ad(out)
+        stalls(out)
     print("\nthe compiler's rules hold on programs no example ships")
 
 
