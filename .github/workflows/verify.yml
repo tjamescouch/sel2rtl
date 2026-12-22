@@ -180,6 +180,9 @@ jobs:
         env:
           SEL2RTL_REQUIRE_ICARUS: "1"
 
+      - name: sel's conformance suite, each value built and matched or refused by name
+        run: python3 sel2rtl/src/check_conformance.py --jobs 2
+
       - name: every one of them at full width, three ways
         run: owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/src/verify_slice.mjs examples
 

@@ -1,0 +1,421 @@
+{
+ "language": 1,
+ "cases": {
+  "function/boundary-value-problem-by-root": {
+   "mid": "builds"
+  },
+  "function/derivative-condition": {
+   "end": "builds"
+  },
+  "function/domain-in-the-type": {
+   "mid": "builds"
+  },
+  "function/harmonic-oscillator": {},
+  "function/isoperimetric": {
+   "mid": "builds"
+  },
+  "function/natural-boundary": {
+   "end": "builds",
+   "mid": "builds"
+  },
+  "function/poisson-1d": {
+   "mid": "builds",
+   "quarter": "builds"
+  },
+  "function/poisson-on-a-rectangle": {
+   "centre": "refused: the solve of 'r' did not converge; refusing to bake its values into ha",
+   "edge": "refused: the solve of 'r' did not converge; refusing to bake its values into ha"
+  },
+  "function/type-beats-the-integral": {
+   "far": "builds"
+  },
+  "function/vector-valued": {
+   "at": "builds"
+  },
+  "parse/comments-and-blank-lines": {
+   "c": "builds"
+  },
+  "parse/juxtaposition": {
+   "a": "builds",
+   "b": "builds",
+   "c": "builds",
+   "d": "builds",
+   "e": "builds"
+  },
+  "parse/line-continuation": {
+   "a": "builds",
+   "b": "builds",
+   "c": "builds",
+   "d": "builds"
+  },
+  "refusal/calling-a-number": {
+   "i": "refused: cannot compile the call to 'x' (in the definition of 'i'): the program"
+  },
+  "refusal/cyclic-definition": {
+   "a": "refused: cyclic definition of 'a'"
+  },
+  "refusal/eigen-of-a-quartic": {
+   "e": "refused: sel: 'e': via eigen solves @[v] quadratic(v) st quadratic_norm(v) = 1 (plus"
+  },
+  "refusal/empty-domain": {
+   "r": "refused: sel: 'u': the domain 1..0 is empty"
+  },
+  "refusal/grid-over-two-unknowns": {
+   "f": "refused: a selection's value needs exactly one named unknown"
+  },
+  "refusal/half-typed-domain": {
+   "r": "refused: sel: 'u': give every variable a range or none, e.g. (0..1, 0..1) -> R"
+  },
+  "refusal/index-with-no-range": {
+   "p": "refused: the range of the index 'i' (in the definition of 'p') is not determine"
+  },
+  "refusal/integer-unknown": {
+   "f": "refused: sel: cannot select over values of type TBase(name='Z', shape=None)"
+  },
+  "refusal/recurrence-without-a-base": {
+   "y": "refused: 'x[-1]' is read, and 'x' is defined for t in 0..3: a recurrence needs "
+  },
+  "refusal/unknown-name": {
+   "a": "refused: unknown name 'b' in the definition of 'a'"
+  },
+  "refusal/unknown-option": {
+   "f": "refused: sel: unknown strategy option 'frobnicate'; available: batch, decay, disc, i"
+  },
+  "refusal/unknown-solver": {
+   "f": "refused: sel: unknown solver 'bogus'; available: adam, eigen, extragradient, gda, gr"
+  },
+  "root/closest-point": {
+   "r": "refused: the solve of 'r' did not converge; refusing to bake its values into ha"
+  },
+  "root/cubic-with-a-constant": {
+   "r": "builds"
+  },
+  "root/no-root": {},
+  "root/not-isolated": {
+   "radius": "builds"
+  },
+  "root/outer-selection-through-a-root": {
+   "fit": "builds"
+  },
+  "root/refuses-an-inequality": {
+   "r": "refused: sel: 'r': via root solves equations; it has inequality constraints"
+  },
+  "root/refuses-an-objective": {
+   "r": "refused: sel: 'r': via root needs a constant objective, e.g. @[x] 0 st f(x) = 0"
+  },
+  "root/scalar": {
+   "r": "builds"
+  },
+  "root/system": {
+   "r": "builds"
+  },
+  "select/argmax": {
+   "f": "builds"
+  },
+  "select/argmax-concave-vector": {
+   "f": "builds"
+  },
+  "select/bounds-in-the-binder": {
+   "f": "builds",
+   "g": "builds"
+  },
+  "select/eigen": {
+   "lam": "builds",
+   "unit": "builds"
+  },
+  "select/equality-constraint": {
+   "f": "builds"
+  },
+  "select/grid": {
+   "f": "builds"
+  },
+  "select/inequality-constraint": {
+   "f": "builds"
+  },
+  "select/inequality-inactive": {
+   "f": "builds"
+  },
+  "select/least-squares-lbfgs": {
+   "w": "builds"
+  },
+  "select/least-squares-lsq": {
+   "w": "builds"
+  },
+  "select/least-squares-newton": {
+   "w": "builds"
+  },
+  "select/min-and-max-values": {
+   "m": "refused: continuous selection 'min' requires solve mode (in 'm')",
+   "M": "refused: continuous selection 'max' requires solve mode (in 'M')"
+  },
+  "select/module-parameters": {
+   "held": "builds",
+   "pred": "builds"
+  },
+  "select/nelder": {
+   "f": "builds"
+  },
+  "select/nested": {
+   "fit": "builds"
+  },
+  "select/quadratic": {
+   "f": "builds"
+  },
+  "select/quadratic-program": {
+   "f": "builds"
+  },
+  "select/ridge": {
+   "w": "builds"
+  },
+  "select/rosenbrock-chained": {
+   "f": "builds"
+  },
+  "select/rosenbrock-lbfgs": {
+   "f": "builds"
+  },
+  "select/saddle": {
+   "g": "builds"
+  },
+  "select/selection-read-by-a-definition": {
+   "s": "builds",
+   "n": "builds",
+   "g": "builds"
+  },
+  "select/simplex-projection": {
+   "f": "builds"
+  },
+  "select/start-picks-the-basin": {
+   "right": "builds",
+   "left": "builds"
+  },
+  "select/through-a-recurrence": {
+   "c": "builds"
+  },
+  "select/two-unknowns": {},
+  "syntax/binder-without-a-body": {
+   "(syntax)": "syntax error"
+  },
+  "syntax/doubled-equals": {
+   "(syntax)": "syntax error"
+  },
+  "syntax/keyword-as-a-name": {
+   "(syntax)": "syntax error"
+  },
+  "syntax/lambda-without-a-body": {
+   "(syntax)": "syntax error"
+  },
+  "syntax/st-with-nothing": {
+   "(syntax)": "syntax error"
+  },
+  "syntax/stray-operator": {
+   "(syntax)": "syntax error"
+  },
+  "syntax/unclosed-bracket": {
+   "(syntax)": "syntax error"
+  },
+  "syntax/unclosed-norm": {
+   "(syntax)": "syntax error"
+  },
+  "syntax/unknown-character": {
+   "(syntax)": "syntax error"
+  },
+  "values/arithmetic": {
+   "h": "builds"
+  },
+  "values/attention": {
+   "out": "builds"
+  },
+  "values/comparisons": {
+   "r": "builds",
+   "s": "builds"
+  },
+  "values/concat-and-reshape": {
+   "a": "builds",
+   "b": "builds"
+  },
+  "values/coupled-recurrences": {
+   "p": "builds",
+   "q": "builds"
+  },
+  "values/derivatives": {
+   "a": "builds",
+   "b": "refused: unknown name 'x' in the definition of 'b'",
+   "c": "builds",
+   "d": "builds"
+  },
+  "values/elementwise": {
+   "a": "builds",
+   "b": "builds",
+   "c": "builds",
+   "d": "builds",
+   "e": "builds",
+   "f": "builds",
+   "g": "builds",
+   "h": "builds",
+   "i": "builds",
+   "j": "builds",
+   "k": "builds"
+  },
+  "values/expectation-over-data": {
+   "m": "builds"
+  },
+  "values/filter-recurrence": {
+   "x": "builds"
+  },
+  "values/functions": {
+   "u": "builds"
+  },
+  "values/gradient-of-vector": {
+   "g": "refused: unknown name 'w' in the definition of 'g'"
+  },
+  "values/indexed-definitions": {
+   "sq": "builds",
+   "tab": "builds",
+   "shifted": "builds"
+  },
+  "values/indexing": {
+   "a": "builds",
+   "b": "builds",
+   "c": "builds",
+   "d": "builds",
+   "C": "builds",
+   "g": "builds",
+   "s": "builds"
+  },
+  "values/integrals": {
+   "a": "builds",
+   "b": "builds",
+   "c": "builds",
+   "d": "builds"
+  },
+  "values/learning-builtins": {
+   "a": "builds",
+   "b": "builds",
+   "c": "builds"
+  },
+  "values/logdet": {
+   "b": "builds"
+  },
+  "values/maps-and-pipelines": {
+   "a": "builds",
+   "b": "builds",
+   "c": "builds",
+   "d": "builds",
+   "e": "builds"
+  },
+  "values/matrices": {
+   "AB": "builds",
+   "At": "builds",
+   "tr": "builds",
+   "I": "builds",
+   "D": "builds",
+   "O": "builds"
+  },
+  "values/more-builtins": {
+   "a": "builds",
+   "c": "builds",
+   "d": "builds",
+   "e": "builds",
+   "f": "builds",
+   "g": "builds",
+   "h": "builds"
+  },
+  "values/more-derivatives": {
+   "a": "builds",
+   "b": "refused: unknown name 'x' in the definition of 'b'",
+   "c": "builds",
+   "d": "refused: unknown name 'x' in the definition of 'd'"
+  },
+  "values/quantifiers": {
+   "a": "refused: cannot compile a Binder node (in the definition of 'a')",
+   "b": "refused: cannot compile a Binder node (in the definition of 'b')",
+   "c": "refused: cannot compile a Binder node (in the definition of 'c')"
+  },
+  "values/recurrences": {
+   "x": "builds",
+   "F": "builds",
+   "last": "builds"
+  },
+  "values/reductions": {
+   "a": "builds",
+   "b": "builds",
+   "c": "builds",
+   "d": "builds"
+  },
+  "values/scope": {
+   "a": "builds",
+   "b": "builds",
+   "d": "builds"
+  },
+  "values/shuffling": {
+   "b": "builds",
+   "c": "builds",
+   "d": "builds",
+   "e": "builds",
+   "f": "builds",
+   "g": "builds",
+   "h": "builds",
+   "i": "builds"
+  },
+  "values/small-network": {
+   "y": "builds"
+  },
+  "values/soft-binders": {
+   "lo": "builds",
+   "hi": "builds",
+   "cold": "builds"
+  },
+  "values/soft-default-temperature": {
+   "a": "builds"
+  },
+  "values/sort": {
+   "a": "builds",
+   "b": "builds"
+  },
+  "values/special-functions": {
+   "a": "builds",
+   "b": "builds",
+   "c": "builds",
+   "d": "builds",
+   "e": "builds",
+   "f": "builds",
+   "g": "builds",
+   "h": "builds"
+  },
+  "values/sums-and-products": {
+   "s": "builds",
+   "s2": "builds",
+   "p": "builds",
+   "tri": "builds",
+   "lo": "builds",
+   "hi": "builds",
+   "words": "builds"
+  },
+  "values/trig-prelude": {
+   "a": "builds",
+   "b": "builds",
+   "c": "builds"
+  },
+  "values/unicode-spelling": {
+   "a": "builds",
+   "b": "builds",
+   "c": "builds",
+   "d": "builds",
+   "e": "builds",
+   "f": "builds"
+  },
+  "values/vector-recurrence": {
+   "end": "builds"
+  },
+  "values/vectors": {
+   "dot": "builds",
+   "n2": "builds",
+   "n2sq": "builds",
+   "Av": "builds",
+   "last": "builds",
+   "row": "builds",
+   "elem": "builds",
+   "lin": "builds"
+  }
+ }
+}
