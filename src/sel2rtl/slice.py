@@ -394,6 +394,7 @@ def _fold(expr, ctx, ienv, modc):
             return None
         if k is not None and k[0] == "mapdef" and len(k[2]) == len(idx):
             _, d, names, scope = k
+            _in_its_range(d, idx, scope, modc)
             memo, key = scope["__folds__"], (nm, *idx)
             if key not in memo:
                 memo[key] = None
@@ -606,6 +607,36 @@ def _domain(bind, ctx, ienv, modc, where_of):
         raise Refuse(f"the range of '{bind.name}' (in '{where_of}') does not "
                      "fold to constants")
     return lo, hi
+
+
+def _mentions(e, name: str) -> bool:
+    """Whether the expression reads `name` anywhere."""
+    if isinstance(e, N.Name):
+        return e.id == name
+    if isinstance(e, (list, tuple)):
+        return any(_mentions(x, name) for x in e)
+    return any(_mentions(getattr(e, f), name) for f in getattr(e, "__dataclass_fields__", ()))
+
+
+def _in_its_range(d, idx, scope, modc) -> None:
+    """Refuse a read of an indexed definition outside the range it is given.
+
+    `x[t: 0..3] = x[t-1] + 1` with no `x[0] = ...` reads x[-1], x[-2] and so
+    on without end; it used to stop at Python's recursion limit. SEL refuses
+    it too ("defined in terms of itself")."""
+    if not _mentions(d.body, d.name):
+        return                  # not a recurrence: a negative index counts from the end
+    for ix, v in zip(d.index or (), idx):
+        if not isinstance(ix, N.BindIn):
+            continue
+        try:
+            lo, hi = _domain(ix, scope, {}, modc, d.name)
+        except Refuse:
+            continue
+        if not (lo <= v <= hi):
+            raise Refuse(f"'{d.name}[{v}]' is read, and '{d.name}' is defined for "
+                         f"{ix.name} in {lo}..{hi}: a recurrence needs a base case "
+                         f"('{d.name}[{lo}] = ...')")
 
 
 # ----------------------------------------------------------------- lowering
@@ -2927,6 +2958,10 @@ def _map_read(name: str, pos: tuple, ctx, modc):
                              "same position")
             return memo[key]
         memo[key] = None
+        if pos[0] < min(base_dict):
+            raise Refuse(f"'{name}[{pos[0]}]' is read, before '{name}'s first base case "
+                         f"'{name}[{min(base_dict)}]': it looks back further than its "
+                         "base cases reach")
         if pos[0] in base_dict:
             bval = lower(base_dict[pos[0]], scope, name, {}, modc)
             memo[key] = bval
@@ -2949,6 +2984,7 @@ def _map_read(name: str, pos: tuple, ctx, modc):
         return memo[key]
     memo[key] = None
     _, d, idxnames, scope = entry
+    _in_its_range(d, pos, scope, modc)
     memo[key] = lower(d.body, scope, name,
                       dict(zip(idxnames, pos)), modc)
     return memo[key]

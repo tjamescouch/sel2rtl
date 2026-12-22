@@ -1329,6 +1329,50 @@ def table_reads(out):
           "bit-exact, proved two ways; a wrong entry fails; on a schedule the same integers, proved")
 
 
+def recurrences_without_bases(out):
+    """A recurrence that reads before its first base case is refused by name.
+    It used to recurse until Python stopped it: x[3] read x[2], ..., x[0],
+    x[-1], x[-2] and so on. A definition that is not a recurrence may still
+    be read at a negative index, which counts from the end as in SEL."""
+    fmt = {"format": {"width": 32, "fraction": 16}}
+
+    def go(name, src, expr, streams=(), data=None):
+        path = out / f"{name}.sel"
+        path.write_text(src)
+        sc = {"name": name, **fmt, "eval": {"expr": expr, "output": "y"},
+              "streams": list(streams), "float_check": {"call": expr, "max_error": 1e-3}}
+        if not streams:
+            sc["steps"] = 1
+        return sl.build(path, sc, out, data or {})
+
+    stream = (["c"], {"c": [1.0, 2.0]})
+    refused = [
+        ("nobase1", "x[t: 0..3] = x[t-1] + 1\ny = x[3]\n", "y", (), "needs a base case"),
+        ("nobase2", "x[t: 0..3] = x[t-1] + c\n", "x[3]", stream, "needs a base case"),
+        ("nobase3", "F[t: 0..6] = F[t-1] + F[t-2]\nF[0] = 0\ny = F[6]\n", "y", (),
+         "further than its base cases reach"),
+        ("nobase4", "f(a) = s[3]\n  where s[t: 0..3] = s[t-1] + s[t-2] + a\n        s[0] = a\n",
+         "f(c)", stream, "further than its base cases reach"),
+    ]
+    for name, src, expr, st, why in refused:
+        try:
+            go(name, src, expr, *st)
+        except sl.Refuse as e:
+            assert why in str(e), (name, str(e))
+        else:
+            raise AssertionError(f"{name}: built a recurrence with no base case")
+    built = [
+        ("base1", "x[t: 0..3] = x[t-1] + 1\nx[0] = 2\ny = x[3]\n", "y", ()),
+        ("base2", "F[t: 0..6] = F[t-1] + F[t-2]\nF[0] = 0\nF[1] = 1\ny = F[6]\n", "y", ()),
+        ("fromend", "g[i: 0..4] = i^2\ny = g[-1]\n", "y", ()),
+    ]
+    for name, src, expr, st in built:
+        rep = go(name, src, expr, *st)
+        assert rep["max_error_vs_sel"] < 1e-3, (name, rep)
+    print("recurrences: four that read before their first base case are refused by name; "
+          "two with their base cases and a read from the end build and match SEL")
+
+
 def new_language(out):
     """sel's additions of 21 Dec 2026 reach the compiler through sel itself:
     a function's domain in its type, via root, and acos and asin from the
@@ -1430,6 +1474,7 @@ def main():
         schedules(random.Random(20261220), out)
         arithmetic(out)
         own_names(out)
+        recurrences_without_bases(out)
         gradients()
         complete_primitives_and_ad(out)
     print("\nthe compiler's rules hold on programs no example ships")
