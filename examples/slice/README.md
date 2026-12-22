@@ -117,6 +117,10 @@ positions, masks, `rms` and where-blocks word for word; `example_router.py` asse
 and asserts that the real functions lower. A helper of one expression is
 inlined with lexical scope. The length of a bare index comes from the
 arrays it reads, as in SEL, so blocks `b` and positions `i` mix freely.
+A shifted read narrows it by SEL's rule: `K[i+3]` on twelve knots lets `i`
+run to 9, so `K[i]` and `K[i+3]` may stand beside a nine-long `a[i]`. A read
+at `i-1` would start the range at 1, which slice does not build; it is
+refused by name (`check_compiler.py`, `shifted_indices`).
 
 The masks are `1e9`, which no word here holds, and they are compiled
 exactly. A softmin does not change when every score shifts together, so

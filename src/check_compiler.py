@@ -1453,6 +1453,67 @@ def where_blocks(out):
           "three builds match SEL and run bit-exact")
 
 
+def shifted_indices(out):
+    """The range of a bare index follows SEL's rule (sel.values.Probe): x[i+k]
+    on an array of length n needs 0 <= i + k < n. slice used to read plain
+    x[i] only and refuse `K[i]` beside `K[i+3]` as arrays that disagree, so a
+    source SEL and sel2metal ran had to be rewritten for it (field notes,
+    2026-12-22, the NURBS basis). Each program here is built and held to
+    SEL's own answer."""
+    import sel
+
+    K = "K = [0, 0.25, 0.5, 0.75, 1.0, 1.25]\n"
+
+    def go(src, call="f(u)"):
+        path = out / "shift.sel"
+        path.write_text(src)
+        sc = {"name": "shift", "format": {"width": 24, "fraction": 14},
+              "eval": {"expr": call, "output": "y"}, "streams": ["u"],
+              "float_check": {"call": call, "max_error": 1e-3}}
+        rep = sl.build(path, sc, out, {"u": [0.1, 0.35, 0.6, 0.85]})
+        want = np.asarray(sel.Program(src, data={"u": 0.35}).eval(call)).ravel()
+        return rep["register_words"], len(want)
+
+    built = [
+        # the shape of the NURBS basis: two lengths, shifts in both arrays
+        (K + "A = [1, 2, 3, 4]\nB = [1, 2, 3]\n"
+             "N1(u)[i] = (u - K[i]) * A[i] + K[i+2]\n"
+             "N2(u)[i] = (u - K[i]) * B[i] * N1(u)[i] + (K[i+3] - u) * B[i] * N1(u)[i+1]\n"
+             "f(u) = N2(u)\n", 3),
+        (K + "g(u)[i] = (K[i+3] - K[i]) * u\nf(u) = g(u)\n", 3),
+        (K + "f(u) = +[i] (K[1+i] - K[i]) * u\n", 1),
+        # a range that comes only from another definition's own, read twice
+        (K + "N1(u)[i] = (u - K[i]) + K[i+2]\n"
+             "N2(u)[i] = N1(u)[i] + N1(u)[i+1]\nf(u) = N2(u)\n", 3),
+        (K + "g(u)[i] = K[i] * u\nh(u)[i] = g(u)[i] + g(u)[i]\nf(u) = h(u)\n", 6),
+    ]
+    for src, n in built:
+        words, sel_n = go(src)
+        assert words == n == sel_n, (src, words, sel_n)
+    refusals = [
+        (K + "A = [1, 2, 3]\ng(u)[i] = K[i] * A[i] * u\nf(u) = g(u)\n",
+         "its arrays disagree: 3 from 'A', 6 from 'K'"),
+        (K + "g(u)[i] = (K[i] - K[i-1]) * u\nf(u) = g(u)\n",
+         "is read at i-1, so its range starts at 1"),
+        ("K = [0, 0.25, 0.5]\ng(u)[i] = (K[i+5] - K[i]) * u\nf(u) = g(u)\n",
+         "has an empty range"),
+    ]
+    for src, why in refusals:
+        refused(lambda: go(src), why)
+        try:                         # SEL refuses each of them too
+            sel.Program(src, data={"u": 0.35}).eval("f(u)")
+        except sel.SelError:
+            pass
+        else:
+            raise AssertionError(f"SEL runs what slice refuses: {src}")
+    assert sl._index_range({6: "K"}, [(6, 3, "K")]) == (0, 3)
+    assert sl._index_range({9: "a", 12: "K"}, [(12, 3, "K"), (10, 1, "N1")]) == (0, 9)
+    assert sl._index_range({}, [(6, -1, "K"), (6, 1, "K")]) == (1, 5)
+    assert sl._index_range({4: "a", 6: "K"}, []) == {4: "a", 6: "K"}
+    print("shifted indices: five programs with x[i+k] take SEL's range and SEL's answer; "
+          "three that SEL refuses are refused by name")
+
+
 def main():
     check_milestone2_constructs()
     rng = random.Random(20261219)
@@ -1477,6 +1538,7 @@ def main():
         recurrences_without_bases(out)
         gradients()
         complete_primitives_and_ad(out)
+        shifted_indices(out)
     print("\nthe compiler's rules hold on programs no example ships")
 
 
