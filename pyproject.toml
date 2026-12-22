@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sel2rtl"
-version = "0.3.0"
+version = "0.4.0"
 description = "Compile SEL programs to fixed-point Verilog: float-shadowed registers, z3 no-overflow proofs, bit-exact against Icarus and owaveform"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
-dependencies = ["selection-calculus>=1.3", "z3-solver"]
+dependencies = ["selection-calculus>=1.4", "z3-solver"]
 
 [project.urls]
 Homepage = "https://github.com/tjamescouch/sel2rtl"
