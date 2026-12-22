@@ -1503,6 +1503,54 @@ settle(d) = x
           "with its clock; a settled one is not")
 
 
+def trends(out):
+    """One maximum hides a gap that is still widening when the run ends
+    (field notes, 2026-12-22, the softmax learner). The report gives the gap
+    by quarter of the run and names the registers where it grows."""
+    def go(src, fn, n, data):
+        path = out / "trend.sel"
+        path.write_text(src)
+        sc = {"name": "trend", "function": fn, "streams": ["d"],
+              "format": {"width": 24, "fraction": 12},
+              "float_check": {"call": f"{fn}(d)", "register": "x",
+                              "max_error": 0.5}}
+        return sl.build(path, sc, out, {"d": data})
+
+    # 0.3 is not a Q12.12 number: every clock adds the same rounding error
+    ramp = """N = 400
+
+ramp(d) = x
+  where x[t: 0..N] = x[t-1] + 0.3 * d[t-1]
+        x[0] = 0
+"""
+    tr = go(ramp, "ramp", 400, [1.0] * 400)["error_trend"]
+    qs = tr["max_error_vs_float_by_quarter"]["x"]
+    assert tr["growing"] == ["x"], tr
+    assert qs[0] < qs[1] < qs[2] < qs[3], qs
+    assert abs(qs[3] / qs[0] - 4) < 0.1, qs       # linear: 100, 200, 300, 400
+    # a leak forgets its rounding errors: the gap is bounded
+    leak = """N = 400
+
+leak(d) = x
+  where x[t: 0..N] = 0.5 * x[t-1] + 0.3 * d[t-1]
+        x[0] = 0
+"""
+    tr = go(leak, "leak", 400, [1.0] * 400)["error_trend"]
+    assert tr["growing"] == [], tr
+    assert len(tr["max_error_vs_float_by_quarter"]["x"]) == 4
+    lsb = 1.0 / (1 << 12)
+    flat = {"r": [0] * 8}
+    assert sl.error_trend(flat, {"r": [0.0] * 6 + [5 * lsb] * 2}, 12)["growing"] == ["r"]
+    assert sl.error_trend(flat, {"r": [0.0] * 6 + [3 * lsb] * 2}, 12)["growing"] == []
+    assert sl.error_trend(flat, {"r": [3 * lsb] * 6 + [5 * lsb] * 2}, 12)["growing"] == []
+    dip = [0.0, 0.0, 2 * lsb, 2 * lsb, lsb, lsb, 5 * lsb, 5 * lsb]
+    assert sl.error_trend(flat, {"r": dip}, 12)["growing"] == []
+    assert sl.error_trend({"r": [0] * 7}, {"r": [1.0] * 7}, 12) \
+        == {"max_error_vs_float_by_quarter": {}, "growing": []}
+    print("trends: the gap to the float run is reported by quarter; an accumulating "
+          "rounding error is named as growing, a bounded one is not")
+
+
 def main():
     check_milestone2_constructs()
     rng = random.Random(20261219)
@@ -1528,6 +1576,7 @@ def main():
         gradients()
         complete_primitives_and_ad(out)
         stalls(out)
+        trends(out)
     print("\nthe compiler's rules hold on programs no example ships")
 
 

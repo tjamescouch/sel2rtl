@@ -4818,6 +4818,31 @@ def stalled_registers(trace: dict, fl: dict, f: int) -> dict:
     return out
 
 
+def error_trend(trace: dict, fl: dict, f: int) -> dict:
+    """The largest gap between the fixed-point run and the float run of the
+    same graph in each quarter of the run, by register. A maximum over the
+    whole run hides a gap that is still widening when the run ends; four
+    numbers show it. `growing` lists the registers whose gap never shrinks
+    from one quarter to the next and ends more than twice where it began and
+    more than four LSBs: the error reported is for a run of this length."""
+    lsb = 1.0 / (1 << f)
+    quarters, growing = {}, []
+    for rname, fixed in trace.items():
+        n = len(fixed)
+        if n < 8:
+            continue
+        gaps = [abs(g * lsb - v) for g, v in zip(fixed, fl[rname])]
+        cuts = [n * k // 4 for k in range(5)]
+        qs = [max(gaps[a:b]) for a, b in zip(cuts, cuts[1:])]
+        if any(q != q for q in qs):
+            continue
+        quarters[rname] = qs
+        rising = all(a <= b for a, b in zip(qs, qs[1:]))
+        if rising and qs[3] > 2 * qs[0] and qs[3] > 4 * lsb:
+            growing.append(rname)
+    return {"max_error_vs_float_by_quarter": quarters, "growing": growing}
+
+
 def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
           data: dict) -> dict:
     """Compile one example. Returns the report dict."""
@@ -5082,6 +5107,16 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
                         sched.clocks if sched else 0)
     (out_dir / f"{name}_tb.v").write_text(bench)
     shared = {"schedule": sched.report()} if sched else {}
+    trend = error_trend(trace, fl, f)
+    if trend["max_error_vs_float_by_quarter"]:
+        shared["error_trend"] = trend
+        for rname in trend["growing"]:
+            qs = trend["max_error_vs_float_by_quarter"][rname]
+            print(f"note: {name}: the gap between '{rname}' and the float run "
+                  f"of the same graph is growing: {qs[0]:.3g}, {qs[1]:.3g}, "
+                  f"{qs[2]:.3g}, {qs[3]:.3g} by quarter of the run "
+                  f"({qs[3] * (1 << f):.0f} LSB of Q{w - f}.{f} in the last); "
+                  "the error reported holds for a run of this length")
     stalled = stalled_registers(trace, fl, f)
     if stalled:
         shared["stalled"] = stalled
