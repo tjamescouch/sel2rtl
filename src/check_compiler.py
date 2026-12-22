@@ -1329,6 +1329,55 @@ def table_reads(out):
           "bit-exact, proved two ways; a wrong entry fails; on a schedule the same integers, proved")
 
 
+def new_language(out):
+    """sel's additions of 21 Dec 2026 reach the compiler through sel itself:
+    a function's domain in its type, via root, and acos and asin from the
+    prelude. Each builds, within its bound of SEL and bit-exact in Icarus.
+    The first case is a crash they exposed: a helper that indexes a table,
+    used in a constant of the program, was lowered with no clock in scope."""
+    fmt = {"format": {"width": 28, "fraction": 16}}
+
+    def go(name, src, sc, data):
+        path = out / f"{name}.sel"
+        path.write_text(src)
+        return sl.build(path, {"name": name, **sc, **fmt}, out, data)
+
+    e = "g0 * c[0]"
+    rep = go("helptab", "K[a: 0..2, b: 0..2] = a + 2 b\n"
+                        "G(q)[a: 0..2, b: 0..2] = exp(0 - q K[a, b])\ng0 = G(0.5)\n",
+             {"eval": {"expr": e, "output": "y"}, "streams": [{"name": "c", "size": 1}],
+              "float_check": {"call": e, "max_error": 1e-3}}, {"c": [[0.5], [-1.25]]})
+    assert rep["max_error_vs_sel"] < 1e-3, rep
+
+    e = "[acos(xp), asin(xp), h(xp)]"
+    xs = [-0.9, -0.3, 0.0, 0.5, 0.95]
+    rep = go("invtrig", "h(x) = acos(x) + 2 asin(x)\n",
+             {"eval": {"expr": e, "output": "y"}, "streams": ["xp"],
+              "float_check": {"call": e, "max_error": 1e-3}}, {"xp": xs})
+    assert rep["max_error_vs_sel"] < 1e-3, rep
+    d = sl.read_design((out / "invtrig.sel").read_text(), {"name": "invtrig", **fmt,
+                       "eval": {"expr": e, "output": "y"}, "streams": ["xp"]})
+    ints = sl.reference_run(d, {"xp": xs})
+    for n, x in enumerate(xs):                       # against the mathematics, not only SEL
+        assert abs(ints["y__0"][n] / 65536 - np.arccos(x)) < 1e-3, (x, ints["y__0"][n])
+        assert abs(ints["y__1"][n] / 65536 - np.arcsin(x)) < 1e-3, (x, ints["y__1"][n])
+
+    e = "u(xp)"
+    xs = [0.1, 1.0, 1.9]
+    sc = {"solve": {"target": "r", "via": "root disc u: cheb(10)", "bind": "*"},
+          "eval": {"expr": e, "output": "y"}, "streams": ["xp"],
+          "float_check": {"call": e, "max_error": 1e-3}}
+    rep = go("rootbvp", "r = @[u: 0..2 -> R] 0 st u'(t) = 0 - u(t), u(0) = 1\n", sc, {"xp": xs})
+    assert rep["max_error_vs_sel"] < 1e-3, rep
+    import sel
+    w = sel.Program((out / "rootbvp.sel").read_text()).run("r", via="root disc u: cheb(10)")
+    assert w.converged and "a root" in w.note, w.note
+    for x in xs:                                     # the solved function is exp(-x) on 0..2
+        assert abs(float(w["u"](x)) - np.exp(-x)) < 1e-6, x
+    print("a helper's table in a constant, acos and asin, and a via root solve on a typed "
+          "domain build and match")
+
+
 def main():
     check_milestone2_constructs()
     rng = random.Random(20261219)
@@ -1339,6 +1388,7 @@ def main():
         scopes_and_slopes(out)
         wide_picks(out)
         table_reads(out)
+        new_language(out)
         root_unit()
         pick_unit(out)
         table_port(out)
