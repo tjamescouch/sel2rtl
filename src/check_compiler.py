@@ -1380,6 +1380,35 @@ def new_language(out):
           "domain build and match")
 
 
+def where_blocks(out):
+    """The names of a `where` block see each other whatever order they are
+    written in, as in SEL. A name written before one it reads used to find
+    the program's definition of that name instead: with a top-level k = 2,
+    `where c = k + 1; k = 10` made c 3 and the build drifted 8 from SEL."""
+    fmt = {"format": {"width": 32, "fraction": 16}}
+    cases = [
+        ("whr1", "k = 2.0\nf(x) = k x + c\n  where c = k + 1\n        k = 10.0\n", 21.0),
+        ("whr2", "k = 2.0\nf(x) = c x\n  where c = d + 1\n        d = 2 e\n"
+                 "        e = k\n        k = 10.0\n", 21.0),
+        ("whr3", "f(x) = c x + s[2]\n  where c = d + 1\n        s[t: 0..2] = s[t-1] + d\n"
+                 "        s[0] = d\n        d = 3.0\n", 13.0),
+    ]
+    for name, src, want in cases:
+        path = out / f"{name}.sel"
+        path.write_text(src)
+        e = "f(xp)"
+        rep = sl.build(path, {"name": name, **fmt, "eval": {"expr": e, "output": "y"},
+                              "streams": ["xp"],
+                              "float_check": {"call": e, "max_error": 1e-4}}, out, {"xp": [1.0, -0.5]})
+        assert rep["max_error_vs_sel"] < 1e-4, (name, rep)
+        import sel
+        got = float(sel.Program(src).eval("f(1.0)"))
+        assert abs(got - want) < 1e-12, (name, got, want)      # what SEL itself says
+        tools.icarus(name, out)
+    print("where blocks: a name written before one it reads sees it, as in SEL; "
+          "three builds match SEL and run bit-exact")
+
+
 def main():
     check_milestone2_constructs()
     rng = random.Random(20261219)
@@ -1391,6 +1420,7 @@ def main():
         wide_picks(out)
         table_reads(out)
         new_language(out)
+        where_blocks(out)
         root_unit()
         pick_unit(out)
         table_port(out)

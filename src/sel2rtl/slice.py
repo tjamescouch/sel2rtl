@@ -1029,10 +1029,52 @@ def _eval_indexed_def(d: N.Def, scope: dict, ienv: dict, modc: dict, where_of: s
     return _grid(0, ienv)
 
 
+def _where_order(wdefs) -> list:
+    """The definitions of a `where` block, each after the ones it reads.
+
+    In SEL the names of a block see each other whatever order they are
+    written in. They are bound here one at a time, so one written before a
+    name it reads would find that name in the enclosing scope, or nowhere:
+    `where c = k + 1; k = 10` gave c the program's own k. Definitions that
+    read each other in a circle keep the order they were written in."""
+    names = {wd.name for wd in wdefs}
+
+    def reads(e, acc):
+        if isinstance(e, N.Name):
+            if e.id in names:
+                acc.add(e.id)
+        elif isinstance(e, (list, tuple)):
+            for x in e:
+                reads(x, acc)
+        else:
+            for fld in getattr(e, "__dataclass_fields__", ()):
+                reads(getattr(e, fld), acc)
+        return acc
+
+    needs: dict[str, set] = {}
+    for wd in wdefs:
+        needs.setdefault(wd.name, set()).update(reads([wd.body, wd.index, wd.where], set()))
+    order, state = [], {}
+
+    def visit(nm):
+        if state.get(nm):
+            return                      # done, or on the path: a circle keeps source order
+        state[nm] = 1
+        for dep in sorted(needs[nm] - {nm}, key=[w.name for w in wdefs].index):
+            visit(dep)
+        state[nm] = 2
+        order.append(nm)
+
+    for wd in wdefs:
+        visit(wd.name)
+    return sorted(wdefs, key=lambda wd: order.index(wd.name))
+
+
 def _bind_where_defs(wdefs, inner: dict, ienv: dict, modc: dict, owner_name: str):
     """Evaluate a helper/closure's `where` block into `inner`."""
     inner.setdefault("__memo__", {})
     inner.setdefault("__folds__", {})
+    wdefs = _where_order(wdefs)
     by_name: dict[str, list] = {}
     for wd in wdefs:
         by_name.setdefault(wd.name, []).append(wd)
