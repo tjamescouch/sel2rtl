@@ -1333,8 +1333,9 @@ def new_language(out):
     """sel's additions of 21 Dec 2026 reach the compiler through sel itself:
     a function's domain in its type, via root, and acos and asin from the
     prelude. Each builds, within its bound of SEL and bit-exact in Icarus.
-    The first case is a crash they exposed: a helper that indexes a table,
-    used in a constant of the program, was lowered with no clock in scope."""
+    The first case is a crash sel's flow example exposed: a helper that
+    reads a recurrence at its argument, called in a constant of the program,
+    was lowered with no clock in scope and raised KeyError('__t__')."""
     fmt = {"format": {"width": 28, "fraction": 16}}
 
     def go(name, src, sc, data):
@@ -1344,7 +1345,8 @@ def new_language(out):
 
     e = "g0 * c[0]"
     rep = go("helptab", "K[a: 0..2, b: 0..2] = a + 2 b\n"
-                        "G(q)[a: 0..2, b: 0..2] = exp(0 - q K[a, b])\ng0 = G(0.5)\n",
+                        "W[t: 0..3] = 0.5 W[t-1] + [1, 0, 2]\nW[0] = [1, 2, 3]\n"
+                        "v(t) = K W[t]\ng0 = v(3)\n",
              {"eval": {"expr": e, "output": "y"}, "streams": [{"name": "c", "size": 1}],
               "float_check": {"call": e, "max_error": 1e-3}}, {"c": [[0.5], [-1.25]]})
     assert rep["max_error_vs_sel"] < 1e-3, rep
@@ -1374,7 +1376,7 @@ def new_language(out):
     assert w.converged and "a root" in w.note, w.note
     for x in xs:                                     # the solved function is exp(-x) on 0..2
         assert abs(float(w["u"](x)) - np.exp(-x)) < 1e-6, x
-    print("a helper's table in a constant, acos and asin, and a via root solve on a typed "
+    print("a helper reading a recurrence in a constant, acos and asin, and a via root solve on a typed "
           "domain build and match")
 
 
