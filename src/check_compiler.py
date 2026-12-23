@@ -1225,6 +1225,61 @@ def several_unknowns(out):
           f"within {max(errs.values()):.1g} of SEL")
 
 
+def xent_real_vector(out):
+    """`xent(B x, y)` with x a stream of real vectors, not a one-hot of a
+    letter: a three-class classifier of points in the plane, learned on the
+    chip (field notes, 2026-12-22). The derived step is the descent written
+    out here, softmax less the label's one-hot, times the point."""
+    import sel
+    rng = random.Random(1)
+    n = 200
+    centres = [(0.6, 0.0), (-0.4, 0.5), (-0.4, -0.5)]
+    pts, lab = [], []
+    for _ in range(n):
+        c = rng.randrange(3)
+        pts.append([round(centres[c][0] + rng.uniform(-0.2, 0.2), 4),
+                    round(centres[c][1] + rng.uniform(-0.2, 0.2), 4)])
+        lab.append(c)
+    src = derive.derive_sgd("loss = @[B: [3, 2]] E (xent(B x, y))\n"
+                            "loss via sgd(0.5)", ["x", "y"], n, "learn")
+    B = np.zeros((3, 2))
+    hist = []
+    for x, y in zip(pts, lab):
+        z = B @ np.array(x)
+        p_ = np.exp(z - z.max())
+        p_ /= p_.sum()
+        p_[y] -= 1
+        B = B - 0.5 * np.outer(p_, x)
+        hist.append(B.copy())
+    hist = np.array(hist)
+    ans = np.asarray(sel.Program(src, data={"x": pts, "y": lab})
+                     .eval("learn(x, y)"), dtype=float)
+    assert ans.shape == (n, 3, 2)
+    assert float(np.max(np.abs(ans[1:] - hist[:-1]))) < 1e-9
+    path = out / "classes.sel"
+    path.write_text(src)
+    rep = sl.build(path, {"name": "classes", "function": "learn",
+                          "streams": [{"name": "x", "size": 2}, "y"],
+                          "format": {"width": 24, "fraction": 16},
+                          "float_check": {"call": "learn(x, y)",
+                                          "register": "B__0",
+                                          "max_error": 0.005}},
+                   out, {"x": pts, "y": lab})
+    assert 0 < rep["max_error_vs_sel"] < 0.005, rep
+    tools.icarus("classes", out)
+    d = sl.read_function(src, "learn", [{"name": "x", "size": 2}, "y"], {},
+                         24, 16, "classes")
+    got = sl.reference_run(d, sl._flatten_streams(
+        [{"name": "x", "size": 2}, "y"], {"x": pts, "y": lab}))
+    Bq = np.array([got[f"B__{i}"][-1] for i in range(6)]).reshape(3, 2) / 65536
+    assert float(np.max(np.abs(Bq - hist[-1]))) < 0.005
+    right = sum(int(np.argmax(Bq @ np.array(x))) == y for x, y in zip(pts, lab))
+    assert right == n, right
+    print(f"xent on a real vector: the derived step is the descent written "
+          f"out, the build holds it within {rep['max_error_vs_sel']:.1g}, "
+          f"and the weights on the chip place all {n} points")
+
+
 def complete_primitives_and_ad(out):
     from sel2rtl import equiv, formal
 
@@ -2144,6 +2199,7 @@ def main():
         recurrences_without_bases(out)
         gradients()
         plain_objectives(out)
+        xent_real_vector(out)
         several_unknowns(out)
         complete_primitives_and_ad(out)
         stalls(out)
