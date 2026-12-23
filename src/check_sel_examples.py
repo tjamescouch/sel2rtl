@@ -1299,6 +1299,31 @@ def build_specs() -> dict[str, tuple[dict, dict]]:
         "float_check": {"call": "N3(U, 2, t)", "max_error": 0.001},
     }, {"t": [0.05, 0.2, 0.3, 0.45, 0.6, 0.75, 0.9]})
 
+    # magnet/magnet.sel: the pendulum's acceleration, the file's own fx and
+    # fy (three magnets, the spring and the drag), at a stream of positions
+    # and velocities; the last sample sits over a magnet
+    specs["magnet/magnet.sel"] = ({
+        "name": "ex_magnet",
+        "constants": {"n": 4, "r": 2, "T": 2, "C": 1, "Q": 1},
+        "eval": {"expr": "[fx(xs, ys, us), fy(xs, ys, ws)]", "output": "a"},
+        "streams": ["xs", "ys", "us", "ws"],
+        "format": {"width": 32, "fraction": 16},
+        "float_check": {"call": "[fx(xs, ys, us), fy(xs, ys, ws)]", "max_error": 0.01},
+    }, {"xs": [0.4, -1.2, 2.0, 0.0, 1.0], "ys": [0.3, 0.9, -1.7, 0.0, 0.0],
+        "us": [0.0, 0.5, -0.8, 0.2, 0.0], "ws": [0.0, -0.4, 0.6, -0.1, 0.0]})
+
+    # thinfilm/thinfilm.sel: the X tristimulus value of a film of a streamed
+    # thickness in nanometres: the file's Airy reflectance at its 36
+    # wavelengths, weighed by its xbar and divided by its gain
+    specs["thinfilm/thinfilm.sel"] = ({
+        "name": "ex_thinfilm",
+        "constants": {"n": 4},
+        "eval": {"expr": "(+[w: 0..W-1] (F sin(2.0 pi nf dd / lam[w])^2 / (1.0 + F sin(2.0 pi nf dd / lam[w])^2)) xbar[w]) / gain", "output": "X"},
+        "streams": ["dd"],
+        "format": {"width": 32, "fraction": 16},
+        "float_check": {"call": "(+[w: 0..W-1] (F sin(2.0 pi nf dd / lam[w])^2 / (1.0 + F sin(2.0 pi nf dd / lam[w])^2)) xbar[w]) / gain", "max_error": 0.01},
+    }, {"dd": [0.0, 3.0, 103.4, 250.0, 480.0, 900.0]})
+
     return specs
 
 
