@@ -24,6 +24,12 @@ Build the first example: a program, its sidecar and a data file in, checked Veri
 sel2rtl build examples/first/lowpass.sel --prove
 ```
 
+When the Verilog is written by hand, the program is still the specification: `sel2rtl golden` runs that module on the same samples and compares it with the program's answer, word for word, within a tolerance you name ([guide](docs/golden_model.md)).
+
+```sh
+sel2rtl golden examples/first/lowpass.sel --dut my_filter.v --top my_filter --port x=din --port y=dout --tolerance 4
+```
+
 To run the full verification pipelines from a checkout (Node 18+ and Icarus Verilog):
 
 ```sh
@@ -79,6 +85,7 @@ Stories, architecture notes, and training lessons for every rung live in [`NOTES
 - [`NOTES.md`](NOTES.md) — compiler internals, stage history, formal boundary details, and per-rung deep dives.
 - [`THESIS.md`](THESIS.md) — machine-checked completion criteria (`T1`–`T9`) and falsification conditions.
 - [`docs/first_build.md`](docs/first_build.md) — the `sel2rtl build` command on a one-pole filter: the sidecar key by key, and what each check claims.
+- [`docs/golden_model.md`](docs/golden_model.md) — the `sel2rtl golden` command: a hand-written module held to the program, and what that does and does not claim.
 - [`docs/schedules.md`](docs/schedules.md) — schedules: one op graph on a few shared multipliers, dividers and a pick unit, and how each is proved.
 - [`docs/tables.md`](docs/tables.md) — table reads, and a learned table kept in a memory.
 - [`docs/slice_survey.md`](docs/slice_survey.md) — generated function-by-function report across `sel`'s 94-file examples corpus.

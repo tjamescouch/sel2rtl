@@ -3,7 +3,8 @@
     python3 sel2rtl/src/check_cli.py
 
 `sel2rtl build` is run as a user would run it, on examples/first and on
-small programs written here. A build that stands exits 0; a refusal and a
+small programs written here, and `sel2rtl golden` on altered copies of the
+module it generates. A build that stands exits 0; a refusal and a
 failed check exit 1; a check that could not run is said to be not checked
 and, under --strict, exits 3.
 """
@@ -36,6 +37,91 @@ def run(*args, path=None):
 
 INTEGRATOR = ("T = 50\n\nsum(x) = y\n"
               "  where y[t: 0..T] = y[t-1] + x[t-1]\n        y[0] = 0\n")
+
+
+def golden(td, generated, have_icarus):
+    """`sel2rtl golden`: a module from somewhere else, held to the program.
+    The modules here are the generated one with its text altered, the way
+    a second implementation differs: other names, truncation where the
+    compiler rounds, an output register, a reset that was forgotten."""
+    def g(dut, *more, top="my_filter", path=None):
+        return run("golden", FIRST / "lowpass.sel", "--dut", dut, "--top", top,
+                   "--out", td / "g", *more, path=path)
+
+    named = ("--port", "x=din", "--port", "y=dout")
+    hand = (generated.replace("module lowpass(", "module my_filter(")
+            .replace("in_x", "din").replace("r_y", "dout"))
+    trunc = hand.replace("p_2 + 32'sd2048", "p_2")
+    late = trunc.replace(
+        "output reg signed [15:0] dout\n);",
+        "output reg signed [15:0] dout_q\n);\n  reg signed [15:0] dout;\n"
+        "  always @(posedge clk) dout_q <= dout;")
+    noreset = trunc.replace("dout <= 16'sd0;", "dout <= dout;")
+    assert len({generated, hand, trunc, late, noreset}) == 5
+    for nm, text in (("gen.v", generated), ("hand.v", hand), ("trunc.v", trunc),
+                     ("late.v", late), ("noreset.v", noreset)):
+        (td / nm).write_text(text)
+
+    # with no simulator the vectors are still written, and nothing is claimed
+    empty = td / "nothing"
+    code, text = g(td / "trunc.v", *named, path=str(empty))
+    assert code == 0 and "not checked: Icarus Verilog is not installed" in text, text
+    assert "agrees" not in text, text
+    assert g(td / "trunc.v", *named, "--strict", path=str(empty))[0] == 3
+    want = [int(ln, 16) for ln in (td / "g" / "lowpass_want_y.hex").read_text().split()]
+    xs = [int(ln, 16) for ln in (td / "g" / "lowpass_in_x.hex").read_text().split()]
+    assert len(want) == len(xs) == 201 and want[0] == 265, (len(want), want[:2])
+    assert all(0 <= v < 1 << 16 for v in want + xs)
+    print("golden, no simulator: testbench and .hex vectors written, 'not "
+          "checked', exit 0; exit 3 under --strict")
+    if not have_icarus:
+        return
+
+    code, text = g(td / "gen.v", top="lowpass")
+    assert code == 0 and "agrees on all 201 steps; worst difference 0 LSB" in text, text
+    code, text = g(td / "hand.v", *named)
+    assert code == 0 and "worst difference 0 LSB" in text, text
+    print("golden: the generated module, and the same under other names, "
+          "agree bit for bit")
+
+    code, text = g(td / "trunc.v", *named)
+    assert code == 1 and "does NOT agree" in text, text
+    assert "MISMATCH y at step 0: got 264 want 265" in text, text
+    assert "worst difference 4 LSB" in text, text
+    code, text = g(td / "trunc.v", *named, "--tolerance", "3")
+    assert code == 1, text
+    code, text = g(td / "trunc.v", *named, "--tolerance", "4")
+    assert code == 0 and "worst difference 4 LSB" in text, text
+    rep = json.loads((td / "g" / "lowpass_golden.json").read_text())
+    assert rep["state"] == "passed" and rep["worst_lsb"] == 4, rep
+    print("golden: truncation where the compiler rounds is 4 LSB off; "
+          "exit 1 at --tolerance 0 and 3, exit 0 at 4")
+
+    code, text = g(td / "late.v", "--port", "x=din", "--port", "y=dout_q",
+                   "--tolerance", "4")
+    assert code == 1 and "does NOT agree" in text, text
+    code, text = g(td / "late.v", "--port", "x=din", "--port", "y=dout_q",
+                   "--tolerance", "4", "--latency", "1")
+    assert code == 0 and "agrees on all 200 steps" in text, text
+    print("golden: an output register fails at --latency 0 and passes at 1")
+
+    code, text = g(td / "noreset.v", *named, "--tolerance", "60000")
+    assert code == 1 and "an unknown bit" in text, text
+    print("golden: a forgotten reset is caught at any tolerance (unknown bits)")
+
+    code, text = g(td / "trunc.v")
+    assert code == 1 and "did not accept" in text and "in_x" in text, text
+    code, text = g(td / "trunc.v", "--port", "z=din")
+    assert code != 0 and "one of x, y" in text, text
+    code, text = g(td / "trunc.v", *named, "--check", "q")
+    assert code != 0 and "no such register" in text, text
+    side = json.loads((FIRST / "lowpass.json").read_text())
+    (td / "s.json").write_text(json.dumps({**side, "schedule": {"multipliers": 1}}))
+    code, text = g(td / "trunc.v", *named, "--sidecar", td / "s.json",
+                   "--data", FIRST / "lowpass_data.json")
+    assert code != 0 and "one step a clock" in text, text
+    print("golden: a wrong port, an unknown name and a scheduled sidecar "
+          "are each said by name")
 
 
 def main():
@@ -141,6 +227,8 @@ def main():
         assert code == 0 and "no overflow: not checked" in text, text
         print("an integrator: 'not proved', exit 0; exit 3 under --strict; "
               "'not checked' with no bounds")
+
+        golden(td, good, have_icarus)
 
     tools.closing("the command line: all checks pass")
 
