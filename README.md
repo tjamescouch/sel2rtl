@@ -24,7 +24,7 @@ Build the first example: a program, its sidecar and a data file in, checked Veri
 sel2rtl build examples/first/lowpass.sel --prove
 ```
 
-For a program of your own, `sel2rtl init prog.sel --data samples.json` drafts the sidecar: the streams, an 18-bit word whose no-overflow proof goes through where one exists, and the error bound, each from the data.
+For a program of your own, `sel2rtl init prog.sel --data samples.json` drafts the sidecar: the streams, an 18-bit word whose no-overflow proof goes through where one exists, and the error bound, each from the data; a parameter the program solves for gets a `solve` block.
 
 When the Verilog is written by hand, the program is still the specification: `sel2rtl golden` runs that module on the same samples and compares it with the program's answer, word for word, within a tolerance you name ([guide](docs/golden_model.md)).
 
