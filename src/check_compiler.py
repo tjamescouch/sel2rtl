@@ -955,6 +955,55 @@ def own_names(out):
 
 
 # ------------------------------------------------------ derived gradients
+def program_constants(out):
+    """A constant the program defines at its top level is read from the
+    program: the sidecar need not repeat it (field notes, 2026-12-22). One
+    the sidecar does give replaces the program's, and the report says which.
+    A derived file carries the constants it was derived with."""
+    rng = random.Random(2)
+    xs = samples(rng, 100, 0)
+    ys = [round(0.5 * v, 4) for v in xs]
+    src = derive.derive_sgd("fit = @[w: R] E ((w * x - y)^2 + lam * w^2)\n"
+                            "fit via sgd(0.05)", ["x", "y"], 100, "learn",
+                            constants={"lam": 0.25})
+    assert "\nlam = 0.25\n" in src, src
+    path = out / "ridge.sel"
+    path.write_text(src)
+
+    def go(**more):
+        return sl.build(path, {"name": "ridge", "function": "learn",
+                               "streams": ["x", "y"],
+                               "format": {"width": 18, "fraction": 12},
+                               "float_check": {"call": "learn(x, y)",
+                                               "register": "w",
+                                               "max_error": 0.01}, **more},
+                        out, {"x": xs, "y": ys})
+
+    def descent(lam):
+        w = 0.0
+        for xv, yv in zip(xs[:-1], ys[:-1]):
+            w -= 0.05 * (2 * (w * xv - yv) * xv + 2 * lam * w)
+        return w
+
+    def last(consts):
+        d = sl.read_design(src, {"name": "ridge", "function": "learn",
+                                 "streams": ["x", "y"], "constants": consts,
+                                 "format": {"width": 18, "fraction": 12}})
+        return sl.reference_run(d, {"x": xs, "y": ys})["w"][-2] / 4096
+
+    bare = go()
+    assert bare["replaced_definitions"] == {}, bare
+    assert abs(last({}) - descent(0.25)) < 0.01
+    same = go(constants={"lam": 0.25})
+    assert same["max_error_vs_sel"] == bare["max_error_vs_sel"]
+    other = go(constants={"lam": 0.0})
+    assert other["replaced_definitions"] == {"lam": 0.25}, other
+    assert abs(last({"lam": 0.0}) - descent(0.0)) < 0.01
+    assert abs(descent(0.0) - descent(0.25)) > 0.05
+    print("a constant the program defines needs no sidecar entry; one the "
+          "sidecar gives replaces it, and the report names it")
+
+
 def gradients():
     """The derived step against a difference quotient of the objective,
     which SEL evaluates from the selection's own text."""
@@ -2197,6 +2246,7 @@ def main():
         arithmetic(out)
         own_names(out)
         recurrences_without_bases(out)
+        program_constants(out)
         gradients()
         plain_objectives(out)
         xent_real_vector(out)
