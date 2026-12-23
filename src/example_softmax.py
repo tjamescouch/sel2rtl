@@ -15,9 +15,11 @@ Refusals on the data, both tested: a score that leaves the exp
 table's domain upward drifts past the sidecar bound (exp(1) against
 the clamp at 1.0), and a divisor that crosses zero does the same.
 A planted one-LSB bug in each new primitive is caught by the Icarus
-cross-check -- no planted bug, no credit for the check. No-overflow
-proofs refuse division by name (the divisor would need a proof it
-stays away from zero); exp propagates its table's own range.
+cross-check -- no planted bug, no credit for the check. A no-overflow
+proof needs the divisor's range to leave zero out: ratio's sidecar keeps
+y in [0.5, 2] and proves (example_formal.py); softmax2's divisor, a sum
+of two table values, reaches zero in Q6.10 and is not proved, by name.
+exp propagates its table's own range.
 """
 import importlib.util
 import json

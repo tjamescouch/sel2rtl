@@ -206,6 +206,8 @@ def build(args) -> int:
               f"(the sidecar allows {rep['error_bound']})")
     print(f"  multipliers or tables: {rep['multipliers_or_tables']}")
     wrote = [f"{name}.v", f"{name}_tb.v", f"{name}_report.json"]
+    if rep.get("traces"):
+        wrote.append(rep["traces"])
     print(f"  wrote {', '.join(str(out / x) for x in wrote)}")
 
     states = {}

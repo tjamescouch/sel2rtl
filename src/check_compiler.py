@@ -215,6 +215,108 @@ def enabled_retimes(out):
           "when en is high; a copy that ignores en is caught twice")
 
 
+def trace_files(out):
+    """A build writes `<name>_traces.npz` beside its report: every register
+    as real numbers, fixed and float, with a `_meta` that says how the
+    entries line up with SEL. Checked against SEL's own answer at every
+    index, for each of the three places the file is written, and for the
+    two rewrites that move a register off SEL's clock."""
+    import json
+    import sel
+
+    def load(rep):
+        assert rep["traces"] == f"{rep['name']}_traces.npz"
+        with np.load(out / rep["traces"], allow_pickle=False) as z:
+            return json.loads(str(z["_meta"].item())), {k: z[k] for k in z.files
+                                                        if k != "_meta"}
+
+    # a recurrence: entry i is SEL's x[i], the initial value included
+    src = ("N = 20\nacc(d) = x\n  where x[t: 0..N] = 0.9 * x[t-1] + 0.25 * d[t-1]\n"
+           "        x[0] = -1.5\n")
+    path = out / "acc_trace.sel"
+    path.write_text(src)
+    rng = random.Random(3)
+    dd = samples(rng, 20, 0)
+    sc = {"name": "acc_trace", "function": "acc", "streams": ["d"],
+          "format": {"width": 16, "fraction": 10},
+          "float_check": {"call": "acc(d)", "register": "x", "max_error": 0.01}}
+    rep = sl.build(path, sc, out, {"d": dd})
+    meta, z = load(rep)
+    want = np.asarray(sel.Program(src, data={"d": dd}).eval("acc(d)"), dtype=float)
+    assert meta["includes_initial"] and meta["clock_origin"] == 0
+    assert meta["aligned_with_sel"] and meta["clocks_behind_sel"] == 0
+    assert meta["format"] == "Q6.10" and meta["registers"] == ["x"]
+    assert meta["added_registers"] == [] and "status" not in meta
+    assert len(z["x"]) == len(z["float.x"]) == len(want) == 21
+    assert z["x"][0] == z["float.x"][0] == -1.5
+    assert float(np.max(np.abs(z["float.x"] - want))) < 1e-12
+    worst = float(np.max(np.abs(z["x"] - want)))
+    assert abs(worst - rep["max_error_vs_sel"]) < 1e-12 and worst < 0.01
+    assert np.all(z["x"] * 1024 == np.round(z["x"] * 1024))
+
+    # pipelined: the same register one clock late, and the file says so
+    fsrc = ("N = 20\nfir(d) = y\n  where y[t: 0..N] = 0.0 * y[t-1] + 0.5 * d[t-1]"
+            " + 0.25 * d[t-2] - 0.125 * d[t-3]\n        y[0] = 0\n")
+    fpath = out / "fir_trace.sel"
+    fpath.write_text(fsrc)
+    fsc = {"name": "fir_trace", "function": "fir", "streams": ["d"],
+           "format": {"width": 16, "fraction": 10},
+           "float_check": {"call": "fir(d)", "register": "y", "max_error": 0.01}}
+    fd = samples(rng, 21, 4)
+    _, zf = load(sl.build(fpath, fsc, out, {"d": fd}))
+    prep = sl.build(fpath, {**fsc, "name": "fir_trace_p",
+                            "pipeline": {"stages": 2}}, out, {"d": fd})
+    meta, zp = load(prep)
+    assert not meta["aligned_with_sel"] and meta["clocks_behind_sel"] == 1
+    assert meta["registers"] == ["y"] and meta["added_registers"], meta
+    assert all(n in zp for n in meta["added_registers"])
+    assert np.any(zf["y"] != 0) and np.array_equal(zp["y"][1:], zf["y"][:-1])
+
+    # interleaved: no initial entry, and the number of books is named
+    irep = sl.build(path, {**sc, "name": "acc_trace_i", "interleave": 2},
+                    out, {"d": [v for v in dd for _ in range(2)]})
+    meta, zi = load(irep)
+    assert not meta["aligned_with_sel"] and meta["interleave"] == 2
+    assert not meta["includes_initial"] and meta["clock_origin"] == 1
+    assert len(zi["x"]) == meta["steps"] == 40
+
+    # a map build: one entry a sample, no initial value
+    mpath = out / "sq_trace.sel"
+    mpath.write_text("f(xs) = y\n  where y[i] = xs[i] * xs[i] + 0.25\n")
+    rows = [[0.5, -0.5, 1.0], [0.1, 0.2, 0.3], [-1.0, 0.75, 0.0]]
+    mrep = sl.build(mpath, {"name": "sq_trace", "function": "f",
+                            "map": {"input": "xs", "length": 3},
+                            "streams": [{"name": "xs", "size": 3}],
+                            "format": {"width": W, "fraction": F},
+                            "float_check": {"call": "f(xs)", "max_error": 1e-3}},
+                    out, {"xs": rows})
+    # an eval build: the same
+    epath = out / "ev_trace.sel"
+    epath.write_text("g(x) = [x . x, x[0] - x[1]]\n")
+    erows = [[0.5, -0.25], [1.0, 0.75], [-0.5, 0.5]]
+    erep = sl.build(epath, {"name": "ev_trace",
+                            "eval": {"expr": "g(x)", "output": "p"},
+                            "streams": [{"name": "x", "size": 2}],
+                            "format": {"width": W, "fraction": F},
+                            "float_check": {"call": "g(x)", "max_error": 1e-3}},
+                    out, {"x": erows})
+    for r, p_, call, key, data in ((mrep, mpath, "f(xs)", "xs", rows),
+                                   (erep, epath, "g(x)", "x", erows)):
+        meta, zz = load(r)
+        assert not meta["includes_initial"] and meta["clock_origin"] == 1
+        assert meta["mode"] == r["mode"] and meta["steps"] == 3
+        for k, row in enumerate(data):
+            ans = np.asarray(sel.Program(p_.read_text(), data={key: row})
+                             .eval(call), dtype=float).ravel()
+            for j, n in enumerate(meta["registers"]):
+                assert len(zz[n]) == len(zz[f"float.{n}"]) == 3, (n, len(zz[n]))
+                assert abs(zz[n][k] - ans[j]) < 1e-3, (n, k)
+                assert abs(zz[f"float.{n}"][k] - ans[j]) < 1e-3, (n, k)
+    print("trace files: a recurrence is SEL's trajectory entry for entry; a "
+          "pipelined one is named one clock late and an interleaved one "
+          "unaligned; map and eval builds have one entry a sample")
+
+
 def root_unit():
     """The shared square root, with each way it could go wrong."""
     d = read("f(a) = y where y[0] = 0\n"
@@ -1790,6 +1892,97 @@ f(x) = y
           "its output but not its delay line, are each caught twice")
 
 
+def divisions(out):
+    """No overflow, with a division by a signal in the graph. A quotient
+    has a range when its divisor's range leaves zero out, and the proof
+    then goes on as for any other op; a divisor that can be zero is still
+    not proved, with its range in the message (field notes, 2026-12-22)."""
+    from sel2rtl import formal
+
+    # the range claimed for a quotient is the range it takes: every pair in
+    # two random intervals, against the claim
+    rng = random.Random(11)
+    f = 3
+    dq = sl.read_function(
+        "N = 9\n\nf(x, y) = r\n  where r[t: 0..N] = 0.0 * r[t-1] + x[t-1] / y[t-1]\n"
+        "        r[0] = 0\n", "f", ["x", "y"], {}, 12, f, "dq")
+
+    def find(op):
+        if not isinstance(op, sl.Op):
+            return None
+        return op if op.kind == "div" else find(op.a) or find(op.b)
+
+    quotient = find(dq.regs[0][1])
+    for _ in range(300):
+        a, b = sorted(rng.randint(-60, 60) for _ in range(2))
+        c, e = sorted(rng.randint(-60, 60) for _ in range(2))
+        side = formal._divisor_side(c, e)
+        if c <= 0 <= e:
+            assert side in ((1, e), (c, -1), None), (c, e, side)
+            refused(lambda: formal._ival_ev(dq, {"x": (a, b), "y": (c, e)},
+                                            {"r": (0, 0)})(quotient),
+                    "division by a signal")
+            if side is None:
+                continue
+        claim = formal._ival_ev(dq, {"x": (a, b), "y": (c, e)}, {"r": (0, 0)},
+                                clamp_sqrt=True)(quotient)
+        took = [formal._tdiv(x << f, y) for x in range(a, b + 1)
+                for y in range(side[0], side[1] + 1)]
+        assert claim == (min(took), max(took)), (a, b, c, e, claim)
+    for num, den in ((7, 2), (-7, 2), (7, -2), (-7, -2), (0, 5), (6, 3)):
+        assert formal._tdiv(num, den) == int(num / den), (num, den)
+
+    def prove(body, bounds, w=16, f=10, invariant=None):
+        path = out / "dv.sel"
+        path.write_text(f"N = 20\n\nf(x, y) = r\n  where r[t: 0..N] = {body}\n"
+                        "        r[0] = 0\n")
+        fb = {"bounds": bounds}
+        if invariant:
+            fb["invariant"] = invariant
+        sc = {"name": "dv", "function": "f", "streams": ["x", "y"],
+              "format": {"width": w, "fraction": f}, "formal": fb}
+        return formal.prove(path, sc, {})
+
+    ratio = "0.0 * r[t-1] + x[t-1] / y[t-1]"
+    for ybound in ([0.5, 2.0], [-2.0, -0.5]):
+        r = prove(ratio, {"x": [-2.0, 2.0], "y": ybound})
+        assert r["status"] == "proved" and r["invariant"]["r"] == [-4096, 4096], r
+    # the same claim, by trying every pair the bounds allow in a small word
+    r = prove(ratio, {"x": [-2.0, 2.0], "y": [0.5, 2.0]}, w=8, f=3)
+    assert r["status"] == "proved", r
+    lo, hi = r["invariant"]["r"]
+    took = [formal._tdiv(x << 3, y) for x in range(-16, 17) for y in range(4, 17)]
+    assert lo <= min(took) and max(took) <= hi < 128, (lo, hi, min(took), max(took))
+
+    for ybound, said in (([-0.5, 2.0], "[-0.5, 2]"), ([0.0, 2.0], "[0, 2]")):
+        r = prove(ratio, {"x": [-2.0, 2.0], "y": ybound})
+        assert r["status"] == "unprovable", r
+        assert "division by a signal" in r["why"] and said in r["why"], r
+    # a quotient too large for the word is not proved either
+    r = prove(ratio, {"x": [-2.0, 2.0], "y": [0.03125, 2.0]})
+    assert r["status"] != "proved", r
+
+    # a divisor made of a register: 1 + r^2 is at least 1 whatever r is
+    r = prove("x[t-1] / (1.0 + r[t-1] * r[t-1]) + 0.0 * y[t-1]",
+              {"x": [-2.0, 2.0], "y": [0.0, 1.0]})
+    assert r["status"] == "proved", r
+
+    # with a declared invariant z3 is asked. For a box the step leaves, a
+    # run from reset that leaves it is found, in exact integers with the
+    # division done; a box the step stays in proves
+    leaky = "0.5 * r[t-1] + x[t-1] / y[t-1]"
+    bounds = {"x": [-2.0, 2.0], "y": [0.5, 2.0]}
+    r = prove(leaky, bounds, invariant={"r": [-5.0, 5.0]})
+    assert r["status"] == "unprovable" and "not inductive" in r["why"], r
+    assert r["from_reset"]["breaks"] == "r becomes -6, outside [-5, 5]", r
+    assert r["from_reset"]["input"] == {"x": -2.0, "y": 0.5}, r
+    r = prove(leaky, bounds, invariant={"r": [-8.0, 8.0]})
+    assert r["status"] == "proved", r
+    print("division: a quotient's range is the one it takes on every pair "
+          "tried; a divisor away from zero proves, one that reaches zero is "
+          "not proved by name, and a box too small is left by a run from reset")
+
+
 def main():
     check_milestone2_constructs()
     rng = random.Random(20261219)
@@ -1821,6 +2014,8 @@ def main():
         rational_learner(out)
         register_names(out)
         clock_enable(out)
+        trace_files(out)
+        divisions(out)
     print("\nthe compiler's rules hold on programs no example ships")
 
 
