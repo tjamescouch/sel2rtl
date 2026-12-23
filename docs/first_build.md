@@ -12,7 +12,7 @@ sel2rtl build examples/first/lowpass.sel --prove
 lowpass: built from lowpass.sel, Q4.12 in a 16-bit word, 201 steps
   against SEL's own float answer: off by at most 0.000562 (the sidecar allows 0.002)
   multipliers or tables: 1
-  wrote out/lowpass.v, out/lowpass_tb.v, out/lowpass_report.json
+  wrote out/lowpass.v, out/lowpass_tb.v, out/lowpass_report.json, out/lowpass_traces.npz
   Icarus Verilog version 13.0 (v13_0): the Verilog and the integer reference agree on every bit of 201 steps
   no overflow: proved for every stream inside the sidecar's bounds, of any length (headroom 1 bits)
   the Verilog is the compiled graph, for every state and input: proved (yosys and z3)
@@ -113,6 +113,10 @@ a function is not drafted.
 the samples and the expected word at every step written into it, so any
 Verilog simulator can repeat the check. `out/lowpass_report.json` holds
 the numbers printed, and what each check said under `checks`.
+`out/lowpass_traces.npz` holds the run itself, for plotting: each register
+as real numbers under its name, the float run under `float.<name>`, and a
+`_meta` entry that says how the entries line up with SEL. Entry 0 is the
+register's initial value and entry i its value after i clocks.
 
 Add `--link` and the command prints an address that opens the module and
 its testbench in [owaveform](https://github.com/tjamescouch/owaveform) in a
