@@ -26,6 +26,12 @@ inversions are taken symbolically on SEL's own syntax tree (the same
 parse slice compiles), numeric factors fold exactly, and the result is
 written out as SEL source so SEL itself referees the derived program and
 slice lowers it like any other file.
+
+What the gradient is taken through: `+`, `-`, `*`, `.`, an even square
+`(...)^2`, `/` (a quotient of two numbers, or of two arrays of one shape;
+the divider it costs is slice's own), `relu`, `xent`, a matrix unknown
+applied to a vector, and the symmetric form `u . (P u)`. Anything else that
+holds an unknown is refused by name, never dropped.
 """
 import re
 
@@ -171,6 +177,26 @@ def _back(e, adj, grads, unknowns, consts=None):
                              f"{getattr(e.right, 'text', '?')}")
             _back(e.left, ("coeff", 2.0, _mul(("ast", e.left), adj)),
                   grads, unknowns, consts)
+            return
+        if e.op == "/":
+            # d(a / b) = da / b - a db / b^2. The quotient is elementwise or
+            # by a number; a vector over a number that holds an unknown would
+            # need a sum the adjoint here does not carry.
+            num_u = any(_touch(e.left, u) for u in unknowns)
+            den_u = any(_touch(e.right, u) for u in unknowns)
+            if den_u and _wide(e.left, unknowns) != _wide(e.right, unknowns):
+                raise Refuse("the objective divides a vector by a number "
+                             "that holds an unknown (or the reverse); only "
+                             "a quotient of two numbers, or of two arrays "
+                             "of one shape, is derived there")
+            if num_u:
+                over = N.BinOp("/", N.Num("1.0"), e.right)
+                _back(e.left, _mul(adj, ("ast", over)), grads, unknowns,
+                      consts)
+            if den_u:
+                slope = N.BinOp("/", e.left, N.BinOp("*", e.right, e.right))
+                _back(e.right, ("neg", _mul(adj, ("ast", slope))), grads,
+                      unknowns, consts)
             return
         raise Refuse(f"the objective uses '{e.op}', which the deriver "
                      "does not differentiate")

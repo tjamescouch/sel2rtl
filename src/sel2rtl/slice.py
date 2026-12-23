@@ -724,11 +724,52 @@ def _drop_masked(scores, lim, tau):
     return keep, out
 
 
-def _extents(var, expr, ctx, modc, seen=None):
-    """Every length the index `var` is given by the arrays it reads in
-    expr -- SEL's own rule for a bare index. {length: the array}."""
-    seen = set() if seen is None else seen
+def _shift_of(a, var):
+    """k when the subscript `a` is `var`, `var + k`, `k + var` or `var - k`
+    for a whole literal k; None for anything else."""
+    if isinstance(a, N.Name):
+        return 0 if a.id == var else None
+    if isinstance(a, N.BinOp) and a.op in ("+", "-"):
+        def whole(n):
+            if isinstance(n, N.Num):
+                try:
+                    return int(n.text)
+                except ValueError:
+                    return None
+            return None
+
+        def is_var(n):
+            return isinstance(n, N.Name) and n.id == var
+        if is_var(a.left) and whole(a.right) is not None:
+            return whole(a.right) if a.op == "+" else -whole(a.right)
+        if a.op == "+" and is_var(a.right) and whole(a.left) is not None:
+            return whole(a.left)
+    return None
+
+
+def _index_uses(var, expr, ctx, modc, seen=None):
+    """How the index `var` is used on the arrays it reads in expr:
+    ({length: the array} for a plain x[i], [(length, k, the array)] for a
+    shifted x[i + k])."""
+    seen = {} if seen is None else seen
     found = {}
+    shifted = []
+    off = [0]
+
+    def own(key, lengths):
+        """Note the lengths a definition gives its own index: worked out
+        once, noted at every use, and not at all while being worked out."""
+        if key not in seen:
+            seen[key] = None
+            seen[key] = lengths()
+        for n, who in seen[key] or ():
+            note(n, who)
+
+    def note(size, who):
+        if off[0] == 0:
+            found.setdefault(size, who)
+        else:
+            shifted.append((size, off[0], who))
 
     def walk(e):
         if isinstance(e, (list, tuple)):
@@ -743,72 +784,132 @@ def _extents(var, expr, ctx, modc, seen=None):
             return                       # an inner binder of that name
         if isinstance(e, N.Index) and isinstance(e.base, N.Name):
             for pos, a in enumerate(e.args):
-                if isinstance(a, N.Name) and a.id == var:
+                k = _shift_of(a, var)
+                if k is not None:
+                    off[0] = k
                     known(e.base.id, pos)
+                    off[0] = 0
+        if (isinstance(e, N.Index) and isinstance(e.base, N.Call)
+                and isinstance(e.base.fn, N.Name)):
+            # g(u)[i + k]: the range of g's own index, by the same rule
+            for pos, a in enumerate(e.args):
+                k = _shift_of(a, var)
+                if k is not None:
+                    off[0] = k
+                    called(e.base.fn.id, pos)
+                    off[0] = 0
         for f in e.__dataclass_fields__:
             walk(getattr(e, f))
+
+    def called(nm, pos):
+        k = ctx.get(nm)
+        if isinstance(k, tuple) and k and k[0] == "helper":
+            index, body, scope = k[1].index, k[1].body, k[2]
+        elif isinstance(k, tuple) and k and k[0] == "closure":
+            index, body, scope = k[2], k[3], k[5]
+        else:
+            return
+        if (index is None or pos >= len(index)
+                or not isinstance(index[pos], N.Name)):
+            return
+
+        def lengths():
+            inner = _index_range(
+                *_index_uses(index[pos].id, body, scope, modc, seen))
+            return ([(inner[1], nm)]
+                    if isinstance(inner, tuple) and inner[0] == 0 else [])
+        own((id(body), pos), lengths)
 
     def known(nm, pos):
         k = ctx.get(nm)
         if k is None:
             sh = _lang.const_shape(modc.get(nm))
             if sh and pos < len(sh):
-                found.setdefault(sh[pos], nm)
+                note(sh[pos], nm)
         elif k[0] == "seq":
             if pos == 0:
-                found.setdefault(k[1], nm)
+                note(k[1], nm)
             elif pos == 1 and k[2] is not None:
-                found.setdefault(k[2], nm)
+                note(k[2], nm)
         elif k[0] == "constv" and pos == 0:
-            found.setdefault(len(k[1]), nm)
+            note(len(k[1]), nm)
         elif k[0] == "constm" and pos < 2:
-            found.setdefault(len(k[1]) if pos == 0 else len(k[1][0]), nm)
+            note(len(k[1]) if pos == 0 else len(k[1][0]), nm)
         elif k[0] == "const3" and pos < 3:
-            found.setdefault(
+            note(
                 len(k[1]) if pos == 0 else
                 len(k[1][0]) if pos == 1 else len(k[1][0][0]), nm)
         elif k[0] == "constn" and pos < len(k[1]):
-            found.setdefault(k[1][pos], nm)
+            note(k[1][pos], nm)
         elif k[0] == "val" and isinstance(k[1], list):
             sh = _vshape(k[1])
             if sh and pos < len(sh):
-                found.setdefault(sh[pos], nm)
+                note(sh[pos], nm)
         elif k[0] == "maprec" and pos == 0:
             _, step_d, _, _, scope = k
             if isinstance(step_d.index[0], N.BindIn):
                 lo, hi = _domain(step_d.index[0], scope, {}, modc, nm)
                 if lo == 0:
-                    found.setdefault(hi + 1, nm)
+                    note(hi + 1, nm)
             elif "__L__" in scope:
-                found.setdefault(scope["__L__"], nm)
+                note(scope["__L__"], nm)
             elif "__L__" in ctx:
-                found.setdefault(ctx["__L__"], nm)
+                note(ctx["__L__"], nm)
         elif k[0] == "mapdef" and pos < len(k[2]):
             _, d, names, scope = k
-            if (id(d), pos) not in seen:
-                seen.add((id(d), pos))
+
+            def lengths():
                 if pos < len(d.index) and isinstance(d.index[pos], N.BindIn):
                     lo, hi = _domain(d.index[pos], scope, {}, modc, nm)
-                    if lo == 0:
-                        found.setdefault(hi + 1, nm)
-                else:
-                    for n, who in _extents(names[pos], d.body, scope, modc,
-                                           seen).items():
-                        found.setdefault(n, who)
+                    return [(hi + 1, nm)] if lo == 0 else []
+                # the definition's own index, by the same rule
+                inner = _index_range(
+                    *_index_uses(names[pos], d.body, scope, modc, seen))
+                if isinstance(inner, tuple):
+                    return [(inner[1], nm)] if inner[0] == 0 else []
+                return list(inner.items())
+            own((id(d), pos), lengths)
 
     walk(expr)
-    return found
+    return found, shifted
+
+
+def _index_range(found, shifted):
+    """SEL's rule for the range of a bare index (sel.values.Probe): x[i + k]
+    on an array of length n needs 0 <= i + k < n, so each use narrows the
+    range to [lo, hi). Lengths that differ are a mistake unless a shift shows
+    the ranges are meant to overlap. (lo, hi) when the rule gives a range;
+    the plain lengths, for the caller to refuse or pass on, when it does
+    not."""
+    if not shifted:
+        if len(found) == 1:
+            return 0, next(iter(found))
+        return found
+    lo = max([0] + [-k for _, k, _ in shifted])
+    hi = min([n for n in found] + [n - k for n, k, _ in shifted])
+    return lo, hi
 
 
 def _extent(var, expr, ctx, modc, where_of):
-    found = _extents(var, expr, ctx, modc)
-    if len(found) != 1:
+    found, shifted = _index_uses(var, expr, ctx, modc)
+    rng = _index_range(found, shifted)
+    where = f"the index '{var}' (in the definition of '{where_of}')"
+    if not isinstance(rng, tuple):
         what = ("no array gives it a length" if not found else
                 "its arrays disagree: " + ", ".join(
                     f"{n} from '{who}'" for n, who in sorted(found.items())))
-        raise Refuse(f"the range of the index '{var}' (in the definition "
-                     f"of '{where_of}') is not determined: {what}")
-    return next(iter(found))
+        raise Refuse(f"the range of {where} is not determined: {what}")
+    lo, hi = rng
+    if hi <= lo:
+        raise Refuse(f"{where} has an empty range: its shifted subscripts "
+                     f"leave {lo} <= {var} < {hi}")
+    if lo != 0:
+        back = min(k for _, k, _ in shifted)
+        raise Refuse(f"{where} is read at {var}{back}, so its range starts "
+                     f"at {lo}, and slice builds a range that starts at 0; "
+                     f"shift the definition so that it reads {var} and "
+                     f"{var}+k only")
+    return hi
 
 
 # -------------------------------------------- callables, closures & helpers
@@ -4794,6 +4895,80 @@ def _flatten_streams(streams, data):
     return vals
 
 
+def stalled_registers(trace: dict, fl: dict, f: int) -> dict:
+    """Registers that stopped changing while the float run of the same graph
+    went on moving: the update fell below one LSB, so the hardware holds a
+    value the float run has left behind. Index t of a trace is the register
+    after clock t; `last_change_clock` is the last t whose value differs from
+    the one before. A register is named when the float run then travels two
+    LSBs or more from where it stood at that clock."""
+    lsb = 1.0 / (1 << f)
+    out = {}
+    for rname, fixed in trace.items():
+        n = len(fixed)
+        last = next((t for t in range(n - 1, 0, -1)
+                     if fixed[t] != fixed[t - 1]), 0)
+        if n < 2 or last == n - 1:
+            continue
+        tail = fl[rname][last:]
+        moved = max(abs(v - tail[0]) for v in tail)
+        if moved >= 2 * lsb:          # a NaN compares false and is not named
+            out[rname] = {"last_change_clock": last, "clocks": n,
+                          "float_moved_after": moved,
+                          "float_moved_after_lsb": moved / lsb}
+    return out
+
+
+def error_trend(trace: dict, fl: dict, f: int) -> dict:
+    """The largest gap between the fixed-point run and the float run of the
+    same graph in each quarter of the run, by register. A maximum over the
+    whole run hides a gap that is still widening when the run ends; four
+    numbers show it. `growing` lists the registers whose gap never shrinks
+    from one quarter to the next and ends more than twice where it began and
+    more than four LSBs: the error reported is for a run of this length."""
+    lsb = 1.0 / (1 << f)
+    quarters, growing = {}, []
+    for rname, fixed in trace.items():
+        n = len(fixed)
+        if n < 8:
+            continue
+        gaps = [abs(g * lsb - v) for g, v in zip(fixed, fl[rname])]
+        cuts = [n * k // 4 for k in range(5)]
+        qs = [max(gaps[a:b]) for a, b in zip(cuts, cuts[1:])]
+        if any(q != q for q in qs):
+            continue
+        quarters[rname] = qs
+        rising = all(a <= b for a, b in zip(qs, qs[1:]))
+        if rising and qs[3] > 2 * qs[0] and qs[3] > 4 * lsb:
+            growing.append(rname)
+    return {"max_error_vs_float_by_quarter": quarters, "growing": growing}
+def register_names(names) -> str:
+    """The registers of a build, for a message: a scalar by its name, the
+    words of a vector or a matrix as `B__0 to B__8`. An array is flattened
+    row by row, so B[r][c] of a matrix with n columns is B__{r * n + c}."""
+    words, order = {}, []
+    for n in names:
+        base, sep, k = n.rpartition("__")
+        if sep and k.isdigit():
+            if base not in words:
+                words[base] = []
+                order.append(base)
+            words[base].append(int(k))
+        else:
+            order.append(n)
+    out = []
+    for n in order:
+        ks = words.get(n)
+        if ks is None:
+            out.append(f"'{n}'")
+        elif len(ks) == 1:
+            out.append(f"'{n}__{ks[0]}'")
+        else:
+            out.append(f"'{n}__{min(ks)}' to '{n}__{max(ks)}' (flattened "
+                       "row by row)")
+    return ", ".join(out) if out else "none"
+
+
 def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
           data: dict) -> dict:
     """Compile one example. Returns the report dict."""
@@ -5058,6 +5233,27 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
                         sched.clocks if sched else 0)
     (out_dir / f"{name}_tb.v").write_text(bench)
     shared = {"schedule": sched.report()} if sched else {}
+    trend = error_trend(trace, fl, f)
+    if trend["max_error_vs_float_by_quarter"]:
+        shared["error_trend"] = trend
+        for rname in trend["growing"]:
+            qs = trend["max_error_vs_float_by_quarter"][rname]
+            print(f"note: {name}: the gap between '{rname}' and the float run "
+                  f"of the same graph is growing: {qs[0]:.3g}, {qs[1]:.3g}, "
+                  f"{qs[2]:.3g}, {qs[3]:.3g} by quarter of the run "
+                  f"({qs[3] * (1 << f):.0f} LSB of Q{w - f}.{f} in the last); "
+                  "the error reported holds for a run of this length")
+    stalled = stalled_registers(trace, fl, f)
+    if stalled:
+        shared["stalled"] = stalled
+        for rname, st in stalled.items():
+            print(f"note: {name}: '{rname}' stopped changing at clock "
+                  f"{st['last_change_clock']} of {st['clocks']} while the "
+                  f"float run of the same graph moved a further "
+                  f"{st['float_moved_after']:.3g} "
+                  f"({st['float_moved_after_lsb']:.0f} LSB of Q{w - f}.{f}): "
+                  "its update is below one LSB; more fraction bits or a "
+                  "larger step would follow it")
 
     fmt_consts = {k: repr(v) for k, v in consts.items() if not _is_callable_val(v)}
     call = sidecar["float_check"]["call"].format(**fmt_consts)
@@ -5209,9 +5405,9 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
         return report
 
     reg0 = sidecar["float_check"]["register"]
-    if "__" in reg0 and reg0 not in trace:
+    if reg0 not in trace:
         raise Refuse(f"float_check register '{reg0}' is not a register of "
-                     "the build")
+                     f"the build; its registers are {register_names(trace)}")
 
     def _sel_answer(run_data):
         src_rec = _override_top_defs(src, consts) if "pipeline" not in sidecar else src
