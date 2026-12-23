@@ -76,8 +76,8 @@ slice with a sidecar and nothing else.
   Status 2026-12-20: 7 of 20 compile -- transformer attn, stories
   multi-head attn, modern, rosetta's head, and the router's dense, pool
   and route, with no model-specific code in slice. (The corpus check,
-  src/check_sel_examples.py, is a different count: 94 files, one build
-  each: 11 compile a definition from the file, 62 a streamed expression
+  src/check_sel_examples.py, is a different count: 96 files, one build
+  each: 11 compile a definition from the file, 64 a streamed expression
   written in the checker, and 21 an expression with no input.) Compiling now means built:
   example_map.py, example_router.py and the survey build each from its
   own file, the learned matrices given to the hardware and to SEL alike
