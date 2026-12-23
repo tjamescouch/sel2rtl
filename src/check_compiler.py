@@ -754,7 +754,14 @@ def gradients():
                 "(w * x0 - yt)^2\n  + 0.5 * relu(w)\n  - 0.25 * relu(w * x0)",
                 "(w x0 - yt)^2 + 0.5 w",
                 "(v . x + w - yt)^2 + 0.1 * w^2",
-                "(w * (v . x) - yt)^2"):
+                "(w * (v . x) - yt)^2",
+                # quotients: by a constant, by the unknown, the unknown on
+                # both sides, and a rational fit (field notes, 2026-12-22)
+                "(w / x0 - yt)^2",
+                "(x0 / (2 + w) - yt)^2",
+                "((w * x0 + 1) / (2 + w^2) - yt)^2",
+                "((v . x) / (1.5 + w) - yt)^2 + 0.1 * w / (1 + w^2)",
+                "(v / (1.5 + x)) . x - yt * w"):
         names = ["w"] + (["v"] if "v" in obj else [])
         decl = ", ".join("v: [2]" if n == "v" else "w: R" for n in names)
         src = derive.derive_sgd(
@@ -820,6 +827,9 @@ def gradients():
     def d(text):
         return lambda: derive.derive_sgd(text, ["x0", "yt"], 4, "f")
     head, via = "loss = @[w: R] E ((w * x0 - yt)^2{})\n", "loss via sgd(0.1)"
+    refused(lambda: derive.derive_sgd(
+        "loss = @[v: [2], w: R] E (((v / (1.5 + w)) . x - yt)^2)\nloss via sgd(0.1)",
+        ["x", "yt"], 4, "f"), "divides a vector by a number that holds an unknown")
     for term in (" + abs(w)", " + 0.1*exp(w)", "\n  + sin(w * x0)",
                  " + [1, w] . [1, 2]"):
         refused(d(head.format(term) + via), "mentions an unknown")
@@ -1608,6 +1618,30 @@ def shifted_indices(out):
     assert sl._index_range({4: "a", 6: "K"}, []) == {4: "a", 6: "K"}
     print("shifted indices: five programs with x[i+k] take SEL's range and SEL's answer; "
           "three that SEL refuses are refused by name")
+def rational_learner(out):
+    """A derived step with a quotient in it is hardware like any other: the
+    learner of w in x / (2 + w), derived, built, and held to SEL's run of the
+    derived program. The truth is w = 0.5 and both get there."""
+    rng = random.Random(7)
+    n = 400
+    x0 = [round(rng.uniform(0.2, 1.0), 4) for _ in range(n)]
+    yt = [round(x / 2.5, 4) for x in x0]
+    src = derive.derive_sgd(
+        "loss = @[w: R] E ((x0 / (2 + w) - yt)^2)\nloss via sgd(2.0)",
+        ["x0", "yt"], n, "f")
+    path = out / "ratfit.sel"
+    path.write_text(src)
+    sc = {"name": "ratfit", "function": "f", "streams": ["x0", "yt"],
+          "format": {"width": 24, "fraction": 16},
+          "float_check": {"call": "f(x0, yt)", "register": "w",
+                          "max_error": 0.002}}
+    rep = sl.build(path, sc, out, {"x0": x0, "yt": yt})
+    w = np.asarray(sl.sel.Program(src, data={"x0": x0, "yt": yt}).eval("f(x0, yt)"))
+    assert abs(float(w[-1]) - 0.5) < 1e-3, float(w[-1])
+    assert rep["max_error_vs_sel"] < 0.002, rep["max_error_vs_sel"]
+    print("rational learner: the derived step of x / (2 + w) builds and learns "
+          f"w = 0.5 (SEL {float(w[-1]):.4f}, hardware within "
+          f"{rep['max_error_vs_sel']:.1e})")
 
 
 def main():
@@ -1637,6 +1671,7 @@ def main():
         stalls(out)
         trends(out)
         shifted_indices(out)
+        rational_learner(out)
     print("\nthe compiler's rules hold on programs no example ships")
 
 
