@@ -1676,6 +1676,60 @@ f(x) = B
           "with the names it has")
 
 
+def clock_enable(out):
+    """"enable": true gives the module an `en` input. A step is taken only
+    on a clock where it is high; on any other clock every register keeps
+    its value, the delay lines included. The testbench lowers en on about
+    half the clocks, and the proof has a case for it."""
+    src = """N = 60
+
+f(x) = y
+  where y[t: 0..N] = 0.5 * y[t-1] + x[t-1] - 0.25 * x[t-3]
+        y[0] = 0
+"""
+    rng = random.Random(7)
+    data = {"x": samples(rng, 61, 2)}
+    plain = build(src, data, out)
+    v0 = (out / "probe.v").read_text()
+    assert "input en" not in v0 and "enable" not in plain
+    rep = build(src, data, out, enable=True)
+    v = (out / "probe.v").read_text()
+    assert "enable" in rep and "  input en,\n" in v
+    assert v.replace("  input en,\n", "").replace("else if (en) begin", "else begin") == v0
+    assert rep["max_error_vs_float"] == plain["max_error_vs_float"]
+    d = sl.read_design(src, {"name": "probe", "function": "f", "streams": ["x"],
+                             "format": {"width": W, "fraction": F}, "enable": True})
+    assert d.enable and d.sdelay == {"x": 2}
+    simulated = tools.icarus("probe", out) is not None
+    proved = tools.proof(equiv.prove_emitter("probe", v, d), "proved")
+
+    # en ignored altogether: the outputs move in a gap, and the proof fails
+    free = v.replace("else if (en) begin", "else begin")
+    # en on the output register only: nothing moves in a gap, but the delay
+    # line has run on, so a later value is wrong
+    part = free.replace("      r_y <= n_y;", "      if (en) r_y <= n_y;")
+    assert len({v, free, part}) == 3
+    for text, said in ((free, "MISMATCH an output moved while en was low"),
+                       (part, "MISMATCH y at step")):
+        if simulated:
+            (out / "probe.v").write_text(text)
+            try:
+                got = tools.icarus("probe", out, "RTL FAIL")
+            finally:
+                (out / "probe.v").write_text(v)
+            assert said in got, got
+        if proved:
+            r = equiv.prove_emitter("probe", text, d)
+            assert r["status"] == "FAILED" and "en is low" in r["verdict"], r
+
+    refused(lambda: build(src, data, out, enable="yes"), "true or false")
+    refused(lambda: build(src, data, out, enable=True,
+                          schedule={"multipliers": 1}), "enable and schedule")
+    print("clock enable: a step only when en is high, bit-exact with en low "
+          "on half the clocks; a module that ignores en, and one that holds "
+          "its output but not its delay line, are each caught twice")
+
+
 def main():
     check_milestone2_constructs()
     rng = random.Random(20261219)
@@ -1705,6 +1759,7 @@ def main():
         shifted_indices(out)
         rational_learner(out)
         register_names(out)
+        clock_enable(out)
     print("\nthe compiler's rules hold on programs no example ships")
 
 
