@@ -1676,6 +1676,41 @@ f(x) = B
           "with the names it has")
 
 
+def trace_files(out):
+    """slice.build writes `<name>_traces.npz` alongside `<name>_report.json`,
+    scaled to real values with index 0 holding the initial register state for
+    recurrence builds (aligned with SEL's 0..N trajectory)."""
+    import json
+    import numpy as np
+
+    src = """N = 20
+acc(d) = x
+  where x[t: 0..N] = x[t-1] + 0.25 * d[t-1]
+        x[0] = -1.5
+"""
+    path = out / "acc_trace.sel"
+    path.write_text(src)
+    d = [0.5] * 20
+    sc = {"name": "acc_trace", "function": "acc", "streams": ["d"],
+          "format": {"width": 16, "fraction": 10},
+          "float_check": {"call": "acc(d)", "register": "x", "max_error": 0.01}}
+    rep = sl.build(path, sc, out, {"d": d})
+    assert rep["traces"] == "acc_trace_traces.npz"
+    tp = out / rep["traces"]
+    assert tp.exists()
+    with np.load(tp, allow_pickle=False) as z:
+        meta = json.loads(str(z["_meta"].item()))
+        assert meta["includes_initial"] is True
+        assert meta["clock_origin"] == 0
+        assert meta["format"] == "Q6.10"
+        x = z["x"]
+        xf = z["float.x"]
+        assert len(x) == 21 and len(xf) == 21
+        assert abs(x[0] - (-1.5)) < 1e-9 and abs(xf[0] - (-1.5)) < 1e-9
+        assert abs(x[-1] - 1.0) < 1e-9
+    print("trace files: scaled fixed and float traces match index 0..N alignment")
+
+
 def main():
     check_milestone2_constructs()
     rng = random.Random(20261219)
@@ -1705,6 +1740,7 @@ def main():
         shifted_indices(out)
         rational_learner(out)
         register_names(out)
+        trace_files(out)
     print("\nthe compiler's rules hold on programs no example ships")
 
 

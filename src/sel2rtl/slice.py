@@ -5032,6 +5032,54 @@ def register_names(names) -> str:
     return ", ".join(out) if out else "none"
 
 
+def write_traces(out_dir: pathlib.Path, d: Design, trace: dict, fl: dict,
+                 report: dict, include_initial: bool = True) -> pathlib.Path:
+    """Write scaled fixed-point and float64 traces to `<name>_traces.npz`.
+
+    Index convention (recorded in `_meta`):
+    - Recurrence builds (`include_initial=True`): index 0 is the initial
+      register state `x[0]` and indices `1..steps` are the register values
+      after clocks `1..steps` (length `steps + 1`, aligned with SEL).
+    - `map` / `eval` builds (`include_initial=False`): indices `0..steps-1`
+      are the `steps` outputs (length `steps`).
+    """
+    w, f = d.width, d.frac
+    scale = float(1 << f)
+    arrays = {}
+    for rname, _, b in d.regs:
+        if rname not in trace:
+            continue
+        fixed = np.asarray(trace[rname], dtype=np.float64) / scale
+        flt = np.asarray(fl[rname], dtype=np.float64)
+        if include_initial:
+            b_fix = float(_mask(_q(b, f), w)) / scale
+            fixed = np.concatenate(([b_fix], fixed))
+            flt = np.concatenate(([float(b)], flt))
+        arrays[rname] = fixed
+        arrays[f"float.{rname}"] = flt
+    meta = {
+        "version": 1,
+        "name": report["name"],
+        "mode": report.get("mode", "pre-training"),
+        "format": f"Q{w - f}.{f}",
+        "width": w,
+        "fraction": f,
+        "steps": int(report["steps"]),
+        "includes_initial": bool(include_initial),
+        "clock_origin": 0 if include_initial else 1,
+        "registers": [rname for rname, _, _ in d.regs if rname in trace],
+        "status": "built",
+        "max_error_vs_sel": float(report["max_error_vs_sel"]),
+        "error_bound": float(report["error_bound"]),
+        "stalled": report.get("stalled", {}),
+        "growing": sorted(report.get("error_trend", {}).get("growing", ())),
+    }
+    arrays["_meta"] = np.asarray(json.dumps(meta))
+    path = out_dir / f"{report['name']}_traces.npz"
+    np.savez_compressed(path, **arrays)
+    return path
+
+
 def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
           data: dict) -> dict:
     """Compile one example. Returns the report dict."""
@@ -5376,7 +5424,9 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
                   "max_error_vs_float_by_register":
                       {k: float(v) for k, v in reg_errs.items()},
                   "constants_below_lsb": sorted(below_lsb),
-                  "solved_constants": solved, **shared}
+                  "solved_constants": solved, "traces": f"{name}_traces.npz",
+                  **shared}
+        write_traces(out_dir, d, trace, fl, report, include_initial=False)
         (out_dir / f"{name}_report.json").write_text(
             json.dumps(report, indent=1))
         return report
@@ -5462,7 +5512,9 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
                   "max_error_vs_float_by_register":
                       {k: float(v) for k, v in reg_errs.items()},
                   "constants_below_lsb": sorted(below_lsb),
-                  "solved_constants": solved, **shared}
+                  "solved_constants": solved, "traces": f"{name}_traces.npz",
+                  **shared}
+        write_traces(out_dir, d, trace, fl, report, include_initial=False)
         (out_dir / f"{name}_report.json").write_text(
             json.dumps(report, indent=1))
         return report
@@ -5551,5 +5603,7 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
     if not (err <= bound):
         raise Refuse(f"the RTL's '{reg0}' drifts {err:.3g} from SEL's own "
                      f"answer (bound {bound}); refusing the build")
+    report["traces"] = f"{name}_traces.npz"
+    write_traces(out_dir, d, trace, fl, report, include_initial=True)
     (out_dir / f"{name}_report.json").write_text(json.dumps(report, indent=1))
     return report
