@@ -60,6 +60,7 @@ long as it is clocked.
 | `data` | a file of samples to check the build on, beside the sidecar; `--data` names another |
 | `format` | the word: 16 bits, 12 of them after the point, so values from -8 to just under 8 in steps of 1/4096 |
 | `float_check` | the call SEL evaluates in float64, the register compared with it, and how far apart the two may be before the build is refused |
+| `enable` | optional: `true` gives the module an `en` input, and a step is taken only on a clock where it is high. This is how a filter sits behind a sample strobe that is slower than the clock ([`lowpass_en.json`](../examples/first/lowpass_en.json)) |
 | `formal.bounds` | optional: the range each stream promises to stay in, which is what the no-overflow proof is about |
 
 The data file is a JSON object with a list for every stream, here 201
@@ -118,6 +119,11 @@ its testbench in [owaveform](https://github.com/tjamescouch/owaveform) in a
 browser, with nothing to install: press RUN to see the waveforms. The
 sources travel in the part of the address after the `#`, which a browser
 does not send to the server.
+
+With `"enable": true` the testbench lowers `en` on about half the clocks
+and counts any output that moves in a gap as a mismatch, and the
+equivalence proof gains a case: while `en` is low every register keeps its
+value, the delay lines included.
 
 The checks are separate claims:
 

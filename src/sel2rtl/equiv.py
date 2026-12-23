@@ -297,7 +297,24 @@ def prove_emitter(name: str, verilog: str, d) -> dict:
             return (z.stdout.strip().splitlines()[-1] if z.stdout.strip()
                     else z.stderr[:200])
 
-        verdict = check(f"(not (|{top}_n rst| s))", eqs, rend.defs)
+        run = f"(not (|{top}_n rst| s))"
+        if d.enable:
+            # a step when en is high; with en low every register keeps its
+            # value, the delay lines included
+            held = [f"(= (|{top}_n {r}| sp) (|{top}_n {r}| s))" for r in
+                    [f"r_{n}" for n, _, _ in d.regs]
+                    + [f"d_{p_}_{j}" for p_, dd in d.sdelay.items()
+                       for j in range(1, dd + 1)]
+                    + [f"dr_{n}_{j}" for n, dd in d.rdelay.items()
+                       for j in range(1, dd + 1)]]
+            hverdict = check(f"(and {run} (not (|{top}_n en| s)))", held, [])
+            if hverdict != "unsat":
+                return {"name": name, "status": "FAILED" if hverdict == "sat"
+                        else "unknown",
+                        "verdict": f"{hverdict} (enable: some register does "
+                                   "not keep its value while en is low)"}
+            run = f"(and {run} (|{top}_n en| s))"
+        verdict = check(run, eqs, rend.defs)
         if verdict == "unsat":
             rverdict = check(f"(|{top}_n rst| s)", _reset_eqs(d, top), [])
             if rverdict != "unsat":
