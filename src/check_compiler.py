@@ -2170,6 +2170,90 @@ f(x) = y
           "its output but not its delay line, are each caught twice")
 
 
+def assumed_ranges(out):
+    """formal.assume: the range a helper's value stays in, promised by the
+    sidecar where intervals cannot find it. `1 + a (a - 1)` is at least
+    0.75; intervals say [-1, 3]. The proof is "proved, given"; in a small
+    word it is checked on every input the promise allows; the build's
+    samples are run against the promise; and a promise the bounds rule out,
+    or a name the build does not call, is refused."""
+    src = ("N = 59\nden(a) = 1 + a * (a - 1)\nf(x) = r\n"
+           "  where r[t: 0..N] = 0.0 * r[t-1] + x[t-1] / den(x[t-1])\n"
+           "        r[0] = 0\n")
+    path = out / "given.sel"
+    path.write_text(src)
+    rng = random.Random(1)
+    xs = samples(rng, 60, 0)
+
+    def go(assume=None, data=None, w=18, f=10, inv=None):
+        fb = {"bounds": {"x": [-1, 1]}}
+        if assume is not None:
+            fb["assume"] = assume
+        if inv is not None:
+            fb["invariant"] = inv
+        return formal.prove(path, {"name": "given", "function": "f",
+                                   "streams": ["x"],
+                                   "format": {"width": w, "fraction": f},
+                                   "formal": fb}, {}, data_example=data)
+
+    r = go()
+    assert r["status"] == "unprovable" and "[-1, 3]" in r["why"], r
+    r = go({"den": [0.75, 3]})
+    assert r["status"] == "proved" and r["assumed"] == {"den": [0.75, 3.0]}, r
+    assert r["claim"].startswith("given 'den' in [0.75, 3], which the sidecar "
+                                 "promises and nothing here proves"), r
+    assert "assumed_checked_on" not in r
+    r = go({"den": [0.75, 3]}, {"x": xs})
+    assert r["status"] == "proved" and r["assumed_checked_on"], r
+    # the samples are run against the promise: one of them breaks a tighter one
+    r = go({"den": [0.9, 3]}, {"x": xs})
+    assert r["status"] == "refused" and "samples break formal.assume" in r["why"]
+    def den_q(x, f):
+        a = sl._q(x, f)
+        return (1 << f) + ((a * (a - (1 << f))) >> f)
+
+    first = next(t for t, x in enumerate(xs) if den_q(x, 10) < sl._q(0.9, 10) + 1)
+    assert f"at sample {first}," in r["why"], (first, r)
+    r = go({"den": [5, 6]})
+    assert r["status"] == "unprovable" and "holds no value" in r["why"], r
+    r = go({"nope": [0.75, 3]})
+    assert r["status"] == "refused" and "those it calls: den" in r["why"], r
+    r = go({"den": [3, 0.75]})
+    assert r["status"] == "refused" and "two numbers in order" in r["why"], r
+    # with a declared box z3 is asked, and takes the promise as given
+    r = go({"den": [0.75, 3]}, inv={"r": [-2, 2]})
+    assert r["status"] == "proved" and "z3" in r["claim"] and r["assumed"], r
+    # [-1, 1] is true of the program, but the encoding only bounds the
+    # quotient by the promise, 1/0.75: neither proved nor broken
+    r = go({"den": [0.75, 3]}, inv={"r": [-1, 1]})
+    assert r["status"] == "unknown", r
+    r = go({"den": [0.75, 3]}, inv={"r": [-0.5, 0.5]})
+    assert r["status"] == "unprovable" and r["from_reset"], r
+
+    # an 8-bit word, 3 fraction bits: every input, in exact integers
+    w, f = 8, 3
+    r = go({"den": [0.75, 3]}, w=w, f=f)
+    assert r["status"] == "proved", r
+    lo, hi = r["invariant"]["r"]
+    lim = 1 << (w - 1)
+    kept = left = 0
+    for a in range(-(1 << f), (1 << f) + 1):
+        prod = (a * (a - (1 << f))) >> f
+        den = (1 << f) + prod
+        assert -lim <= a - (1 << f) < lim and -lim <= prod < lim
+        if not 6 <= den <= 24:          # outside the promise: not claimed
+            left += 1
+            continue
+        kept += 1
+        q = formal._tdiv(a << f, den)
+        assert -lim <= q < lim and lo <= q <= hi, (a, den, q)
+    assert kept > 10
+    print(f"an assumed range: a helper's promised range proves a division "
+          f"intervals cannot, says so, and holds on all {kept} inputs of a "
+          f"small word that keep the promise ({left} do not); samples that "
+          f"break it refuse the proof")
+
+
 def divisions(out):
     """No overflow, with a division by a signal in the graph. A quotient
     has a range when its divisor's range leaves zero out, and the proof
@@ -2300,6 +2384,7 @@ def main():
         clock_enable(out)
         trace_files(out)
         divisions(out)
+        assumed_ranges(out)
     print("\nthe compiler's rules hold on programs no example ships")
 
 

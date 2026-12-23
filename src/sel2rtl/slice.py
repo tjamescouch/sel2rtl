@@ -1252,6 +1252,9 @@ def _bind_where_defs(wdefs, inner: dict, ienv: dict, modc: dict, owner_name: str
             inner[wd.name] = ("val", arr)
 
 
+_NAMED_LOG = None       # while a design is read: (helper name, its Op)
+
+
 def _apply_callable(fn_desc, arg_exprs: list, ctx, where_of: str, ienv, modc,
                     already_lowered: bool = False):
     tag = fn_desc[0]
@@ -1265,7 +1268,10 @@ def _apply_callable(fn_desc, arg_exprs: list, ctx, where_of: str, ienv, modc,
                          f"one-expression helper is inlined (in the "
                          f"definition of '{where_of}')")
         c_desc = ("closure", tuple(d.params or ()), d.index, d.body, d.where, lex, d.name)
-        return _apply_callable(c_desc, arg_exprs, ctx, where_of, ienv, modc, already_lowered)
+        got = _apply_callable(c_desc, arg_exprs, ctx, where_of, ienv, modc, already_lowered)
+        if tag == "helper" and _NAMED_LOG is not None and isinstance(got, Op):
+            _NAMED_LOG.append((d.name, got))
+        return got
 
     if tag == "closure":
         _, params, index, body, wdefs, lex_ctx, cname = fn_desc
@@ -2565,6 +2571,11 @@ class Design:
     rdelay: dict               # flat reg name -> extra delays needed
     src: str
     enable: bool = False       # an `en` port: a step is taken only when high
+    # helper name -> the Op each call to it lowered to (scalar results only)
+    named: dict = dataclasses.field(default_factory=dict)
+    # id(Op) -> (lo, hi, helper name), in Q ticks: a range the sidecar's
+    # formal.assume promises; only the no-overflow proof reads it
+    assumed: dict = dataclasses.field(default_factory=dict)
 
 
 def _holds_one(d: Design) -> Design:
@@ -3827,7 +3838,16 @@ def read_eval_function(src: str, eval_spec, streams: list, consts: dict,
 
 def read_design(src: str, sidecar: dict) -> Design:
     """The op graph of a sidecar whose constants are all written in it."""
-    d = _read_design(src, sidecar)
+    global _NAMED_LOG
+    _NAMED_LOG = log = []
+    try:
+        d = _read_design(src, sidecar)
+    finally:
+        _NAMED_LOG = None
+    for hname, op in log:
+        seen = d.named.setdefault(hname, [])
+        if not any(op is o for o in seen):
+            seen.append(op)
     d.enable = _wants_enable(sidecar)
     return d
 

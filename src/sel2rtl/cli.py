@@ -104,13 +104,21 @@ def _simulate(name: str, out: pathlib.Path, steps: int) -> tuple:
                       "Icarus Verilog:\n  " + "\n  ".join(bad or lines[-5:]))
 
 
-def _overflow(sel_path, sidecar, consts) -> tuple:
+def _overflow(sel_path, sidecar, consts, data=None) -> tuple:
     from . import formal
-    r = formal.prove(sel_path, sidecar, consts)
+    r = formal.prove(sel_path, sidecar, consts, data_example=data)
     s = r["status"]
     if s == "proved":
+        given = ""
+        if r.get("assumed"):
+            given = ", given " + ", ".join(
+                f"'{h}' in [{a:g}, {b:g}]"
+                for h, (a, b) in sorted(r["assumed"].items())) + (
+                " (the sidecar's promise, not proved; it holds on this "
+                "build's samples)" if r.get("assumed_checked_on")
+                else " (the sidecar's promise, not proved)")
         return "proved", (f"no overflow: proved for every stream inside the "
-                          f"sidecar's bounds, of any length (headroom "
+                          f"sidecar's bounds, of any length{given} (headroom "
                           f"{r['headroom_bits']} bits)")
     if s == "no-contract":
         return "not checked", ("no overflow: not checked, the sidecar gives "
@@ -228,7 +236,8 @@ def build(args) -> int:
                   "the provers read constants only")
         else:
             consts.update(solved)
-            states["overflow"], line = _overflow(sel_path, sidecar, consts)
+            states["overflow"], line = _overflow(sel_path, sidecar, consts,
+                                                 data)
             print("  " + line)
             states["equivalence"], line, _ = _equivalence(
                 sel_path.read_text(), sidecar, consts, out)

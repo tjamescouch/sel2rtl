@@ -63,6 +63,7 @@ long as it is clocked.
 | `float_check` | the call SEL evaluates in float64, the register compared with it, and how far apart the two may be before the build is refused |
 | `enable` | optional: `true` gives the module an `en` input, and a step is taken only on a clock where it is high. This is how a filter sits behind a sample strobe that is slower than the clock ([`lowpass_en.json`](../examples/first/lowpass_en.json)) |
 | `formal.bounds` | optional: the range each stream promises to stay in, which is what the no-overflow proof is about |
+| `formal.assume` | optional: the range a helper function's value stays in, by the helper's name, for a proof that cannot work it out: `"assume": {"den": [0.75, 3]}`. The proof then reads "proved, given 'den' in [0.75, 3]". Nothing proves the promise; the build's own samples are run against it, and a sample that breaks it refuses the proof |
 
 The data file is a JSON object with a list for every stream, here 201
 values of `x`; a NumPy `.npz` with the same names works too. A stream of
