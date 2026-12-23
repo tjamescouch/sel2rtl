@@ -34,6 +34,7 @@ BUILDS = [
     ("ewma.json", "ewma.sel", "ewma"),
     ("bhedge.json", "bhedge.sel", "bhedge"),
     ("softmax.json", "softmax.sel", "softmax2"),
+    ("ratio.json", "ratio.sel", "ratio"),
     ("root.json", "root.sel", "root"),
     ("rms4.json", "rms4.sel", "rms4"),
     ("boxqp.json", "boxqp.sel", "boxqp4"),
@@ -47,7 +48,7 @@ BUILDS = [
 # contractions, and range-capped dual-ascent grid solvers prove; state
 # that can drift (a learner's weights, an integrator, a compounding
 # product) or that needs a non-linear invariant refuses by name
-EXPECT_PROVED = {"fir8", "ss2", "ewma", "root", "boxqp4",
+EXPECT_PROVED = {"fir8", "ss2", "ewma", "root", "ratio", "boxqp4",
                  "dcflow5", "dispatch14", "lmp5", "lmp14"}
 EXPECT_UNPROVABLE = {"lms4", "gd_learner", "pll_loop",
                      "kelly", "bhedge", "softmax2", "rms4"}
