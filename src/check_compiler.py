@@ -620,6 +620,45 @@ story(g) = tok
           f"{len(p.weights)} weights are in a ROM of their own")
 
 
+def series_depths(out):
+    """The report counts the most multiplies a signal passes through in one
+    clock, and says so in words from three up: the NURBS evaluator's 27
+    multiplies sit five deep (field notes, 2026-12-22). Programs here have
+    the depth they are written with; a register or a delay starts the
+    count again; a scheduled build, one operation a clock, reports none."""
+    rng = random.Random(6)
+    data = {"x": samples(rng, 40, 4)}
+
+    def depth(update, **more):
+        src = (f"N = 39\n\nf(x) = y\n  where y[t: 0..N] = {update}\n"
+               "        y[0] = 0\n")
+        rep = build(src, data, out, bound=0.05, **more)
+        return rep, rep.get("multiplies_in_series")
+
+    for update, want in (
+            ("0.5 * y[t-1] + x[t-1]", 1),
+            ("0.5 * y[t-1] + 0.25 * x[t-1] + 0.125 * x[t-2] + 0.5 * x[t-3]", 1),
+            ("0.5 * (0.5 * y[t-1] + x[t-1])", 2),
+            ("0.5 * (0.5 * (0.5 * y[t-1] + x[t-1]) + x[t-1])", 3),
+            ("0.5 * y[t-1] + x[t-1] * x[t-1] * x[t-1] * x[t-1] * x[t-1]", 4),
+            ("0.5 * y[t-1] + (x[t-1] * x[t-1]) * (x[t-2] * x[t-2])", 2),
+            ("0.0 * y[t-1] + x[t-1] + x[t-2]", 1)):
+        rep, got = depth(update)
+        assert got == want, (update, got, want)
+        assert ("series_note" in rep) == (want >= 3), (update, rep)
+        if want >= 3:
+            assert f"through {want} multiplies" in rep["series_note"]
+    rep, got = depth("0.5 * (0.5 * (0.5 * y[t-1] + x[t-1]) + x[t-1])",
+                     schedule={"multipliers": 1, "dividers": 1})
+    assert got is None and "series_note" not in rep and "schedule" in rep
+    # two registers, each one multiply deep: the count is of one clock
+    src = ("N = 39\n\nf(x) = y\n  where u[t: 0..N] = 0.5 * u[t-1] + x[t-1]\n"
+           "        y[t: 0..N] = 0.5 * y[t-1] + 0.25 * u[t-1]\n        u[0] = 0\n        y[0] = 0\n")
+    assert build(src, data, out, bound=0.05)["multiplies_in_series"] == 1
+    print("the longest path: a build reports the most multiplies in series "
+          "in one clock, in words from three up, and a scheduled build none")
+
+
 def deep_memory(out):
     """docs/storyteller.md, step 3: a word of a schedule's memory is used
     again once the last operation that reads it has, and the memory may be
@@ -2241,6 +2280,7 @@ def main():
         table_port(out)
         one_position(out)
         story(out)
+        series_depths(out)
         deep_memory(out)
         schedules(random.Random(20261220), out)
         arithmetic(out)

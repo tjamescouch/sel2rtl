@@ -113,7 +113,10 @@ a function is not drafted.
 `r_y`, each a signed 16-bit word. `out/lowpass_tb.v` is a testbench with
 the samples and the expected word at every step written into it, so any
 Verilog simulator can repeat the check. `out/lowpass_report.json` holds
-the numbers printed, and what each check said under `checks`.
+the numbers printed, and what each check said under `checks`. It also
+counts, under `multiplies_in_series`, the most multiplies a signal passes
+through in one clock, which is what limits the clock; from three up the
+command prints a note that a `schedule` in the sidecar would do one a clock.
 `out/lowpass_traces.npz` holds the run itself, for plotting: each register
 as real numbers under its name, the float run under `float.<name>`, and a
 `_meta` entry that says how the entries line up with SEL. Entry 0 is the

@@ -204,7 +204,12 @@ def build(args) -> int:
     if err is not None:
         print(f"  against SEL's own float answer: off by at most {err:.3g} "
               f"(the sidecar allows {rep['error_bound']})")
-    print(f"  multipliers or tables: {rep['multipliers_or_tables']}")
+    series = rep.get("multiplies_in_series")
+    print(f"  multipliers or tables: {rep['multipliers_or_tables']}"
+          + (f", at most {series} in series in one clock"
+             if series and series > 1 else ""))
+    if rep.get("series_note"):
+        print(f"  note: {rep['series_note']}")
     wrote = [f"{name}.v", f"{name}_tb.v", f"{name}_report.json"]
     if rep.get("traces"):
         wrote.append(rep["traces"])
