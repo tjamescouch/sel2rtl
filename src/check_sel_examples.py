@@ -550,7 +550,7 @@ def build_specs() -> dict[str, tuple[dict, dict]]:
         "name": "ex_grpo",
         "constants": {
             "C": 3, "K": 4, "G": 4, "e": 0.2, "b": 0.05,
-            "cs": [0.0, 1.0, 2.0],
+            "cs": [0, 1, 2],
             "r": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
             "W0": rng.normal(0, 0.4, (3, 4)).round(4).tolist(),
         },
@@ -1228,7 +1228,7 @@ def build_specs() -> dict[str, tuple[dict, dict]]:
         "name": "ex_zoo_pg",
         "constants": {
             "zoo_C": 4, "zoo_K": 4,
-            "zoo_cs": [0.0, 1.0, 2.0, 3.0],
+            "zoo_cs": [0, 1, 2, 3],
             "zoo_r": np.asarray(zoo_npz["zoo_r"])[:4, :4].round(4).tolist(),
             "zoo_W0": np.asarray(zoo_npz["zoo_W0"])[:4, :4].round(4).tolist(),
         },
@@ -1244,12 +1244,12 @@ def build_specs() -> dict[str, tuple[dict, dict]]:
         "name": "ex_zoo_pref",
         "constants": {
             "zoo_C": 4, "zoo_K": 4,
-            "zoo_cs": [0.0, 1.0, 2.0, 3.0],
+            "zoo_cs": [0, 1, 2, 3],
             "zoo_r": np.asarray(zoo_npz["zoo_r"])[:4, :4].round(4).tolist(),
             "zoo_W0": np.asarray(zoo_npz["zoo_W0"])[:4, :4].round(4).tolist(),
-            "zoo_pc": [0.0, 1.0, 2.0, 3.0, 0.0, 1.0],
-            "zoo_pw": [0.0, 1.0, 2.0, 3.0, 1.0, 2.0],
-            "zoo_pl": [1.0, 2.0, 3.0, 0.0, 2.0, 3.0],
+            "zoo_pc": [0, 1, 2, 3, 0, 1],
+            "zoo_pw": [0, 1, 2, 3, 1, 2],
+            "zoo_pl": [1, 2, 3, 0, 2, 3],
         },
         "solve": {"target": "dpo", "via": "lbfgs(8)", "bind": "*", "allow_partial": True},
         "eval": {"expr": "[score(W), klref(W)]", "output": "y"},
@@ -1287,6 +1287,17 @@ def build_specs() -> dict[str, tuple[dict, dict]]:
         "format": {"width": 32, "fraction": 16},
         "float_check": {"call": "step(Qt w0 Q, G(nu))", "max_error": 0.01},
     }, {})
+
+    # nurbs/nurbs.sel: one cubic B-spline basis function of the file's knot
+    # vector U (Cox-de Boor, four levels of the file's own N0..N3), at a
+    # stream of parameter values that crosses three knot spans
+    specs["nurbs/nurbs.sel"] = ({
+        "name": "ex_nurbs",
+        "eval": {"expr": "N3(U, 2, t)", "output": "b"},
+        "streams": ["t"],
+        "format": {"width": 32, "fraction": 16},
+        "float_check": {"call": "N3(U, 2, t)", "max_error": 0.001},
+    }, {"t": [0.05, 0.2, 0.3, 0.45, 0.6, 0.75, 0.9]})
 
     return specs
 
