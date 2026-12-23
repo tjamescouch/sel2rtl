@@ -72,6 +72,12 @@
   "refusal/integer-unknown": {
    "f": "refused: sel: cannot select over values of type TBase(name='Z', shape=None)"
   },
+  "refusal/real-subscript": {
+   "a": "refused: sel: v[u[k]]: a subscript must be a whole number, and u[k] is real; write f",
+   "b": "refused: sel: v[2.5]: a subscript must be a whole number, and 2.5 is real; write flo",
+   "c": "refused: sel: v[4 / 2]: a subscript must be a whole number, and 4 / 2 is real; write",
+   "d": "refused: sel: v[floor(k / 2) + 0.5]: a subscript must be a whole number, and floor(k"
+  },
   "refusal/recurrence-without-a-base": {
    "y": "refused: 'x[-1]' is read, and 'x' is defined for t in 0..3: a recurrence needs "
   },
@@ -282,6 +288,16 @@
    "g": "builds",
    "s": "builds"
   },
+  "values/integer-powers": {
+   "a": "builds",
+   "b": "builds",
+   "c": "builds",
+   "d": "refused: the constant 1.1805916207174113e+21 in the equations does not fit Q24.",
+   "e": "builds",
+   "g": "builds",
+   "h": "builds",
+   "m": "refused: the constant 2251799813685248.0 in the equations does not fit Q24.24; "
+  },
   "values/integrals": {
    "a": "builds",
    "b": "builds",
@@ -416,6 +432,13 @@
    "row": "builds",
    "elem": "builds",
    "lin": "builds"
+  },
+  "values/whole-subscripts": {
+   "a": "builds",
+   "b": "builds",
+   "c": "builds",
+   "d": "builds",
+   "e": "builds"
   }
  }
 }
