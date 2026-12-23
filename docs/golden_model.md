@@ -81,6 +81,11 @@ The command writes three kinds of file before it simulates anything:
   ready for `$readmemh`.
 - `NAME_want_REGISTER.hex`, the reference's word at every step.
 
+`--link` prints an address that opens the module and the testbench in
+owaveform in a browser, for a colleague with no simulator. The module's
+source is in that address, after the `#`; a browser does not send that part
+to the server, but anyone given the address can read the source.
+
 `NAME_golden.json` records the ports, the tolerance, the verdict and the
 worst difference. Exit status: 0 the module agreed, or the comparison
 could not run and the line says so; 1 it did not agree or was not

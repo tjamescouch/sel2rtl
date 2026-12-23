@@ -105,6 +105,12 @@ the samples and the expected word at every step written into it, so any
 Verilog simulator can repeat the check. `out/lowpass_report.json` holds
 the numbers printed, and what each check said under `checks`.
 
+Add `--link` and the command prints an address that opens the module and
+its testbench in [owaveform](https://github.com/tjamescouch/owaveform) in a
+browser, with nothing to install: press RUN to see the waveforms. The
+sources travel in the part of the address after the `#`, which a browser
+does not send to the server.
+
 The checks are separate claims:
 
 - **Against SEL's float answer.** The integer arithmetic of the build was

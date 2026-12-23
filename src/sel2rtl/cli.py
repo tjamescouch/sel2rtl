@@ -32,6 +32,17 @@ import tempfile
 import numpy as np
 
 
+def _show_link(what: str, files: list) -> None:
+    from . import link
+    url = link.link([pathlib.Path(x).read_text() for x in files])
+    if len(url) > link.LONGEST:
+        print(f"  no link: {what} make an address of {len(url)} characters, "
+              f"more than the {link.LONGEST} a browser can be trusted with")
+        return
+    print(f"  open {what} in owaveform and press RUN (the sources are in "
+          f"the address, after the #, and are not sent anywhere):\n  {url}")
+
+
 def _version(cmd: list) -> str:
     try:
         r = subprocess.run(cmd, capture_output=True, text=True)
@@ -220,6 +231,9 @@ def build(args) -> int:
         full["checks"] = states
         rep_path.write_text(json.dumps(full, indent=1))
 
+    if args.link:
+        _show_link("the module and its testbench",
+                   [out / f"{name}.v", out / f"{name}_tb.v"])
     if "failed" in states.values():
         return 1
     if args.strict and any(s not in ("passed", "proved") for s in states.values()):
@@ -360,6 +374,8 @@ def golden(args) -> int:
                     if ln.startswith("MISMATCH"):
                         print("    " + ln)
                 code = 1
+    if args.link:
+        _show_link(f"{args.top} and the testbench", [*duts, tb])
     (out / f"{name}_golden.json").write_text(json.dumps(
         {"name": name, "width": w, "fraction": f, "steps": steps,
          "reference_max_error_vs_sel": rep["max_error_vs_sel"],
@@ -603,6 +619,9 @@ def main(argv=None) -> int:
     b.add_argument("--strict", action="store_true",
                    help="exit 3 when a check did not run or a proof did not "
                         "prove")
+    b.add_argument("--link", action="store_true",
+                   help="print an address that opens the module and its "
+                        "testbench in owaveform, in a browser")
     b.set_defaults(run=build)
     i = sub.add_parser(
         "init", help="draft a sidecar from a program and its data",
@@ -663,6 +682,9 @@ def main(argv=None) -> int:
     g.add_argument("--out", default="out", help="where to write (default: out)")
     g.add_argument("--strict", action="store_true",
                    help="exit 3 when the comparison could not run")
+    g.add_argument("--link", action="store_true",
+                   help="print an address that opens the module and the "
+                        "testbench in owaveform, in a browser")
     g.set_defaults(run=golden)
     args = ap.parse_args(argv)
     return args.run(args)
