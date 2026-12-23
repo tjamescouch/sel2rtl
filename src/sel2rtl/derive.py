@@ -33,6 +33,7 @@ the divider it costs is slice's own), `relu`, `xent`, a matrix unknown
 applied to a vector, and the symmetric form `u . (P u)`. Anything else that
 holds an unknown is refused by name, never dropped.
 """
+import dataclasses
 import re
 
 import sel.nodes as N
@@ -956,7 +957,9 @@ def _derive_dual_ascent(d, pick, mean, via, stream_names: list, steps: int,
     return "\n".join(lines) + "\n"
 
 
-def _parse_top_selection(selection: str):
+def _parse_top_selection(selection: str, plain_ok: bool = False):
+    """plain_ok: with no stream to average over, an objective may be written
+    without `E (...)`; it is read as if it had one."""
     try:
         stmts = parse(re.sub(r"\bE\b(?!\s*\[)", "E[zzsample ~ zzstream]",
                              selection))
@@ -964,11 +967,19 @@ def _parse_top_selection(selection: str):
         raise Refuse(f"SEL cannot read the selection: {e}") from None
     sels = [d for d in stmts if isinstance(d, N.Def)
             and isinstance(d.body, N.Binder) and d.body.kind == "argmin"]
-    if len(sels) != 1 or not isinstance(sels[0].body.body, N.Binder) \
-            or sels[0].body.body.kind != "E":
+    if len(sels) != 1:
         raise Refuse("no selection of the form `name = @[...] E (...)` "
                      "found")
     d, pick, mean = sels[0], sels[0].body, sels[0].body.body
+    if not isinstance(mean, N.Binder) or mean.kind != "E":
+        if not plain_ok:
+            raise Refuse(
+                f"'{d.name}' has no `E (...)`. Over streams the objective "
+                "is the mean of a loss on each sample, written "
+                f"`{d.name} = @[...] E (...)`; only an objective that "
+                "reads no stream may leave it out")
+        shell = parse("zz = @[zzq: R] E[zzsample ~ zzstream] (0)")[0].body.body
+        mean = dataclasses.replace(shell, body=mean)
     if d.params is not None or d.index is not None or d.where:
         raise Refuse(f"'{d.name}' has parameters, an index or a "
                      "where-block, which the deriver does not read")
@@ -998,9 +1009,9 @@ def _parse_top_selection(selection: str):
     return d, pick, mean, vias[0]
 
 
-def _read_selection(selection, consts=None):
+def _read_selection(selection, consts=None, plain_ok=False):
     """(objective, solver_kind, step_size, [(unknown, shape)], {unknown: start}, boxes)."""
-    d, pick, mean, via = _parse_top_selection(selection)
+    d, pick, mean, via = _parse_top_selection(selection, plain_ok)
     solver_kind = via.solver.fn.id
     if len(via.solver.args) != 1 \
             or _fold(via.solver.args[0], {}, {}, {}) is None:
@@ -1182,6 +1193,9 @@ def derive_sgd(selection: str, stream_names: list, steps: int,
     """Turn an objective (+ optional constraints) + solver line
     (`sgd`, `pgd`, `exact` or `dual_ascent`) into the update recurrence as SEL.
 
+    With no stream there is nothing to average over, and the objective
+    may be written without `E (...)`: `f = @[x: R, y: R] (1 - x)^2 + ...`.
+
     The derived function returns its first unknown. With
     `output=(name, expression)` it returns the expression instead, a number
     worked out at each step from the unknowns and samples of the step
@@ -1190,7 +1204,9 @@ def derive_sgd(selection: str, stream_names: list, steps: int,
     `cap C` holds a balance's price to [-C, C]: the price of an equality can
     take either sign. Where it is known not to fall below some value, say so
     with price_floor; nothing here checks it."""
-    d_top, pick_top, mean_top, via_top = _parse_top_selection(selection)
+    plain_ok = not stream_names
+    d_top, pick_top, mean_top, via_top = _parse_top_selection(selection,
+                                                              plain_ok)
     if via_top.solver == N.Name("exact"):
         if init or price_floor is not None:
             raise Refuse("`exact` takes no start and no price floor")
@@ -1208,7 +1224,7 @@ def derive_sgd(selection: str, stream_names: list, steps: int,
         raise Refuse("price_floor is for dual_ascent, which has a price")
 
     expr, solver_kind, step, unknowns, start, boxes = _read_selection(
-        selection, consts=constants)
+        selection, consts=constants, plain_ok=plain_ok)
     for u, v in (init or {}).items():
         if u in start:
             raise Refuse(f"'{u}' is started twice, by the solver line and "

@@ -928,6 +928,40 @@ def gradients():
 
 
 # -------------------------------------- complete primitives, proofs & AD
+def plain_objectives(out):
+    """An objective that reads no stream has nothing to average over, and
+    may be written without `E (...)`: Rosenbrock's valley, descended on the
+    chip with no input but the clock (field notes, 2026-12-22)."""
+    plain = "rosen = @[x: R, y: R] (1 - x)^2 + 10 (y - x^2)^2\nrosen via sgd(0.005)"
+    meant = plain.replace("] (1 - x)^2 + 10 (y - x^2)^2", "] E ((1 - x)^2 + 10 (y - x^2)^2)")
+    src = derive.derive_sgd(plain, [], 400, "descend")
+    assert src == derive.derive_sgd(meant, [], 400, "descend")
+    path = out / "rosen.sel"
+    path.write_text(src)
+    rep = sl.build(path, {"name": "rosen", "function": "descend", "streams": [],
+                          "steps": 400, "format": {"width": 24, "fraction": 16},
+                          "float_check": {"call": "descend()", "register": "x",
+                                          "max_error": 0.01}}, out, {})
+    assert rep["registers"] == ["x", "y"] and rep["steps"] == 400, rep
+    tools.icarus("rosen", out)
+    # the same descent, written out here
+    x = y = 0.0
+    for _ in range(400):
+        gx = -2 * (1 - x) - 40 * x * (y - x * x)
+        gy = 20 * (y - x * x)
+        x, y = x - 0.005 * gx, y - 0.005 * gy
+    d = sl.read_function(src, "descend", [], {}, 24, 16, "rosen")
+    got = sl.reference_run(d, {}, 400)
+    ex, ey = got["x"][-1] / 65536 - x, got["y"][-1] / 65536 - y
+    assert 0.3 < x < 1 and abs(ex) < 0.01 and abs(ey) < 0.01, (x, y, ex, ey)
+    refused(lambda: derive.derive_sgd("f = @[w: R] (w * x - 1)^2\nf via sgd(0.1)",
+                                      ["x"], 50, "g"),
+            "'f' has no `E (...)`", "reads no stream")
+    print(f"an objective with no stream: derived without E, built with no "
+          f"input, and after 400 clocks within {max(abs(ex), abs(ey)):.1g} "
+          f"of the descent written out ({x:.3f}, {y:.3f})")
+
+
 def complete_primitives_and_ad(out):
     from sel2rtl import equiv, formal
 
@@ -1753,6 +1787,7 @@ def main():
         own_names(out)
         recurrences_without_bases(out)
         gradients()
+        plain_objectives(out)
         complete_primitives_and_ad(out)
         stalls(out)
         trends(out)
