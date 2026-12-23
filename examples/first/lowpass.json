@@ -1,0 +1,9 @@
+{
+ "name": "lowpass",
+ "function": "lowpass",
+ "streams": ["x"],
+ "data": "lowpass_data.json",
+ "format": {"width": 16, "fraction": 12},
+ "float_check": {"call": "lowpass(x)", "register": "y", "max_error": 0.002},
+ "formal": {"bounds": {"x": [-1.0, 1.0]}}
+}

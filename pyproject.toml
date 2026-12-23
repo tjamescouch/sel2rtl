@@ -11,6 +11,9 @@ requires-python = ">=3.10"
 license = "MIT"
 dependencies = ["selection-calculus>=1.4", "z3-solver"]
 
+[project.scripts]
+sel2rtl = "sel2rtl.cli:main"
+
 [project.urls]
 Homepage = "https://github.com/tjamescouch/sel2rtl"
 Examples = "https://github.com/tjamescouch/sel2rtl/blob/main/examples/slice/README.md"
