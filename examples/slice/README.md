@@ -79,6 +79,31 @@ against `math.isqrt`, and both builds are proved by yosys/z3.
 SEL. Inputs of a few LSBs lose their energy to rounding, so a stream that
 has them drifts past the bound and is refused; so is a negative argument.
 
+## A register that stops short
+
+A fixed-point learner stops when its update falls below one LSB, and the
+float run of the same graph does not. With a loose `max_error` the build
+passes and the hardware sits short of the answer. The build now says so: a
+register that stopped changing while the float run went on to travel two
+LSBs or more is listed in the report under `stalled`, with the clock of its
+last change, and a `note:` line names it. Rosenbrock by gradient descent at
+step 0.008 freezes at clock 1786 of 4000 in Q8.16 and at 3545 in Q8.24
+(`check_compiler.py`, `stalls`). It is a note, not a refusal: the bound is
+still what decides the build.
+
+## An error that is still growing
+
+`max_error_vs_float` is one number for the whole run, and a gap that widens
+with every clock looks the same in it as one that is bounded. The report
+also carries `error_trend`: the largest gap between each register and the
+float run of the same graph in each quarter of the run, and under `growing`
+the registers whose gap never shrinks from one quarter to the next and ends
+more than twice where it began and more than four LSBs. Those get a `note:`
+line: the error reported holds for a run of that length. The shipped
+learners `lms4` and `kelly` are named, at 5 and 28 LSBs. An integrator of a constant that
+is not a fixed-point number is the plain case (`check_compiler.py`,
+`trends`): its four numbers are in the ratio 1 : 2 : 3 : 4.
+
 ## Attention compiles from source: a map over positions
 
 `attn4.sel` is causal attention -- `y[i] = xs[i] + E[j ~ %[j; sqrt(dk)]

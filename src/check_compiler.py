@@ -1453,6 +1453,102 @@ def where_blocks(out):
           "three builds match SEL and run bit-exact")
 
 
+def stalls(out):
+    """A register whose update falls below one LSB stops while the float run
+    goes on. The build passed its bound and said nothing (field notes,
+    2026-12-22, Rosenbrock): now the report names the register and the clock."""
+    def go(src, fn, n, w, f, bound=0.05):
+        path = out / "stall.sel"
+        path.write_text(src)
+        sc = {"name": "stall", "function": fn, "streams": ["d"],
+              "format": {"width": w, "fraction": f},
+              "float_check": {"call": f"{fn}(d)", "register": "x",
+                              "max_error": bound}}
+        return sl.build(path, sc, out, {"d": [0.0] * n})
+
+    rosen = """N = 4000
+
+rosen(d) = x
+  where x[t: 0..N] = x[t-1] - 0.008 * (0.0 * d[t-1] - 2 * (1 - x[t-1]) - 40 * x[t-1] * (y[t-1] - x[t-1] * x[t-1]))
+        y[t: 0..N] = y[t-1] - 0.008 * (0.0 * d[t-1] + 20 * (y[t-1] - x[t-1] * x[t-1]))
+        x[0] = -1
+        y[0] = 1
+"""
+    rep = go(rosen, "rosen", 4000, 24, 16)
+    st = rep["stalled"]
+    assert set(st) == {"x", "y"}, st
+    assert 1500 < st["x"]["last_change_clock"] < 2100, st
+    assert st["x"]["float_moved_after_lsb"] > 50, st
+    wide = go(rosen, "rosen", 4000, 32, 24)["stalled"]
+    assert wide["x"]["last_change_clock"] > st["x"]["last_change_clock"], wide
+    # a register that reaches its fixed point with the float run is not named:
+    # x -> 1 by halving the gap, which both runs finish
+    settle = """N = 200
+
+settle(d) = x
+  where x[t: 0..N] = x[t-1] + 0.5 * (1 - x[t-1]) + 0.0 * d[t-1]
+        x[0] = 0
+"""
+    assert "stalled" not in go(settle, "settle", 200, 24, 16), "settled is not stalled"
+    # the rule itself, on traces written by hand
+    lsb = 1.0 / (1 << 16)
+    moving = {"r": [5, 5, 5, 5]}
+    assert sl.stalled_registers(moving, {"r": [0.0, lsb, 2 * lsb, 3 * lsb]}, 16) \
+        == {"r": {"last_change_clock": 0, "clocks": 4,
+                  "float_moved_after": 3 * lsb, "float_moved_after_lsb": 3.0}}
+    assert sl.stalled_registers(moving, {"r": [0.0, lsb, lsb, 1.5 * lsb]}, 16) == {}
+    assert sl.stalled_registers({"r": [5, 5, 5, 6]}, {"r": [0.0, 1.0, 2.0, 3.0]}, 16) == {}
+    assert sl.stalled_registers(moving, {"r": [0.0, float("nan"), 0.0, 0.0]}, 16) == {}
+    print("stalls: a register frozen below one LSB while the float run moves is named, "
+          "with its clock; a settled one is not")
+
+
+def trends(out):
+    """One maximum hides a gap that is still widening when the run ends
+    (field notes, 2026-12-22, the softmax learner). The report gives the gap
+    by quarter of the run and names the registers where it grows."""
+    def go(src, fn, n, data):
+        path = out / "trend.sel"
+        path.write_text(src)
+        sc = {"name": "trend", "function": fn, "streams": ["d"],
+              "format": {"width": 24, "fraction": 12},
+              "float_check": {"call": f"{fn}(d)", "register": "x",
+                              "max_error": 0.5}}
+        return sl.build(path, sc, out, {"d": data})
+
+    # 0.3 is not a Q12.12 number: every clock adds the same rounding error
+    ramp = """N = 400
+
+ramp(d) = x
+  where x[t: 0..N] = x[t-1] + 0.3 * d[t-1]
+        x[0] = 0
+"""
+    tr = go(ramp, "ramp", 400, [1.0] * 400)["error_trend"]
+    qs = tr["max_error_vs_float_by_quarter"]["x"]
+    assert tr["growing"] == ["x"], tr
+    assert qs[0] < qs[1] < qs[2] < qs[3], qs
+    assert abs(qs[3] / qs[0] - 4) < 0.1, qs       # linear: 100, 200, 300, 400
+    # a leak forgets its rounding errors: the gap is bounded
+    leak = """N = 400
+
+leak(d) = x
+  where x[t: 0..N] = 0.5 * x[t-1] + 0.3 * d[t-1]
+        x[0] = 0
+"""
+    tr = go(leak, "leak", 400, [1.0] * 400)["error_trend"]
+    assert tr["growing"] == [], tr
+    assert len(tr["max_error_vs_float_by_quarter"]["x"]) == 4
+    lsb = 1.0 / (1 << 12)
+    flat = {"r": [0] * 8}
+    assert sl.error_trend(flat, {"r": [0.0] * 6 + [5 * lsb] * 2}, 12)["growing"] == ["r"]
+    assert sl.error_trend(flat, {"r": [0.0] * 6 + [3 * lsb] * 2}, 12)["growing"] == []
+    assert sl.error_trend(flat, {"r": [3 * lsb] * 6 + [5 * lsb] * 2}, 12)["growing"] == []
+    dip = [0.0, 0.0, 2 * lsb, 2 * lsb, lsb, lsb, 5 * lsb, 5 * lsb]
+    assert sl.error_trend(flat, {"r": dip}, 12)["growing"] == []
+    assert sl.error_trend({"r": [0] * 7}, {"r": [1.0] * 7}, 12) \
+        == {"max_error_vs_float_by_quarter": {}, "growing": []}
+    print("trends: the gap to the float run is reported by quarter; an accumulating "
+          "rounding error is named as growing, a bounded one is not")
 def shifted_indices(out):
     """The range of a bare index follows SEL's rule (sel.values.Probe): x[i+k]
     on an array of length n needs 0 <= i + k < n. slice used to read plain
@@ -1538,6 +1634,8 @@ def main():
         recurrences_without_bases(out)
         gradients()
         complete_primitives_and_ad(out)
+        stalls(out)
+        trends(out)
         shifted_indices(out)
     print("\nthe compiler's rules hold on programs no example ships")
 
