@@ -39,6 +39,8 @@ jobs:
           python -m venv /tmp/fresh
           /tmp/fresh/bin/pip install dist/*.whl
           cd /tmp && /tmp/fresh/bin/python -c 'import sel2rtl'
+          cd /tmp && /tmp/fresh/bin/sel2rtl build --help > /dev/null
+          cd /tmp && /tmp/fresh/bin/sel2rtl golden --help > /dev/null
       - uses: actions/upload-artifact@v4
         with:
           name: dist
