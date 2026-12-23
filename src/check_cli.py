@@ -180,6 +180,36 @@ def init(td, full):
           "with a solve block")
 
 
+def links(td):
+    """--link: the address hosted owaveform reads its sources from. The
+    compression is held to values the lz-string library gives."""
+    import hashlib
+
+    from sel2rtl import link
+    assert link.compress_uri("a") == "IZA"
+    assert (link.compress_uri("hello hello hello \u00e9 \u2713 \U0001F600 hello")
+            == "BYUwNmD2AEoTcrQJfUMjk1C8G4AD3bikA")
+    x, s = 12345, []
+    for _ in range(30000):
+        x = (x * 1103515245 + 12345) % (1 << 31)
+        s.append("module \n01ab\u00e9\u2713"[(x >> 16) % 14])
+    assert (hashlib.sha256(link.compress_uri("".join(s)).encode()).hexdigest()
+            == "c7cdaffc41e56494436900b58ebc1a62ed3f83d22b1c193d588ff6c27df839d0")
+    code, text = run("build", FIRST / "lowpass.sel", "--out", td / "lk", "--link")
+    assert code == 0, text
+    url = next(ln.strip() for ln in text.splitlines() if "#src=" in ln)
+    both = ((td / "lk" / "lowpass.v").read_text() + "\n"
+            + (td / "lk" / "lowpass_tb.v").read_text())
+    assert url == link.PAGE + "#src=" + link.compress_uri(both), url[:80]
+    assert set(url.split("#src=")[1]) <= set(link._URI), "not URL-safe"
+    code, text = run("golden", FIRST / "lowpass.sel", "--dut",
+                     td / "lk" / "lowpass.v", "--top", "lowpass",
+                     "--out", td / "lk", "--link")
+    assert "#src=" in text, text
+    print(f"--link: the compression is lz-string's on three texts; a build's "
+          f"address is {len(url)} characters")
+
+
 def main():
     have_icarus = tools.need("iverilog", "the command's simulation line") is not None
     have_yosys = tools.need("yosys", "the command's equivalence line") is not None
@@ -286,6 +316,7 @@ def main():
 
         golden(td, good, have_icarus)
         init(td, have_icarus and have_yosys)
+        links(td)
 
     tools.closing("the command line: all checks pass")
 
