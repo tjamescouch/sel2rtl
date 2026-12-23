@@ -1172,6 +1172,59 @@ def plain_objectives(out):
           f"of the descent written out ({x:.3f}, {y:.3f})")
 
 
+def several_unknowns(out):
+    """A selection with several unknowns, each one number, derives to a
+    function that returns them all: calling it from SEL gives every
+    trajectory, and the build is checked against SEL on whichever register
+    the sidecar names (field notes, 2026-12-22). With a vector among them
+    the function returns the first, as before."""
+    import sel
+    sel_text = ("fit = @[w: R, b: R] E ((w * x + b - y)^2)\n"
+                "fit via sgd(0.05)")
+    src = derive.derive_sgd(sel_text, ["x", "y"], 300, "learn")
+    assert "\nlearn(x, y) = [w, b]\n" in src, src
+    rng = random.Random(4)
+    xs = samples(rng, 300, 0)
+    ys = [round(0.75 * v - 0.4 + rng.uniform(-0.01, 0.01), 4) for v in xs]
+    w = b = 0.0
+    ws, bs = [], []
+    for xv, yv in zip(xs, ys):
+        r = w * xv + b - yv
+        w, b = w - 0.1 * r * xv, b - 0.1 * r
+        ws.append(w)
+        bs.append(b)
+    assert abs(w - 0.75) < 0.05 and abs(b + 0.4) < 0.05, (w, b)
+    path = out / "line.sel"
+    path.write_text(src)
+    ans = np.asarray(sel.Program(src, data={"x": xs, "y": ys}).eval("learn(x, y)"),
+                     dtype=float)
+    assert ans.shape == (2, 300)
+    assert float(np.max(np.abs(ans[0][1:] - ws[:-1]))) < 1e-9
+    assert float(np.max(np.abs(ans[1][1:] - bs[:-1]))) < 1e-9
+    errs = {}
+    for reg in ("w", "b"):
+        rep = sl.build(path, {"name": "line", "function": "learn",
+                              "streams": ["x", "y"],
+                              "format": {"width": 24, "fraction": 16},
+                              "float_check": {"call": "learn(x, y)",
+                                              "register": reg,
+                                              "max_error": 0.005}},
+                       out, {"x": xs, "y": ys})
+        errs[reg] = rep["max_error_vs_sel"]
+        assert 0 < errs[reg] < 0.005 and rep["registers"] == ["w", "b"], rep
+    tools.icarus("line", out)
+    assert errs["w"] != errs["b"]
+    mixed = derive.derive_sgd("fit = @[v: [2], b: R] E ((v . x + b - y)^2)\n"
+                              "fit via sgd(0.05)", ["x", "y"], 50, "learn")
+    assert "\nlearn(x, y) = v\n" in mixed, mixed
+    one = derive.derive_sgd("fit = @[w: R] E ((w * x - y)^2)\nfit via sgd(0.05)",
+                            ["x", "y"], 50, "learn")
+    assert "\nlearn(x, y) = w\n" in one, one
+    print(f"several unknowns: a slope and an intercept are both returned, "
+          f"both are the descent written out, and the build holds each "
+          f"within {max(errs.values()):.1g} of SEL")
+
+
 def complete_primitives_and_ad(out):
     from sel2rtl import equiv, formal
 
@@ -2091,6 +2144,7 @@ def main():
         recurrences_without_bases(out)
         gradients()
         plain_objectives(out)
+        several_unknowns(out)
         complete_primitives_and_ad(out)
         stalls(out)
         trends(out)
