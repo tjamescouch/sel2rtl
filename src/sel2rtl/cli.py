@@ -133,9 +133,8 @@ def _equivalence(src, sidecar, consts, out) -> tuple:
     return "unknown", f"{what}: unknown. {r.get('verdict', r.get('why', ''))}", r
 
 
-def build(args) -> int:
-    from . import slice as sl
-
+def _inputs(args) -> tuple:
+    """The program's path, its sidecar and its data, or a plain exit."""
     sel_path = pathlib.Path(args.program)
     if not sel_path.is_file():
         raise SystemExit(f"{sel_path}: no such program")
@@ -161,6 +160,13 @@ def build(args) -> int:
             f"data {'file ' + str(data_path) if data_path else '(none given)'}"
             " has no such entry: a build is checked on real samples, so "
             "give them with --data")
+    return sel_path, sidecar, data
+
+
+def build(args) -> int:
+    from . import slice as sl
+
+    sel_path, sidecar, data = _inputs(args)
     out = pathlib.Path(args.out)
     name = sidecar["name"]
     w, f = int(sidecar["format"]["width"]), int(sidecar["format"]["fraction"])
@@ -218,6 +224,143 @@ def build(args) -> int:
     return 0
 
 
+def _hex(v: int, w: int) -> str:
+    return format(v & ((1 << w) - 1), f"0{-(-w // 4)}x")
+
+
+def golden(args) -> int:
+    """Hold a module written elsewhere to the program's answer."""
+    from . import slice as sl
+
+    sel_path, sidecar, data = _inputs(args)
+    out = pathlib.Path(args.out)
+    name = sidecar["name"]
+    w, f = int(sidecar["format"]["width"]), int(sidecar["format"]["fraction"])
+    duts = [pathlib.Path(x) for x in args.dut]
+    for x in duts:
+        if not x.is_file():
+            raise SystemExit(f"{x}: no such Verilog file")
+    if "schedule" in sidecar:
+        raise SystemExit(
+            f"{name}: its sidecar has a schedule, so a step takes many "
+            "clocks; this command checks modules that take one step a clock")
+    if args.tolerance < 0 or args.latency < 0:
+        raise SystemExit("--tolerance and --latency count up from 0")
+
+    try:
+        rep = sl.build(sel_path, sidecar, out, data)
+    except sl.Refuse as e:
+        print(f"{name}: REFUSED. {e}\n  with no reference there is nothing to "
+              "hold the module to")
+        return 1
+    consts = dict(sidecar.get("constants", {}))
+    solved = rep.get("solved_constants", {})
+    if any(isinstance(v, dict) for v in solved.values()):
+        raise SystemExit(f"{name}: a solved function is baked into this "
+                         "build, and the reference is replayed from "
+                         "constants only")
+    consts.update(solved)
+    d = _design(sel_path.read_text(), sidecar, consts)
+    stream_vals = sl._flatten_streams(sidecar.get("streams", []), data)
+    steps = rep["steps"]
+    trace = sl.reference_run(d, stream_vals, steps)
+    if args.latency >= steps:
+        raise SystemExit(f"--latency {args.latency} leaves none of the "
+                         f"{steps} steps to compare")
+
+    regs = list(trace)
+    if args.check == "all":
+        checked = regs
+    elif args.check:
+        checked = [x.strip() for x in args.check.split(",")]
+    else:
+        checked = [sidecar["float_check"]["register"]]
+    for n in checked:
+        if n not in trace:
+            raise SystemExit(f"--check {n}: the program has no such register; "
+                             f"it has {', '.join(regs)}")
+    ports = {s: f"in_{s}" for s in d.streams}
+    ports.update({n: f"r_{n}" for n in checked})
+    for item in args.port:
+        k, sep, v = item.partition("=")
+        if not sep or k not in ports:
+            raise SystemExit(f"--port {item}: write NAME=PORT, where NAME is "
+                             f"one of {', '.join(ports)}")
+        ports[k] = v
+
+    tb = out / f"{name}_golden_tb.v"
+    tb.write_text(sl.emit_golden_tb(
+        d, trace, stream_vals, steps, args.top, ports, checked,
+        args.tolerance, args.latency, args.clk, args.rst, args.rst_active_low))
+    wrote = [tb]
+    for s in d.streams:
+        hp = out / f"{name}_in_{s}.hex"
+        hp.write_text("".join(_hex(sl._q(x, f), w) + "\n" for x in stream_vals[s]))
+        wrote.append(hp)
+    for n in checked:
+        hp = out / f"{name}_want_{n}.hex"
+        hp.write_text("".join(_hex(v, w) + "\n" for v in trace[n]))
+        wrote.append(hp)
+
+    lsb = 1.0 / (1 << f)
+    print(f"{name}: the reference is {sel_path.name} in Q{w - f}.{f}, "
+          f"{steps} steps; it is within {rep['max_error_vs_sel']:.3g} of "
+          "SEL's own float answer")
+    print(f"  wrote {', '.join(str(x) for x in wrote)}")
+    print(f"  {args.top} must give {', '.join(checked)} within "
+          f"{args.tolerance} LSB ({args.tolerance * lsb:.3g}), "
+          f"{args.latency} clock(s) late")
+
+    iv = shutil.which("iverilog")
+    result = {"top": args.top, "checked": checked, "tolerance_lsb": args.tolerance,
+              "latency": args.latency, "state": "not checked"}
+    code = 0
+    if iv is None or shutil.which("vvp") is None:
+        print("  not checked: Icarus Verilog is not installed. The testbench "
+              "and the .hex vectors run in any Verilog simulator")
+        if args.strict:
+            code = 3
+    else:
+        vvp = out / f"{name}_golden.vvp"
+        c = subprocess.run([iv, "-o", str(vvp), *map(str, duts), str(tb)],
+                           capture_output=True, text=True)
+        if c.returncode != 0:
+            result["state"] = "failed"
+            print(f"  {args.top}: Icarus Verilog did not accept it against "
+                  "this testbench (a port name, a width, or the module "
+                  "itself):\n" + c.stderr.rstrip())
+            code = 1
+        else:
+            r = subprocess.run(["vvp", str(vvp)], capture_output=True, text=True)
+            lines = r.stdout.splitlines()
+            ver = _version([iv, "-V"]).replace(" (stable)", "")
+            ok = [ln for ln in lines if ln.startswith("GOLDEN OK")]
+            bad = [ln for ln in lines if ln.startswith("GOLDEN FAIL")]
+            if ok and r.returncode == 0:
+                worst = int(ok[0].split("worst difference ")[1].split()[0])
+                result.update(state="passed", worst_lsb=worst)
+                print(f"  {ver}: {args.top} agrees on all "
+                      f"{steps - args.latency} steps; worst difference "
+                      f"{worst} LSB ({worst * lsb:.3g})")
+            else:
+                result["state"] = "failed"
+                if bad:
+                    result["worst_lsb"] = int(
+                        bad[0].split("worst difference ")[1].split()[0])
+                print(f"  {ver}: {args.top} does NOT agree. "
+                      + (bad[0][len('GOLDEN FAIL: '):] if bad
+                         else "the run ended with no verdict"))
+                for ln in lines:
+                    if ln.startswith("MISMATCH"):
+                        print("    " + ln)
+                code = 1
+    (out / f"{name}_golden.json").write_text(json.dumps(
+        {"name": name, "width": w, "fraction": f, "steps": steps,
+         "reference_max_error_vs_sel": rep["max_error_vs_sel"],
+         "ports": ports, **result}, indent=1))
+    return code
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
         prog="sel2rtl",
@@ -242,6 +385,42 @@ def main(argv=None) -> int:
                    help="exit 3 when a check did not run or a proof did not "
                         "prove")
     b.set_defaults(run=build)
+    g = sub.add_parser(
+        "golden", help="hold a module written elsewhere to the program's answer",
+        description="Build the program as the reference, then run a module "
+                    "written elsewhere on the same samples and compare its "
+                    "outputs with the reference, word for word. Writes "
+                    "NAME_golden_tb.v and the samples and expected words as "
+                    ".hex files for any other bench.")
+    g.add_argument("program", help="the .sel file that is the specification")
+    g.add_argument("--dut", nargs="+", required=True, metavar="FILE",
+                   help="the Verilog file(s) of the module to check")
+    g.add_argument("--top", required=True, help="the module's name")
+    g.add_argument("--port", action="append", default=[], metavar="NAME=PORT",
+                   help="the module's port for a stream or a checked "
+                        "register (default: in_NAME for a stream, r_NAME "
+                        "for a register, as sel2rtl writes them)")
+    g.add_argument("--clk", default="clk", help="its clock port (default: clk)")
+    g.add_argument("--rst", default="rst",
+                   help="its synchronous reset port (default: rst)")
+    g.add_argument("--rst-active-low", action="store_true",
+                   help="the reset is asserted low")
+    g.add_argument("--check", help="the registers to compare, with commas, "
+                                   "or 'all' (default: the sidecar's "
+                                   "float_check.register)")
+    g.add_argument("--tolerance", type=int, default=0, metavar="LSB",
+                   help="how many LSB an output may differ by (default: 0, "
+                        "bit-exact)")
+    g.add_argument("--latency", type=int, default=0, metavar="CLOCKS",
+                   help="how many clocks later than the reference the "
+                        "module answers (default: 0)")
+    g.add_argument("--sidecar", help="the JSON sidecar (default: the "
+                                     "program's name ending .json)")
+    g.add_argument("--data", help="the samples: a .json object of lists, or a .npz")
+    g.add_argument("--out", default="out", help="where to write (default: out)")
+    g.add_argument("--strict", action="store_true",
+                   help="exit 3 when the comparison could not run")
+    g.set_defaults(run=golden)
     args = ap.parse_args(argv)
     return args.run(args)
 
