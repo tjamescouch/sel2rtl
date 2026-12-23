@@ -155,6 +155,54 @@ def pipelining(rng, out):
 
 
 # --------------------------------------------------------------- schedules
+def list_returns(out):
+    """A function may return `[x, y]`, two registers. SEL then answers with
+    one row a register, and the build's check against SEL reads the row of
+    the register it names. Before, it read two samples of the wrong axis
+    and passed on one of them. A check that would cover only part of a run
+    is refused."""
+    src = ("N = 39\n\nf(d) = [x, y]\n"
+           "  where x[t: 0..N] = 0.5 * x[t-1] + d[t-1]\n"
+           "        y[t: 0..N] = y[t-1] + 0.125 * x[t-1]\n"
+           "        x[0] = 0\n        y[0] = 0.25\n")
+    path = out / "pair.sel"
+    path.write_text(src)
+    rng = random.Random(9)
+    dd = samples(rng, 40, 0)
+
+    def go(reg, bound=0.01, data=None, text=src):
+        path.write_text(text)
+        return sl.build(path, {"name": "pair", "function": "f", "streams": ["d"],
+                               "format": {"width": W, "fraction": F},
+                               "float_check": {"call": "f(d)", "register": reg,
+                                               "max_error": bound}},
+                        out, data or {"d": dd})
+
+    # the same descent in floats, written out here
+    x, y, xs, ys = 0.0, 0.25, [], []
+    for v in dd:
+        x, y = 0.5 * x + v, y + 0.125 * x
+        xs.append(x)
+        ys.append(y)
+    d = sl.read_function(src, "f", ["d"], {}, W, F, "pair")
+    got = sl.reference_run(d, {"d": dd})
+    for reg, ref in (("x", xs), ("y", ys)):
+        rep = go(reg)
+        mine = max(abs(g / (1 << F) - r) for g, r in zip(got[reg][:-1], ref))
+        assert abs(rep["max_error_vs_sel"] - mine) < 1e-9, (reg, rep, mine)
+        assert rep["max_error_vs_sel"] > 0
+    # y against x's row would be far off: the bound is doing its work
+    wrong = max(abs(g / (1 << F) - r) for g, r in zip(got["y"][:-1], xs))
+    assert wrong > 0.1
+    refused(lambda: go("y", text=src.replace("f(d) = [x, y]", "f(d) = [x]")),
+            "'y' is not one 'f(d)' returns", "it returns x")
+    # a run longer than SEL's trajectory is not passed on the part it covers
+    refused(lambda: go("x", data={"d": dd + dd}), "has 40 entries",
+            "ran 80 clocks", "would cover 39")
+    print("a function that returns two registers is checked against SEL row "
+          "by row, and a check that would cover part of a run is refused")
+
+
 def root_unit():
     """The shared square root, with each way it could go wrong."""
     d = read("f(a) = y where y[0] = 0\n"
@@ -1827,6 +1875,7 @@ def main():
     with tempfile.TemporaryDirectory() as td:
         out = pathlib.Path(td)
         interleaving(rng)
+        list_returns(out)
         pipelining(rng, out)
         scopes_and_slopes(out)
         wide_picks(out)

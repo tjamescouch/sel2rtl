@@ -5086,6 +5086,20 @@ def register_names(names) -> str:
     return ", ".join(out) if out else "none"
 
 
+def _listed_registers(src: str, fn_name, regs: set):
+    """The names in a function's `f(...) = [x, y]`, when every one is a
+    register of the build; None for any other body."""
+    if not fn_name:
+        return None
+    for st in parse(src):
+        if isinstance(st, N.Def) and st.name == fn_name \
+                and isinstance(st.body, N.Vec):
+            names = [e.id for e in st.body.items if isinstance(e, N.Name)]
+            if len(names) == len(st.body.items) and set(names) <= regs:
+                return names
+    return None
+
+
 def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
           data: dict) -> dict:
     """Compile one example. Returns the report dict."""
@@ -5527,6 +5541,19 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
         raise Refuse(f"float_check register '{reg0}' is not a register of "
                      f"the build; its registers are {register_names(trace)}")
 
+    listed = _listed_registers(src, sidecar.get("function"), set(trace))
+
+    def _compared(fv, got):
+        """How many clocks the check against SEL covers. SEL's trajectory
+        may stop one entry short of the run; any shorter and the check
+        would pass on a few samples and say nothing of the rest."""
+        m = min(len(fv) - 1, len(got))
+        if m < len(got) - 1:
+            raise Refuse(f"SEL's answer for '{call}' has {len(fv)} entries "
+                         f"and the build ran {len(got)} clocks: the check "
+                         f"would cover {max(m, 0)} of them")
+        return m
+
     def _sel_answer(run_data):
         src_rec = _override_top_defs(src, consts) if "pipeline" not in sidecar else src
         defined_rec = {st.name for st in parse(src_rec) if isinstance(st, N.Def) and st.name}
@@ -5540,7 +5567,18 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
         p2 = sel.Program(src_rec, data=merged_data,
                          base_dir=str(sel_path.parent))
         fv = np.asarray(p2.eval(call), dtype=float)
-        if fv.ndim == 2:
+        if listed is not None:
+            # the function returns `[x, y]`: SEL gives one row a register
+            if fv.ndim != 2 or fv.shape[0] != len(listed):
+                raise Refuse(f"'{call}' returns a list of {len(listed)} "
+                             f"registers, and SEL's answer has shape "
+                             f"{fv.shape}: not one row for each")
+            if reg0 not in listed:
+                raise Refuse(f"float_check register '{reg0}' is not one "
+                             f"'{call}' returns; it returns "
+                             f"{', '.join(listed)}")
+            fv = fv[listed.index(reg0)]
+        elif fv.ndim == 2:
             col = int(reg0.split("__")[1]) if "__" in reg0 else 0
             fv = fv[:, col]
         elif fv.ndim == 3:
@@ -5551,7 +5589,7 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
     if il_info is None:
         fv = _sel_answer(data)
         got = np.array(trace[reg0], dtype=float) / (1 << f)
-        m = min(len(fv) - 1, len(got))
+        m = _compared(fv, got)
         err = float(np.max(np.abs(got[:m] - fv[1:m + 1])))
     else:
         C_il = il_info["C"]
@@ -5569,7 +5607,7 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
                 pdata[k] = ph
             fv = _sel_answer(pdata)
             got = np.array(trace[reg0][c::C_il], dtype=float) / (1 << f)
-            m = min(len(fv) - 1, len(got))
+            m = _compared(fv, got)
             e = float(np.max(np.abs(got[:m] - fv[1:m + 1])))
             il_errs.append(e)
             err = max(err, e)
