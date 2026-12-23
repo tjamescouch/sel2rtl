@@ -12,7 +12,7 @@ sel2rtl build examples/first/lowpass.sel --prove
 lowpass: built from lowpass.sel, Q4.12 in a 16-bit word, 201 steps
   against SEL's own float answer: off by at most 0.000562 (the sidecar allows 0.002)
   multipliers or tables: 1
-  wrote out/lowpass.v, out/lowpass_tb.v, out/lowpass_report.json
+  wrote out/lowpass.v, out/lowpass_tb.v, out/lowpass_report.json, out/lowpass_traces.npz
   Icarus Verilog version 13.0 (v13_0): the Verilog and the integer reference agree on every bit of 201 steps
   no overflow: proved for every stream inside the sidecar's bounds, of any length (headroom 1 bits)
   the Verilog is the compiled graph, for every state and input: proved (yosys and z3)
@@ -57,6 +57,7 @@ long as it is clocked.
 | `name` | the Verilog module, and the names of the files written |
 | `function` | the definition in the program to compile |
 | `streams` | which of its parameters arrive one sample a clock |
+| `constants` | optional: a value for a parameter of the function that is not a stream, or for a name the program defines at its top level. A name the program defines needs no entry here; one given here replaces the program's value, and the report lists what was replaced under `replaced_definitions` |
 | `data` | a file of samples to check the build on, beside the sidecar; `--data` names another |
 | `format` | the word: 16 bits, 12 of them after the point, so values from -8 to just under 8 in steps of 1/4096 |
 | `float_check` | the call SEL evaluates in float64, the register compared with it, and how far apart the two may be before the build is refused |
@@ -116,6 +117,10 @@ the numbers printed, and what each check said under `checks`. It also
 counts, under `multiplies_in_series`, the most multiplies a signal passes
 through in one clock, which is what limits the clock; from three up the
 command prints a note that a `schedule` in the sidecar would do one a clock.
+`out/lowpass_traces.npz` holds the run itself, for plotting: each register
+as real numbers under its name, the float run under `float.<name>`, and a
+`_meta` entry that says how the entries line up with SEL. Entry 0 is the
+register's initial value and entry i its value after i clocks.
 
 Add `--link` and the command prints an address that opens the module and
 its testbench in [owaveform](https://github.com/tjamescouch/owaveform) in a
