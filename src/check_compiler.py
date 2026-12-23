@@ -155,6 +155,108 @@ def pipelining(rng, out):
 
 
 # --------------------------------------------------------------- schedules
+def trace_files(out):
+    """A build writes `<name>_traces.npz` beside its report: every register
+    as real numbers, fixed and float, with a `_meta` that says how the
+    entries line up with SEL. Checked against SEL's own answer at every
+    index, for each of the three places the file is written, and for the
+    two rewrites that move a register off SEL's clock."""
+    import json
+    import sel
+
+    def load(rep):
+        assert rep["traces"] == f"{rep['name']}_traces.npz"
+        with np.load(out / rep["traces"], allow_pickle=False) as z:
+            return json.loads(str(z["_meta"].item())), {k: z[k] for k in z.files
+                                                        if k != "_meta"}
+
+    # a recurrence: entry i is SEL's x[i], the initial value included
+    src = ("N = 20\nacc(d) = x\n  where x[t: 0..N] = 0.9 * x[t-1] + 0.25 * d[t-1]\n"
+           "        x[0] = -1.5\n")
+    path = out / "acc_trace.sel"
+    path.write_text(src)
+    rng = random.Random(3)
+    dd = samples(rng, 20, 0)
+    sc = {"name": "acc_trace", "function": "acc", "streams": ["d"],
+          "format": {"width": 16, "fraction": 10},
+          "float_check": {"call": "acc(d)", "register": "x", "max_error": 0.01}}
+    rep = sl.build(path, sc, out, {"d": dd})
+    meta, z = load(rep)
+    want = np.asarray(sel.Program(src, data={"d": dd}).eval("acc(d)"), dtype=float)
+    assert meta["includes_initial"] and meta["clock_origin"] == 0
+    assert meta["aligned_with_sel"] and meta["clocks_behind_sel"] == 0
+    assert meta["format"] == "Q6.10" and meta["registers"] == ["x"]
+    assert meta["added_registers"] == [] and "status" not in meta
+    assert len(z["x"]) == len(z["float.x"]) == len(want) == 21
+    assert z["x"][0] == z["float.x"][0] == -1.5
+    assert float(np.max(np.abs(z["float.x"] - want))) < 1e-12
+    worst = float(np.max(np.abs(z["x"] - want)))
+    assert abs(worst - rep["max_error_vs_sel"]) < 1e-12 and worst < 0.01
+    assert np.all(z["x"] * 1024 == np.round(z["x"] * 1024))
+
+    # pipelined: the same register one clock late, and the file says so
+    fsrc = ("N = 20\nfir(d) = y\n  where y[t: 0..N] = 0.0 * y[t-1] + 0.5 * d[t-1]"
+            " + 0.25 * d[t-2] - 0.125 * d[t-3]\n        y[0] = 0\n")
+    fpath = out / "fir_trace.sel"
+    fpath.write_text(fsrc)
+    fsc = {"name": "fir_trace", "function": "fir", "streams": ["d"],
+           "format": {"width": 16, "fraction": 10},
+           "float_check": {"call": "fir(d)", "register": "y", "max_error": 0.01}}
+    fd = samples(rng, 21, 4)
+    _, zf = load(sl.build(fpath, fsc, out, {"d": fd}))
+    prep = sl.build(fpath, {**fsc, "name": "fir_trace_p",
+                            "pipeline": {"stages": 2}}, out, {"d": fd})
+    meta, zp = load(prep)
+    assert not meta["aligned_with_sel"] and meta["clocks_behind_sel"] == 1
+    assert meta["registers"] == ["y"] and meta["added_registers"], meta
+    assert all(n in zp for n in meta["added_registers"])
+    assert np.any(zf["y"] != 0) and np.array_equal(zp["y"][1:], zf["y"][:-1])
+
+    # interleaved: no initial entry, and the number of books is named
+    irep = sl.build(path, {**sc, "name": "acc_trace_i", "interleave": 2},
+                    out, {"d": [v for v in dd for _ in range(2)]})
+    meta, zi = load(irep)
+    assert not meta["aligned_with_sel"] and meta["interleave"] == 2
+    assert not meta["includes_initial"] and meta["clock_origin"] == 1
+    assert len(zi["x"]) == meta["steps"] == 40
+
+    # a map build: one entry a sample, no initial value
+    mpath = out / "sq_trace.sel"
+    mpath.write_text("f(xs) = y\n  where y[i] = xs[i] * xs[i] + 0.25\n")
+    rows = [[0.5, -0.5, 1.0], [0.1, 0.2, 0.3], [-1.0, 0.75, 0.0]]
+    mrep = sl.build(mpath, {"name": "sq_trace", "function": "f",
+                            "map": {"input": "xs", "length": 3},
+                            "streams": [{"name": "xs", "size": 3}],
+                            "format": {"width": W, "fraction": F},
+                            "float_check": {"call": "f(xs)", "max_error": 1e-3}},
+                    out, {"xs": rows})
+    # an eval build: the same
+    epath = out / "ev_trace.sel"
+    epath.write_text("g(x) = [x . x, x[0] - x[1]]\n")
+    erows = [[0.5, -0.25], [1.0, 0.75], [-0.5, 0.5]]
+    erep = sl.build(epath, {"name": "ev_trace",
+                            "eval": {"expr": "g(x)", "output": "p"},
+                            "streams": [{"name": "x", "size": 2}],
+                            "format": {"width": W, "fraction": F},
+                            "float_check": {"call": "g(x)", "max_error": 1e-3}},
+                    out, {"x": erows})
+    for r, p_, call, key, data in ((mrep, mpath, "f(xs)", "xs", rows),
+                                   (erep, epath, "g(x)", "x", erows)):
+        meta, zz = load(r)
+        assert not meta["includes_initial"] and meta["clock_origin"] == 1
+        assert meta["mode"] == r["mode"] and meta["steps"] == 3
+        for k, row in enumerate(data):
+            ans = np.asarray(sel.Program(p_.read_text(), data={key: row})
+                             .eval(call), dtype=float).ravel()
+            for j, n in enumerate(meta["registers"]):
+                assert len(zz[n]) == len(zz[f"float.{n}"]) == 3, (n, len(zz[n]))
+                assert abs(zz[n][k] - ans[j]) < 1e-3, (n, k)
+                assert abs(zz[f"float.{n}"][k] - ans[j]) < 1e-3, (n, k)
+    print("trace files: a recurrence is SEL's trajectory entry for entry; a "
+          "pipelined one is named one clock late and an interleaved one "
+          "unaligned; map and eval builds have one entry a sample")
+
+
 def list_returns(out):
     """A function may return `[x, y]`, two registers. SEL then answers with
     one row a register, and the build's check against SEL reads the row of
@@ -1900,6 +2002,7 @@ def main():
         rational_learner(out)
         register_names(out)
         clock_enable(out)
+        trace_files(out)
         divisions(out)
     print("\nthe compiler's rules hold on programs no example ships")
 
