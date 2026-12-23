@@ -754,7 +754,14 @@ def gradients():
                 "(w * x0 - yt)^2\n  + 0.5 * relu(w)\n  - 0.25 * relu(w * x0)",
                 "(w x0 - yt)^2 + 0.5 w",
                 "(v . x + w - yt)^2 + 0.1 * w^2",
-                "(w * (v . x) - yt)^2"):
+                "(w * (v . x) - yt)^2",
+                # quotients: by a constant, by the unknown, the unknown on
+                # both sides, and a rational fit (field notes, 2026-12-22)
+                "(w / x0 - yt)^2",
+                "(x0 / (2 + w) - yt)^2",
+                "((w * x0 + 1) / (2 + w^2) - yt)^2",
+                "((v . x) / (1.5 + w) - yt)^2 + 0.1 * w / (1 + w^2)",
+                "(v / (1.5 + x)) . x - yt * w"):
         names = ["w"] + (["v"] if "v" in obj else [])
         decl = ", ".join("v: [2]" if n == "v" else "w: R" for n in names)
         src = derive.derive_sgd(
@@ -820,6 +827,9 @@ def gradients():
     def d(text):
         return lambda: derive.derive_sgd(text, ["x0", "yt"], 4, "f")
     head, via = "loss = @[w: R] E ((w * x0 - yt)^2{})\n", "loss via sgd(0.1)"
+    refused(lambda: derive.derive_sgd(
+        "loss = @[v: [2], w: R] E (((v / (1.5 + w)) . x - yt)^2)\nloss via sgd(0.1)",
+        ["x", "yt"], 4, "f"), "divides a vector by a number that holds an unknown")
     for term in (" + abs(w)", " + 0.1*exp(w)", "\n  + sin(w * x0)",
                  " + [1, w] . [1, 2]"):
         refused(d(head.format(term) + via), "mentions an unknown")
@@ -1453,6 +1463,185 @@ def where_blocks(out):
           "three builds match SEL and run bit-exact")
 
 
+def stalls(out):
+    """A register whose update falls below one LSB stops while the float run
+    goes on. The build passed its bound and said nothing (field notes,
+    2026-12-22, Rosenbrock): now the report names the register and the clock."""
+    def go(src, fn, n, w, f, bound=0.05):
+        path = out / "stall.sel"
+        path.write_text(src)
+        sc = {"name": "stall", "function": fn, "streams": ["d"],
+              "format": {"width": w, "fraction": f},
+              "float_check": {"call": f"{fn}(d)", "register": "x",
+                              "max_error": bound}}
+        return sl.build(path, sc, out, {"d": [0.0] * n})
+
+    rosen = """N = 4000
+
+rosen(d) = x
+  where x[t: 0..N] = x[t-1] - 0.008 * (0.0 * d[t-1] - 2 * (1 - x[t-1]) - 40 * x[t-1] * (y[t-1] - x[t-1] * x[t-1]))
+        y[t: 0..N] = y[t-1] - 0.008 * (0.0 * d[t-1] + 20 * (y[t-1] - x[t-1] * x[t-1]))
+        x[0] = -1
+        y[0] = 1
+"""
+    rep = go(rosen, "rosen", 4000, 24, 16)
+    st = rep["stalled"]
+    assert set(st) == {"x", "y"}, st
+    assert 1500 < st["x"]["last_change_clock"] < 2100, st
+    assert st["x"]["float_moved_after_lsb"] > 50, st
+    wide = go(rosen, "rosen", 4000, 32, 24)["stalled"]
+    assert wide["x"]["last_change_clock"] > st["x"]["last_change_clock"], wide
+    # a register that reaches its fixed point with the float run is not named:
+    # x -> 1 by halving the gap, which both runs finish
+    settle = """N = 200
+
+settle(d) = x
+  where x[t: 0..N] = x[t-1] + 0.5 * (1 - x[t-1]) + 0.0 * d[t-1]
+        x[0] = 0
+"""
+    assert "stalled" not in go(settle, "settle", 200, 24, 16), "settled is not stalled"
+    # the rule itself, on traces written by hand
+    lsb = 1.0 / (1 << 16)
+    moving = {"r": [5, 5, 5, 5]}
+    assert sl.stalled_registers(moving, {"r": [0.0, lsb, 2 * lsb, 3 * lsb]}, 16) \
+        == {"r": {"last_change_clock": 0, "clocks": 4,
+                  "float_moved_after": 3 * lsb, "float_moved_after_lsb": 3.0}}
+    assert sl.stalled_registers(moving, {"r": [0.0, lsb, lsb, 1.5 * lsb]}, 16) == {}
+    assert sl.stalled_registers({"r": [5, 5, 5, 6]}, {"r": [0.0, 1.0, 2.0, 3.0]}, 16) == {}
+    assert sl.stalled_registers(moving, {"r": [0.0, float("nan"), 0.0, 0.0]}, 16) == {}
+    print("stalls: a register frozen below one LSB while the float run moves is named, "
+          "with its clock; a settled one is not")
+
+
+def trends(out):
+    """One maximum hides a gap that is still widening when the run ends
+    (field notes, 2026-12-22, the softmax learner). The report gives the gap
+    by quarter of the run and names the registers where it grows."""
+    def go(src, fn, n, data):
+        path = out / "trend.sel"
+        path.write_text(src)
+        sc = {"name": "trend", "function": fn, "streams": ["d"],
+              "format": {"width": 24, "fraction": 12},
+              "float_check": {"call": f"{fn}(d)", "register": "x",
+                              "max_error": 0.5}}
+        return sl.build(path, sc, out, {"d": data})
+
+    # 0.3 is not a Q12.12 number: every clock adds the same rounding error
+    ramp = """N = 400
+
+ramp(d) = x
+  where x[t: 0..N] = x[t-1] + 0.3 * d[t-1]
+        x[0] = 0
+"""
+    tr = go(ramp, "ramp", 400, [1.0] * 400)["error_trend"]
+    qs = tr["max_error_vs_float_by_quarter"]["x"]
+    assert tr["growing"] == ["x"], tr
+    assert qs[0] < qs[1] < qs[2] < qs[3], qs
+    assert abs(qs[3] / qs[0] - 4) < 0.1, qs       # linear: 100, 200, 300, 400
+    # a leak forgets its rounding errors: the gap is bounded
+    leak = """N = 400
+
+leak(d) = x
+  where x[t: 0..N] = 0.5 * x[t-1] + 0.3 * d[t-1]
+        x[0] = 0
+"""
+    tr = go(leak, "leak", 400, [1.0] * 400)["error_trend"]
+    assert tr["growing"] == [], tr
+    assert len(tr["max_error_vs_float_by_quarter"]["x"]) == 4
+    lsb = 1.0 / (1 << 12)
+    flat = {"r": [0] * 8}
+    assert sl.error_trend(flat, {"r": [0.0] * 6 + [5 * lsb] * 2}, 12)["growing"] == ["r"]
+    assert sl.error_trend(flat, {"r": [0.0] * 6 + [3 * lsb] * 2}, 12)["growing"] == []
+    assert sl.error_trend(flat, {"r": [3 * lsb] * 6 + [5 * lsb] * 2}, 12)["growing"] == []
+    dip = [0.0, 0.0, 2 * lsb, 2 * lsb, lsb, lsb, 5 * lsb, 5 * lsb]
+    assert sl.error_trend(flat, {"r": dip}, 12)["growing"] == []
+    assert sl.error_trend({"r": [0] * 7}, {"r": [1.0] * 7}, 12) \
+        == {"max_error_vs_float_by_quarter": {}, "growing": []}
+    print("trends: the gap to the float run is reported by quarter; an accumulating "
+          "rounding error is named as growing, a bounded one is not")
+def shifted_indices(out):
+    """The range of a bare index follows SEL's rule (sel.values.Probe): x[i+k]
+    on an array of length n needs 0 <= i + k < n. slice used to read plain
+    x[i] only and refuse `K[i]` beside `K[i+3]` as arrays that disagree, so a
+    source SEL and sel2metal ran had to be rewritten for it (field notes,
+    2026-12-22, the NURBS basis). Each program here is built and held to
+    SEL's own answer."""
+    import sel
+
+    K = "K = [0, 0.25, 0.5, 0.75, 1.0, 1.25]\n"
+
+    def go(src, call="f(u)"):
+        path = out / "shift.sel"
+        path.write_text(src)
+        sc = {"name": "shift", "format": {"width": 24, "fraction": 14},
+              "eval": {"expr": call, "output": "y"}, "streams": ["u"],
+              "float_check": {"call": call, "max_error": 1e-3}}
+        rep = sl.build(path, sc, out, {"u": [0.1, 0.35, 0.6, 0.85]})
+        want = np.asarray(sel.Program(src, data={"u": 0.35}).eval(call)).ravel()
+        return rep["register_words"], len(want)
+
+    built = [
+        # the shape of the NURBS basis: two lengths, shifts in both arrays
+        (K + "A = [1, 2, 3, 4]\nB = [1, 2, 3]\n"
+             "N1(u)[i] = (u - K[i]) * A[i] + K[i+2]\n"
+             "N2(u)[i] = (u - K[i]) * B[i] * N1(u)[i] + (K[i+3] - u) * B[i] * N1(u)[i+1]\n"
+             "f(u) = N2(u)\n", 3),
+        (K + "g(u)[i] = (K[i+3] - K[i]) * u\nf(u) = g(u)\n", 3),
+        (K + "f(u) = +[i] (K[1+i] - K[i]) * u\n", 1),
+        # a range that comes only from another definition's own, read twice
+        (K + "N1(u)[i] = (u - K[i]) + K[i+2]\n"
+             "N2(u)[i] = N1(u)[i] + N1(u)[i+1]\nf(u) = N2(u)\n", 3),
+        (K + "g(u)[i] = K[i] * u\nh(u)[i] = g(u)[i] + g(u)[i]\nf(u) = h(u)\n", 6),
+    ]
+    for src, n in built:
+        words, sel_n = go(src)
+        assert words == n == sel_n, (src, words, sel_n)
+    refusals = [
+        (K + "A = [1, 2, 3]\ng(u)[i] = K[i] * A[i] * u\nf(u) = g(u)\n",
+         "its arrays disagree: 3 from 'A', 6 from 'K'"),
+        (K + "g(u)[i] = (K[i] - K[i-1]) * u\nf(u) = g(u)\n",
+         "is read at i-1, so its range starts at 1"),
+        ("K = [0, 0.25, 0.5]\ng(u)[i] = (K[i+5] - K[i]) * u\nf(u) = g(u)\n",
+         "has an empty range"),
+    ]
+    for src, why in refusals:
+        refused(lambda: go(src), why)
+        try:                         # SEL refuses each of them too
+            sel.Program(src, data={"u": 0.35}).eval("f(u)")
+        except sel.SelError:
+            pass
+        else:
+            raise AssertionError(f"SEL runs what slice refuses: {src}")
+    assert sl._index_range({6: "K"}, [(6, 3, "K")]) == (0, 3)
+    assert sl._index_range({9: "a", 12: "K"}, [(12, 3, "K"), (10, 1, "N1")]) == (0, 9)
+    assert sl._index_range({}, [(6, -1, "K"), (6, 1, "K")]) == (1, 5)
+    assert sl._index_range({4: "a", 6: "K"}, []) == {4: "a", 6: "K"}
+    print("shifted indices: five programs with x[i+k] take SEL's range and SEL's answer; "
+          "three that SEL refuses are refused by name")
+def rational_learner(out):
+    """A derived step with a quotient in it is hardware like any other: the
+    learner of w in x / (2 + w), derived, built, and held to SEL's run of the
+    derived program. The truth is w = 0.5 and both get there."""
+    rng = random.Random(7)
+    n = 400
+    x0 = [round(rng.uniform(0.2, 1.0), 4) for _ in range(n)]
+    yt = [round(x / 2.5, 4) for x in x0]
+    src = derive.derive_sgd(
+        "loss = @[w: R] E ((x0 / (2 + w) - yt)^2)\nloss via sgd(2.0)",
+        ["x0", "yt"], n, "f")
+    path = out / "ratfit.sel"
+    path.write_text(src)
+    sc = {"name": "ratfit", "function": "f", "streams": ["x0", "yt"],
+          "format": {"width": 24, "fraction": 16},
+          "float_check": {"call": "f(x0, yt)", "register": "w",
+                          "max_error": 0.002}}
+    rep = sl.build(path, sc, out, {"x0": x0, "yt": yt})
+    w = np.asarray(sl.sel.Program(src, data={"x0": x0, "yt": yt}).eval("f(x0, yt)"))
+    assert abs(float(w[-1]) - 0.5) < 1e-3, float(w[-1])
+    assert rep["max_error_vs_sel"] < 0.002, rep["max_error_vs_sel"]
+    print("rational learner: the derived step of x / (2 + w) builds and learns "
+          f"w = 0.5 (SEL {float(w[-1]):.4f}, hardware within "
+          f"{rep['max_error_vs_sel']:.1e})")
 def register_names(out):
     """A float_check register that the build does not have is refused with
     the names it does have. A matrix is flattened, so B: [2, 2] is B__0 to
@@ -1511,6 +1700,10 @@ def main():
         recurrences_without_bases(out)
         gradients()
         complete_primitives_and_ad(out)
+        stalls(out)
+        trends(out)
+        shifted_indices(out)
+        rational_learner(out)
         register_names(out)
     print("\nthe compiler's rules hold on programs no example ships")
 
