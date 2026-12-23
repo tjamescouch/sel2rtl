@@ -5087,18 +5087,37 @@ def register_names(names) -> str:
 
 
 def write_traces(out_dir: pathlib.Path, d: Design, trace: dict, fl: dict,
-                 report: dict, include_initial: bool = True) -> pathlib.Path:
-    """Write scaled fixed-point and float64 traces to `<name>_traces.npz`.
+                 report: dict, include_initial: bool = True,
+                 own=None) -> pathlib.Path:
+    """Write the fixed-point run and the float64 run, both as real numbers,
+    to `<name>_traces.npz`: one array per register under its name, and the
+    float one under `float.<name>`. `_meta` is a JSON string that says how
+    to read them.
 
-    Index convention (recorded in `_meta`):
-    - Recurrence builds (`include_initial=True`): index 0 is the initial
-      register state `x[0]` and indices `1..steps` are the register values
-      after clocks `1..steps` (length `steps + 1`, aligned with SEL).
-    - `map` / `eval` builds (`include_initial=False`): indices `0..steps-1`
-      are the `steps` outputs (length `steps`).
+    - A recurrence build (`includes_initial` true): entry 0 is the
+      register's initial value and entry i its value after i clocks, so the
+      arrays have `steps + 1` entries. Entry i is SEL's `x[i]`. SEL's
+      `x[t: 0..N]` has N + 1 entries, so a build fed more than N samples
+      has entries past the end of SEL's trajectory.
+    - A pipelined build is the same, `clocks_behind_sel` clocks late: entry
+      i is SEL's `x[i - clocks_behind_sel]`. `aligned_with_sel` is false.
+    - An interleaved build has no initial entry: entry k is the register
+      after clock k + 1, and its `interleave` books take turns, so one book
+      is every `interleave`-th entry. `aligned_with_sel` is false.
+    - A `map` or `eval` build (`includes_initial` false): entry k is the
+      output for sample k, `steps` entries.
+
+    `own` names the registers the program has; any other register of the
+    design was added by a rewrite and is listed under `added_registers`.
     """
     w, f = d.width, d.frac
     scale = float(1 << f)
+    books = report["interleave"]["C"] if "interleave" in report else None
+    late = 0
+    if "pipeline" in report:
+        late = int(report["pipeline"]["stages"]) - 1
+    if "interleave" in report:
+        include_initial = False
     arrays = {}
     for rname, _, b in d.regs:
         if rname not in trace:
@@ -5111,23 +5130,31 @@ def write_traces(out_dir: pathlib.Path, d: Design, trace: dict, fl: dict,
             flt = np.concatenate(([float(b)], flt))
         arrays[rname] = fixed
         arrays[f"float.{rname}"] = flt
+    written = [rname for rname, _, _ in d.regs if rname in trace]
+    own = written if own is None else [n for n in written if n in own]
     meta = {
         "version": 1,
         "name": report["name"],
-        "mode": report.get("mode", "pre-training"),
+        "mode": report["mode"],
         "format": f"Q{w - f}.{f}",
         "width": w,
         "fraction": f,
         "steps": int(report["steps"]),
         "includes_initial": bool(include_initial),
         "clock_origin": 0 if include_initial else 1,
-        "registers": [rname for rname, _, _ in d.regs if rname in trace],
-        "status": "built",
+        "aligned_with_sel": not late and "interleave" not in report,
+        "clocks_behind_sel": late,
+        "registers": own,
+        "added_registers": [n for n in written if n not in own],
+        "registers_not_written": [rname for rname, _, _ in d.regs
+                                  if rname not in trace],
         "max_error_vs_sel": float(report["max_error_vs_sel"]),
         "error_bound": float(report["error_bound"]),
         "stalled": report.get("stalled", {}),
         "growing": sorted(report.get("error_trend", {}).get("growing", ())),
     }
+    if "interleave" in report:
+        meta["interleave"] = books
     arrays["_meta"] = np.asarray(json.dumps(meta))
     path = out_dir / f"{report['name']}_traces.npz"
     np.savez_compressed(path, **arrays)
@@ -5265,6 +5292,7 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
 
     latency = None
     il_info = None
+    own_regs = [n for n, _, _ in d.regs]
     if "interleave" in sidecar:
         if "pipeline" in sidecar:
             raise Refuse("pipeline and interleave cannot be combined: "
@@ -5664,6 +5692,7 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
         raise Refuse(f"the RTL's '{reg0}' drifts {err:.3g} from SEL's own "
                      f"answer (bound {bound}); refusing the build")
     report["traces"] = f"{name}_traces.npz"
-    write_traces(out_dir, d, trace, fl, report, include_initial=True)
+    write_traces(out_dir, d, trace, fl, report, include_initial=True,
+                 own=own_regs)
     (out_dir / f"{name}_report.json").write_text(json.dumps(report, indent=1))
     return report
