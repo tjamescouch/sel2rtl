@@ -66,6 +66,37 @@ The data file is a JSON object with a list for every stream, here 201
 values of `x`; a NumPy `.npz` with the same names works too. A stream of
 vectors is a list of rows, declared as `{"name": "x", "size": 4}`.
 
+## Drafting the sidecar
+
+`sel2rtl init` writes a first sidecar from the program and a data file:
+
+```sh
+sel2rtl init lowpass.sel --data lowpass_data.json
+```
+
+```
+lowpass.json: a sidecar for lowpass, drafted from lowpass_data.json (201 steps)
+  streams: x
+  format: Q2.16 in 18 bits; values reach 0.7 on this data and in the ranges below
+    it is the finest of 2 formats tried whose no-overflow proof goes through for those ranges (headroom 0 bits)
+    it is 2.52e-05 from SEL's float answer on this data
+  float_check: lowpass(x), register y, max_error 6e-05 (twice what was measured, rounded up)
+  formal.bounds: x in [-0.7, 0.7]. This is the range seen in the data, rounded outward; a proof is about streams inside it, so make it the range the stream really keeps and run init again
+  next: sel2rtl build lowpass.sel --prove
+```
+
+- A parameter with samples in the data file is a stream. One given there
+  as a single number, or with `--const NAME=NUMBER`, is a constant.
+- The word is `--width` bits, 18 unless you say otherwise. The fraction is
+  the finest one whose no-overflow proof goes through for the drafted
+  ranges. Where nothing proves, as for a learner's weights, it leaves one
+  spare bit over what the data reached and says so.
+- Everything in it comes from this data. The ranges are the first thing to
+  edit: the data's own range, rounded outward, is rarely the range the
+  input is promised to keep.
+
+It does not draft a `solve` block, a pipeline or a schedule.
+
 ## What comes back
 
 `out/lowpass.v` is the module: `clk`, `rst`, an input `in_x` and an output

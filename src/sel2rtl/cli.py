@@ -1,5 +1,6 @@
 """The command line: one program and its sidecar in, checked Verilog out.
 
+    sel2rtl init fir.sel --data fir_data.json     # draft the sidecar
     sel2rtl build fir.sel --data fir_data.json --out out --prove
 
 The sidecar is the file of the same name ending .json unless --sidecar
@@ -17,11 +18,16 @@ build stands but a check did not run or a proof did not prove.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
+import math
+import os
 import pathlib
 import shutil
 import subprocess
 import sys
+import tempfile
 
 import numpy as np
 
@@ -361,6 +367,219 @@ def golden(args) -> int:
     return code
 
 
+def _up(x: float) -> float:
+    """x rounded up to one significant figure."""
+    if x <= 0:
+        return 0.0
+    e = math.floor(math.log10(x))
+    return float(f"{math.ceil(x / 10 ** e - 1e-12) * 10 ** e:.12g}")
+
+
+def _peak(v) -> float:
+    a = np.abs(np.asarray(v, dtype=float))
+    return float(a.max()) if a.size else 0.0
+
+
+def init(args) -> int:
+    """Draft a sidecar: the streams, the constants, the word and the bound."""
+    import sel.nodes as N
+    from sel.parser import parse
+
+    from . import slice as sl
+
+    sel_path = pathlib.Path(args.program)
+    if not sel_path.is_file():
+        raise SystemExit(f"{sel_path}: no such program")
+    side_path = pathlib.Path(args.sidecar) if args.sidecar \
+        else sel_path.with_suffix(".json")
+    if side_path.exists() and not args.force:
+        raise SystemExit(f"{side_path} is already there; --force writes over it")
+    data_path = pathlib.Path(args.data)
+    if not data_path.is_file():
+        raise SystemExit(f"{data_path}: no such data file")
+    data = load_data(data_path)
+    src = sel_path.read_text()
+    tree = parse(src)
+    if any(isinstance(st, N.Strategy) for st in tree):
+        raise SystemExit(
+            f"{sel_path.name} solves a selection (a `via` line). A build that "
+            "bakes a solved value in needs a `solve` block in its sidecar, "
+            "and this command does not draft one: start from "
+            "examples/slice/fir.json")
+    fns = [st for st in tree if isinstance(st, N.Def) and st.params is not None
+           and st.where]
+    names = [st.name for st in fns]
+    if args.function:
+        fn = next((st for st in fns if st.name == args.function), None)
+        if fn is None:
+            raise SystemExit(f"--function {args.function}: the program's "
+                             f"functions with a where are {', '.join(names) or 'none'}")
+    elif len(fns) == 1:
+        fn = fns[0]
+    else:
+        raise SystemExit(
+            f"{sel_path.name} has {len(fns)} functions with a where"
+            + (f" ({', '.join(names)}); name one with --function" if fns else
+               "; a build compiles a function whose where holds a recurrence"))
+
+    given = {}
+    for item in args.const:
+        k, sep, v = item.partition("=")
+        try:
+            given[k] = float(v)
+        except ValueError:
+            sep = ""
+        if not sep:
+            raise SystemExit(f"--const {item}: write NAME=NUMBER")
+    streams, consts, lost = [], {}, []
+    steps = None
+    for prm in fn.params:
+        if prm in given:
+            consts[prm] = given[prm]
+        elif prm in data and np.ndim(data[prm]) == 0:
+            consts[prm] = float(data[prm])
+        elif prm in data:
+            a = np.asarray(data[prm], dtype=float)
+            if a.ndim > 2:
+                raise SystemExit(f"stream '{prm}' has {a.ndim} axes in "
+                                 f"{data_path.name}; a stream is a list of "
+                                 "numbers or a list of rows")
+            if steps not in (None, len(a)):
+                raise SystemExit(f"stream '{prm}' has {len(a)} samples and "
+                                 f"another has {steps}")
+            steps = len(a)
+            streams.append(prm if a.ndim == 1 else {"name": prm, "size": int(a.shape[1])})
+        else:
+            lost.append(prm)
+    if lost:
+        raise SystemExit(
+            f"{fn.name}({', '.join(fn.params)}): nothing says what "
+            f"{', '.join(lost)} {'is' if len(lost) == 1 else 'are'}. A "
+            f"parameter with samples in {data_path.name} is a stream; one "
+            "given there as a single number, or with --const NAME=NUMBER, is "
+            "a constant")
+    if not streams:
+        raise SystemExit(f"{fn.name}: none of its parameters has samples in "
+                         f"{data_path.name}, so there is nothing to clock in")
+    W = args.width
+    if not 4 <= W <= 64:
+        raise SystemExit("--width is between 4 and 64 bits")
+    name = args.name or fn.name
+
+    # how large the values get, from a float run of the graph in a word
+    # wide enough not to matter
+    try:
+        wide = sl.read_function(src, fn.name, streams, consts, 64, 32, name)
+    except sl.Refuse as e:
+        print(f"{name}: REFUSED. {e}")
+        return 1
+    stream_vals = sl._flatten_streams(streams, data)
+    fl = sl.float_run(wide, stream_vals, steps)
+    bounds = {}
+    for s in streams:
+        nm = s if isinstance(s, str) else s["name"]
+        m = _up(_peak(data[nm])) or 1.0
+        bounds[nm] = [-m, m]
+    peak = max([_peak(v) for v in fl.values()]
+               + [_peak(v) for v in consts.values()]
+               + [b[1] for b in bounds.values()])
+    if not math.isfinite(peak):
+        raise SystemExit(f"{name}: the float run of this program on this "
+                         "data is not finite, so no word holds it")
+    whole = max(0, math.floor(math.log2(peak)) + 1)
+    top = W - 1 - whole
+    if top < 0:
+        raise SystemExit(f"{name}: values reach {peak:.3g}, which needs "
+                         f"{whole + 1} bits before any fraction; --width "
+                         f"{W} is too narrow")
+    returned = fn.body.id if isinstance(fn.body, N.Name) else None
+    regs = [n for n, _, _ in wide.regs]
+    reg = next((n for n in regs if n == returned or n.startswith(f"{returned}__")),
+               regs[0])
+    call = (f"{fn.name}("
+            + ", ".join("{" + q + "}" if q in consts else q for q in fn.params) + ")")
+    rel = os.path.relpath(data_path, side_path.parent)
+    base = {"name": name, "function": fn.name, "streams": streams}
+    if consts:
+        base["constants"] = consts
+    base["data"] = rel
+
+    # the widest fraction that holds the data, and up to five narrower: the
+    # first whose no-overflow proof goes through for the drafted ranges is
+    # the draft; with no proof, one spare bit over what the data reached
+    from . import formal
+    tried, why, proved = {}, None, None
+    for frac in range(top, max(top - 6, -1), -1):
+        trial = {**base, "format": {"width": W, "fraction": frac},
+                 "float_check": {"call": call, "register": reg,
+                                 "max_error": float("inf")},
+                 "formal": {"bounds": bounds}}
+        with tempfile.TemporaryDirectory() as td, \
+                contextlib.redirect_stdout(io.StringIO()):
+            try:
+                r = sl.build(sel_path, trial, pathlib.Path(td), data)
+            except sl.Refuse as e:
+                why = str(e)
+                continue
+            err = max([r["max_error_vs_sel"]] + list(r["max_error_vs_float"].values()))
+            if not math.isfinite(err) or err > max(1.0, peak):
+                why = f"a value wraps in Q{W - frac}.{frac}"
+                continue
+            tried[frac] = err
+            pr = formal.prove(sel_path, trial, consts)
+        if pr["status"] == "proved":
+            proved = (frac, pr["headroom_bits"])
+            break
+        if pr["status"] == "unknown":
+            why = pr["why"]
+    if not tried:
+        print(f"{name}: REFUSED at every format tried in {W} bits. {why}")
+        return 1
+    if proved:
+        frac = proved[0]
+    else:
+        frac = max(tried) - 1 if max(tried) - 1 in tried else max(tried)
+    err = tried[frac]
+    lsb = 1.0 / (1 << frac)
+    bound = _up(max(2 * err, lsb))
+    sidecar = {**base, "format": {"width": W, "fraction": frac},
+               "float_check": {"call": call, "register": reg, "max_error": bound},
+               "formal": {"bounds": bounds}}
+    side_path.write_text(json.dumps(sidecar, indent=1) + "\n")
+
+    print(f"{side_path}: a sidecar for {fn.name}, drafted from "
+          f"{data_path.name} ({steps} steps)")
+    shown = [s if isinstance(s, str) else f"{s['name']} ({s['size']} wide)"
+             for s in streams]
+    print(f"  streams: {', '.join(shown)}")
+    if consts:
+        print("  constants: " + ", ".join(f"{k} = {v:g}" for k, v in consts.items()))
+    print(f"  format: Q{W - frac}.{frac} in {W} bits; values reach "
+          f"{peak:.3g} on this data and in the ranges below")
+    if proved:
+        print(f"    it is the finest of {len(tried)} formats tried whose "
+              "no-overflow proof goes through for those ranges (headroom "
+              f"{proved[1]} bits)")
+    else:
+        print(f"    no overflow was not proved at any of {len(tried)} formats "
+              "tried (a learner's weights and an integrator have no bound to "
+              "prove), so this leaves one spare bit over what the data "
+              "reached and the check is the run on this data")
+    print(f"    it is {err:.3g} from SEL's float answer on this data")
+    print(f"  float_check: {call}, register {reg}, max_error {bound:g} "
+          "(twice what was measured, rounded up)")
+    print("  formal.bounds: " + ", ".join(
+        f"{k} in [{lo:g}, {hi:g}]" for k, (lo, hi) in bounds.items())
+        + ". This is the range seen in the data, rounded outward; a proof "
+          "is about streams inside it, so make it the range the stream "
+          "really keeps and run init again")
+    if W > 18:
+        print(f"  note: a {W}-bit multiply takes {(-(-W // 18)) ** 2} "
+              "18x18 blocks on an ECP5; 18 bits or fewer takes one")
+    print(f"  next: sel2rtl build {sel_path} --prove")
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
         prog="sel2rtl",
@@ -385,6 +604,30 @@ def main(argv=None) -> int:
                    help="exit 3 when a check did not run or a proof did not "
                         "prove")
     b.set_defaults(run=build)
+    i = sub.add_parser(
+        "init", help="draft a sidecar from a program and its data",
+        description="Draft the sidecar for a function whose where holds a "
+                    "recurrence: which parameters are streams, the word "
+                    "format, the error bound and the stream ranges, each "
+                    "from the data file. It is a draft to read and edit.")
+    i.add_argument("program", help="the .sel file")
+    i.add_argument("--data", required=True,
+                   help="samples for every stream: a .json object of lists, "
+                        "or a .npz. A parameter given as a single number "
+                        "here is a constant")
+    i.add_argument("--function", help="the function to compile (needed "
+                                      "when the program has several)")
+    i.add_argument("--const", action="append", default=[], metavar="NAME=NUMBER",
+                   help="a parameter that is a constant")
+    i.add_argument("--width", type=int, default=18,
+                   help="the word's width in bits (default: 18, one ECP5 "
+                        "multiplier)")
+    i.add_argument("--name", help="the module's name (default: the function's)")
+    i.add_argument("--sidecar", help="where to write (default: the "
+                                     "program's name ending .json)")
+    i.add_argument("--force", action="store_true",
+                   help="write over a sidecar that is already there")
+    i.set_defaults(run=init)
     g = sub.add_parser(
         "golden", help="hold a module written elsewhere to the program's answer",
         description="Build the program as the reference, then run a module "
