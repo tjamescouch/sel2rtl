@@ -112,7 +112,10 @@ a function is not drafted.
 `r_y`, each a signed 16-bit word. `out/lowpass_tb.v` is a testbench with
 the samples and the expected word at every step written into it, so any
 Verilog simulator can repeat the check. `out/lowpass_report.json` holds
-the numbers printed, and what each check said under `checks`.
+the numbers printed, and what each check said under `checks`. It also
+counts, under `multiplies_in_series`, the most multiplies a signal passes
+through in one clock, which is what limits the clock; from three up the
+command prints a note that a `schedule` in the sidecar would do one a clock.
 
 Add `--link` and the command prints an address that opens the module and
 its testbench in [owaveform](https://github.com/tjamescouch/owaveform) in a

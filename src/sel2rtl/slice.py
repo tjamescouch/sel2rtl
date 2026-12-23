@@ -4796,6 +4796,54 @@ def mul_count(d: Design) -> int:
     return n[0]
 
 
+_SERIES_KINDS = ("mul", "sin", "exp", "expf", "log", "div", "sqrt")
+SERIES_NOTE_FROM = 3
+
+
+def series_depth(d: Design) -> int:
+    """The most multiplies, divides or tables one after another between two
+    registers: what a signal passes through in a single clock. It is the
+    count that sets how fast the clock can run."""
+    memo = {}
+
+    def depth(top):
+        # iterative: an evaluator's graph can be deeper than the stack
+        stack = [top]
+        while stack:
+            op = stack[-1]
+            if not isinstance(op, Op) or id(op) in memo:
+                stack.pop()
+                continue
+            kids = [k for k in (op.a, op.b) if isinstance(k, Op)]
+            todo = [k for k in kids if id(k) not in memo]
+            if todo:
+                stack.extend(todo)
+                continue
+            below = max((memo[id(k)] for k in kids), default=0)
+            memo[id(op)] = below + (op.kind in _SERIES_KINDS)
+            stack.pop()
+        return memo.get(id(top), 0)
+
+    return max((depth(op) for _, op, _ in d.regs), default=0)
+
+
+def _series_report(d: Design, scheduled: bool) -> dict:
+    """What the report says of the longest path. A scheduled build does one
+    operation a clock, so it has none to name."""
+    if scheduled:
+        return {}
+    n = series_depth(d)
+    out = {"multiplies_in_series": n}
+    if n >= SERIES_NOTE_FROM:
+        out["series_note"] = (
+            f"a signal passes through {n} multiplies, divides or tables in "
+            f"one clock, which sets how fast the clock can run; "
+            f"`\"schedule\": {{\"multipliers\": 1, \"dividers\": 1}}` in the "
+            f"sidecar does one a clock on one multiplier instead, for the operations a "
+            f"schedule has a unit for")
+    return out
+
+
 # -------------------------------------------------------------- testbench
 def emit_tb(d: Design, trace: dict, stream_vals: dict, steps: int,
             clocks: int = 0, table: list = None) -> str:
@@ -5441,6 +5489,7 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
                         sched.clocks if sched else 0)
     (out_dir / f"{name}_tb.v").write_text(bench)
     shared = {"schedule": sched.report()} if sched else {}
+    shared.update(_series_report(d, sched is not None))
     trend = error_trend(trace, fl, f)
     if trend["max_error_vs_float_by_quarter"]:
         shared["error_trend"] = trend
