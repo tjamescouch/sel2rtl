@@ -619,7 +619,7 @@ def op_grad(root_op, var_tree, op_cls, refuse_cls, where_of: str):
         if adj is None or (adj.kind == "const" and adj.a == 0.0):
             continue
         k = o.kind
-        if k in ("const", "in", "reg", "__var__", "step", "floor", "sg"):
+        if k in ("const", "in", "reg", "__var__", "step", "floor", "sg", "rom"):
             continue
         elif k == "add":
             _acc(o.a, adj)

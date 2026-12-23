@@ -130,8 +130,8 @@ def build_map(src, fn_name, length, consts, bound=0.01,
 
 def _map_guess(fn, src, modc_L):
     """Guessed sidecar for a map attempt: sizes 4, random learned
-    matrices with their declared shapes, the sequence as long as the
-    program's own L (or 4) and 4 wide."""
+    matrices with their declared shapes, the sequence length capped at 12
+    when the program's own L is above 24 (and 4 when absent), and 4 wide."""
     import sel.nodes as NN
     rng = np.random.default_rng(0)
     consts = {}

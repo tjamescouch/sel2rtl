@@ -394,11 +394,27 @@ def _fold(expr, ctx, ienv, modc):
             return None
         if k is not None and k[0] == "mapdef" and len(k[2]) == len(idx):
             _, d, names, scope = k
-            _in_its_range(d, idx, scope, modc)
-            memo, key = scope["__folds__"], (nm, *idx)
-            if key not in memo:
-                memo[key] = None
-                memo[key] = _fold(d.body, scope, dict(zip(names, idx)), modc)
+            memo = scope["__folds__"]
+            in_cycle = any(v is None for v in memo.values())
+            if not in_cycle and len(idx) == 1 and idx[0] < 0:
+                for ix in (d.index or ()):
+                    if isinstance(ix, N.BindIn):
+                        try:
+                            lo, hi = _domain(ix, scope, {}, modc, d.name)
+                            mapped = hi + 1 + idx[0]
+                            if lo <= mapped <= hi:
+                                idx = (mapped,)
+                        except Refuse:
+                            pass
+                        break
+            key = (nm, *idx)
+            if key in memo:
+                if memo[key] is None:
+                    raise Refuse(f"'{nm}{list(idx)}' depends on itself at the same position")
+                return memo[key]
+            _in_its_range(d, idx, scope, modc, allow_neg=not in_cycle)
+            memo[key] = None
+            memo[key] = _fold(d.body, scope, dict(zip(names, idx)), modc)
             return memo[key]
         if k is not None:
             nf = _lang.entry_to_floats(k)
@@ -618,13 +634,13 @@ def _mentions(e, name: str) -> bool:
     return any(_mentions(getattr(e, f), name) for f in getattr(e, "__dataclass_fields__", ()))
 
 
-def _in_its_range(d, idx, scope, modc) -> None:
+def _in_its_range(d, idx, scope, modc, allow_neg=True) -> None:
     """Refuse a read of an indexed definition outside the range it is given.
 
     `x[t: 0..3] = x[t-1] + 1` with no `x[0] = ...` reads x[-1], x[-2] and so
     on without end; it used to stop at Python's recursion limit. SEL refuses
     it too ("defined in terms of itself")."""
-    if not _mentions(d.body, d.name):
+    if allow_neg and not _mentions(d.body, d.name):
         return                  # not a recurrence: a negative index counts from the end
     for ix, v in zip(d.index or (), idx):
         if not isinstance(ix, N.BindIn):
@@ -2870,6 +2886,9 @@ def interleave_rewrite(d: Design, C: int):
         if op.kind == "log":
             v = pre(op.a)
             return 0 if v <= 0 else _mask(_log_q_raw(v, w, f, llut, lscale), w)
+        if op.kind == "rom":
+            idx = _trunc_q(pre(op.a), f)
+            return _mask(_q(op.b[idx], f), w) if 0 <= idx < len(op.b) else 0
         if op.kind == "div":
             av, bv = pre(op.a), pre(op.b)
             if bv == 0:
@@ -3053,6 +3072,18 @@ def _map_read(name: str, pos: tuple, ctx, modc):
     if entry[0] == "maprec":
         _, step_d, base_dict, ixname, scope = entry
         memo = scope["__memo__"]
+        if len(pos) == 1 and pos[0] < 0 and not any(
+                k[0] == name and v is None for k, v in memo.items()):
+            for ix in (step_d.index or ()):
+                if isinstance(ix, N.BindIn):
+                    try:
+                        lo, hi = _domain(ix, scope, {}, modc, name)
+                        mapped = hi + 1 + pos[0]
+                        if lo <= mapped <= hi:
+                            pos = (mapped,)
+                    except Refuse:
+                        pass
+                    break
         key = (name,) + pos
         if key in memo:
             if memo[key] is None:
@@ -3078,6 +3109,19 @@ def _map_read(name: str, pos: tuple, ctx, modc):
         return val
 
     memo = entry[3]["__memo__"]
+    _, d, idxnames, scope = entry
+    in_cycle = any(v is None for v in memo.values())
+    if not in_cycle and len(pos) == 1 and pos[0] < 0:
+        for ix in (d.index or ()):
+            if isinstance(ix, N.BindIn):
+                try:
+                    lo, hi = _domain(ix, scope, {}, modc, name)
+                    mapped = hi + 1 + pos[0]
+                    if lo <= mapped <= hi:
+                        pos = (mapped,)
+                except Refuse:
+                    pass
+                break
     key = (name,) + pos
     if key in memo:
         if memo[key] is None:
@@ -3085,8 +3129,7 @@ def _map_read(name: str, pos: tuple, ctx, modc):
                          "same position")
         return memo[key]
     memo[key] = None
-    _, d, idxnames, scope = entry
-    _in_its_range(d, pos, scope, modc)
+    _in_its_range(d, pos, scope, modc, allow_neg=not in_cycle)
     memo[key] = lower(d.body, scope, name,
                       dict(zip(idxnames, pos)), modc)
     return memo[key]
@@ -5373,10 +5416,35 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
                 if not (abs(_q(x, f)) < lim):
                     raise Refuse(f"the table entry {x} does not fit "
                                  f"Q{w - f}.{f}; refusing the build")
+                if x != 0 and _q(x, f) == 0:
+                    below_lsb.add(float(x))
         for ch in (op.a, op.b):
             if hasattr(ch, "kind"):
                 _gconsts(ch)
 
+    top_int = float(lim >> f)
+    oh_memo = {}
+
+    def _drop_top_oh(op):
+        if not hasattr(op, "kind"):
+            return op
+        oid = id(op)
+        if oid in oh_memo:
+            return oh_memo[oid]
+        a = _drop_top_oh(op.a)
+        b = _drop_top_oh(op.b)
+        if (op.kind == "zgate" and b.kind == "step"
+                and b.a.kind == "sub" and b.a.a.kind == "const"
+                and b.a.a.a == top_int):
+            res = a
+        elif a is op.a and b is op.b:
+            res = op
+        else:
+            res = Op(op.kind, a, b)
+        oh_memo[oid] = res
+        return res
+
+    d = dataclasses.replace(d, regs=[(n, _drop_top_oh(op), b) for n, op, b in d.regs])
     for _, op, _ in d.regs:
         _gconsts(op)
     if below_lsb:
