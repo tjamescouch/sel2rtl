@@ -206,6 +206,12 @@ Two things about naming and counting, when you check a build yourself:
     return, at index `t`, each register after clock `t`: that is
     `u[t+1]` of the recurrence, with `u[0]` the base case and not in the
     trace. The float check lines the two up that way.
+To check a build of your own the way the shipped ones are checked, hand
+its folder and name to the same script: `node src/verify_slice.mjs build
+DIR NAME` runs `DIR/NAME.v` with `DIR/NAME_tb.v` in owaveform and in
+Icarus and holds both to the integer reference baked into the testbench
+(`npm install` first, or run it with the tsx of an owaveform checkout
+beside this one).
 
 For purely feed-forward logic (a filter's taps, a plant's input
 matrix) the sidecar does the cut mechanically: `"pipeline":

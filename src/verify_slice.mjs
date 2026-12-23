@@ -7,6 +7,10 @@
 //   verify_slice.mjs          the builds of every driver but the grid's
 //   verify_slice.mjs grid     examples/grid's, which are built last
 //   verify_slice.mjs examples one build per file in sel/examples/files (out/sel_examples)
+//   verify_slice.mjs build DIR NAME [STEPS]
+//                             one build of your own: DIR/NAME.v and DIR/NAME_tb.v, as
+//                             slice.build wrote them. Without STEPS, whatever step count
+//                             the testbench reports bit-exact is accepted and printed.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -42,14 +46,21 @@ const ELSEWHERE = {
 };
 
 const mode = process.argv[2] || 'core';
-const targetDir = mode === 'examples' ? path.join(out, 'sel_examples') : out;
+if (mode === 'build' && (!process.argv[3] || !process.argv[4])) {
+  throw new Error('usage: verify_slice.mjs build DIR NAME [STEPS]');
+}
+const targetDir =
+  mode === 'build' ? path.resolve(process.argv[3]) : mode === 'examples' ? path.join(out, 'sel_examples') : out;
 const EXAMPLES = mode === 'examples'
   ? JSON.parse(fs.readFileSync(path.join(targetDir, 'manifest.json'), 'utf8'))
   : {};
-const builds = Object.entries(mode === 'grid' ? GRID : mode === 'examples' ? EXAMPLES : CORE);
+const builds =
+  mode === 'build'
+    ? [[process.argv[4], process.argv[5] ? Number(process.argv[5]) : null]]
+    : Object.entries(mode === 'grid' ? GRID : mode === 'examples' ? EXAMPLES : CORE);
 const read = (f) => fs.readFileSync(path.join(targetDir, f), 'utf8');
 
-if (mode !== 'examples') {
+if (mode !== 'examples' && mode !== 'build') {
   for (const f of fs.readdirSync(out).filter((f) => f.endsWith('_tb.v'))) {
     const name = f.slice(0, -'_tb.v'.length);
     if (name in CORE || name in GRID || name in ELSEWHERE) continue;
@@ -67,11 +78,17 @@ for (const [name, steps] of builds) {
   // a scheduled build takes many clocks over each step
   const clocks = Number(/clocks per step: (\d+)/.exec(sources[1])?.[1] ?? 1);
   // the testbench ends itself; the cap only bounds a run that never would
-  const sim = simulate(elaborate(parse(sources.join('\n'))), { maxTime: 20 * steps * clocks + 1000 });
+  // with no step count given, the testbench's own: it checks that many and stops
+  const reach = steps ?? Number(/if \(t == (\d+)\) begin/.exec(sources[1])?.[1] ?? 100000);
+  const sim = simulate(elaborate(parse(sources.join('\n'))), { maxTime: 20 * reach * clocks + 1000 });
   if (sim.warnings.length) throw new Error(`${name}: ${sim.warnings.join('; ')}`);
-  const want = `RTL OK: ${steps} steps bit-exact`;
-  if (!sim.output.some((l) => l.trim() === want)) {
-    throw new Error(`owaveform run of ${name} did not reach "${want}":\n` + sim.output.join('\n'));
+  const said = sim.output.map((l) => l.trim()).find((l) => /^RTL OK: \d+ steps bit-exact$/.test(l));
+  const want = steps === null ? said : `RTL OK: ${steps} steps bit-exact`;
+  if (!want || said !== want) {
+    throw new Error(
+      `owaveform run of ${name} did not reach "${want ?? 'RTL OK: N steps bit-exact'}":\n` +
+        sim.output.join('\n'),
+    );
   }
   console.log(`SUCCESS (owaveform, ${name}): ${want} (${Date.now() - t0} ms)`);
   checked.push(crossCheckIcarus(`slice ${name}`, sources, sim.output));

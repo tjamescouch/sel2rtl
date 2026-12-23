@@ -57,6 +57,52 @@ def examples(bare):
           "claim nothing they did not check")
 
 
+def one_build(node):
+    """`verify_slice.mjs build DIR NAME` checks one build of your own against
+    the integer reference, Icarus and owaveform. A build it passes fails once
+    a constant in its RTL is changed."""
+    # owaveform as this checkout finds it: the published packages under plain
+    # node, or the checkout beside this one under its tsx
+    tsx = SRC.parent.parent / "owaveform" / "tools" / "bench" / "node_modules" / ".bin" / "tsx"
+    if (SRC.parent / "node_modules" / "@owaveform" / "kernel").exists():
+        runner, env = [node], {"OWAVEFORM": "npm"}
+    elif tsx.exists():
+        runner, env = [str(tsx)], {"OWAVEFORM": "checkout"}
+    else:
+        print("one build: not checked (no owaveform: `npm install` here, or a checkout beside)")
+        return
+    if not shutil.which("iverilog"):
+        print("one build: not checked (no iverilog)")
+        return
+    sys.path.insert(0, str(SRC))
+    from sel2rtl import slice as sl
+    src = ("N = 40\n\nacc(x) = y\n"
+           "  where y[t: 0..N] = 0.5 * y[t-1] + 0.25 * x[t-1]\n        y[0] = 0\n")
+    with tempfile.TemporaryDirectory() as td:
+        out = pathlib.Path(td)
+        (out / "acc.sel").write_text(src)
+        sc = {"name": "acc", "function": "acc", "streams": ["x"],
+              "format": {"width": 18, "fraction": 12},
+              "float_check": {"call": "acc(x)", "register": "y", "max_error": 0.01}}
+        sl.build(out / "acc.sel", sc, out, {"x": [((7 * k) % 11 - 5) / 8 for k in range(40)]})
+        cmd = runner + [str(SRC / "verify_slice.mjs"), "build", str(out), "acc"]
+        code, said = run(cmd, os.environ["PATH"], **env)
+        assert code == 0 and "three-way agreement on 1 build(s)" in said, said
+        assert "RTL OK: 40 steps bit-exact" in said, said
+        code, said = run(cmd + ["39"], os.environ["PATH"], **env)
+        assert code != 0 and 'did not reach "RTL OK: 39 steps bit-exact"' in said, said
+        rtl = (out / "acc.v").read_text()
+        assert "18'sd2048" in rtl, "the 0.5 of the recurrence, in Q6.12"
+        (out / "acc.v").write_text(rtl.replace("18'sd2048", "18'sd2047", 1))
+        code, said = run(cmd, os.environ["PATH"], **env)
+        assert code != 0 and "three-way agreement" not in said, said
+        code, said = run(runner + [str(SRC / "verify_slice.mjs"), "build"],
+                         os.environ["PATH"], **env)
+        assert code != 0 and "usage: verify_slice.mjs build DIR NAME [STEPS]" in said, said
+    print("one build: verify_slice.mjs build passes a build of our own, and fails it "
+          "when a constant of its RTL is changed")
+
+
 def main():
     node = shutil.which("node")
     assert node, "node runs the owaveform half of every cross-check"
@@ -100,6 +146,7 @@ def main():
                          "import fs from 'node:fs';"
                          f"crossCheckIcarus('empty', [fs.readFileSync('{uart}', 'utf8')], []);"], os.environ["PATH"])
         assert code != 0 and "no result lines" in out, out
+    one_build(node)
     print("missing tools stop CI, are listed elsewhere, and never read as agreement")
 
 
