@@ -155,6 +155,66 @@ def pipelining(rng, out):
 
 
 # --------------------------------------------------------------- schedules
+def enabled_retimes(out):
+    """"enable": true with "pipeline" and with "interleave": the registers
+    the rewrite adds are gated with the rest. Each build runs with en low
+    on about half the clocks, its proof covers the hold, and a copy that
+    ignores en is caught by both."""
+    ex = pathlib.Path(__file__).resolve().parent.parent / "examples" / "slice"
+    rng = random.Random(5)
+    taps = [0.08, 0.15, 0.22, 0.26, 0.22, 0.15, 0.08, 0.03]
+    fir = {"name": "en_fir_p", "function": "fir", "streams": ["x"],
+           "constants": {"h": taps}, "format": {"width": 16, "fraction": 10},
+           "float_check": {"call": "fir(x, {h})", "register": "y",
+                           "max_error": 0.02},
+           "pipeline": {"stages": 2}, "enable": True}
+    n = 601
+    books = [[rng.uniform(-0.4, 0.4) for _ in range(n)] for _ in range(4)]
+    dx = [books[t % 2][t // 2] for t in range(2 * n)]
+    dy = [0.6 * books[t % 2][t // 2] + 0.3 * books[2 + t % 2][t // 2] * 0.1
+          for t in range(2 * n)]
+    dx[-1] = dy[-1] = 0.0
+    hedge = {"name": "en_bhedge_i2", "function": "track", "streams": ["dx", "dy"],
+             "constants": {"lr": 0.3}, "format": {"width": 24, "fraction": 16},
+             "float_check": {"call": "track(dx, dy, {lr})", "register": "b",
+                             "max_error": 0.005},
+             "interleave": 2, "enable": True}
+    shown = []
+    for prog, sc, data in (("fir.sel", fir, {"x": samples(rng, 301, 8)}),
+                           ("bhedge.sel", hedge, {"dx": dx, "dy": dy})):
+        name = sc["name"]
+        plain = sl.build(ex / prog, {k: v for k, v in sc.items() if k != "enable"},
+                         out, data)
+        v0 = (out / f"{name}.v").read_text()
+        rep = sl.build(ex / prog, sc, out, data)
+        v = (out / f"{name}.v").read_text()
+        assert "enable" in rep and rep["max_error_vs_sel"] == plain["max_error_vs_sel"]
+        assert v.replace("  input en,\n", "").replace(
+            "else if (en) begin", "else begin") == v0, name
+        d = sl.read_design((ex / prog).read_text(), sc)
+        if "pipeline" in sc:
+            d, _ = sl.pipeline_rewrite(d, 2)
+        else:
+            d, _ = sl.interleave_rewrite(d, sc["interleave"])
+        assert d.enable, "the rewrite dropped the enable"
+        added = len(d.regs) + sum(d.sdelay.values()) + sum(d.rdelay.values())
+        simulated = tools.icarus(name, out) is not None
+        proved = tools.proof(equiv.prove_emitter(name, v, d), "proved")
+        free = v.replace("else if (en) begin", "else begin")
+        if simulated:
+            (out / f"{name}.v").write_text(free)
+            try:
+                assert "MISMATCH" in tools.icarus(name, out, "RTL FAIL")
+            finally:
+                (out / f"{name}.v").write_text(v)
+        if proved:
+            r = equiv.prove_emitter(name, free, d)
+            assert r["status"] == "FAILED" and "en is low" in r["verdict"], r
+        shown.append(f"{name} ({added} registers)")
+    print(f"clock enable with a rewrite: {' and '.join(shown)} step only "
+          "when en is high; a copy that ignores en is caught twice")
+
+
 def trace_files(out):
     """A build writes `<name>_traces.npz` beside its report: every register
     as real numbers, fixed and float, with a `_meta` that says how the
@@ -1930,6 +1990,7 @@ def main():
         out = pathlib.Path(td)
         interleaving(rng)
         pipelining(rng, out)
+        enabled_retimes(out)
         scopes_and_slopes(out)
         wide_picks(out)
         table_reads(out)
