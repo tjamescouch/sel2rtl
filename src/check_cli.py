@@ -4,7 +4,8 @@
 
 `sel2rtl build` is run as a user would run it, on examples/first and on
 small programs written here, and `sel2rtl golden` on altered copies of the
-module it generates. A build that stands exits 0; a refusal and a
+module it generates, and `sel2rtl init` on programs with no sidecar. A
+build that stands exits 0; a refusal and a
 failed check exit 1; a check that could not run is said to be not checked
 and, under --strict, exits 3.
 """
@@ -124,6 +125,61 @@ def golden(td, generated, have_icarus):
           "are each said by name")
 
 
+def init(td, full):
+    """`sel2rtl init`: the sidecar drafted from the program and its data,
+    then built by the command with nothing edited."""
+    w = td / "init"
+    w.mkdir()
+    (w / "lowpass.sel").write_text((FIRST / "lowpass.sel").read_text())
+    (w / "d.json").write_text((FIRST / "lowpass_data.json").read_text())
+    code, text = run("init", w / "lowpass.sel", "--data", w / "d.json")
+    assert code == 0, text
+    assert "whose no-overflow proof goes through" in text, text
+    side = json.loads((w / "lowpass.json").read_text())
+    assert side["streams"] == ["x"] and side["data"] == "d.json", side
+    assert side["format"] == {"width": 18, "fraction": 16}, side["format"]
+    assert side["formal"]["bounds"] == {"x": [-0.7, 0.7]}, side["formal"]
+    code, text = run("build", w / "lowpass.sel", "--out", w / "out", "--prove",
+                     *(["--strict"] if full else []))
+    assert code == 0 and "no overflow: proved" in text, text
+    print("init: a drafted sidecar builds as written, and its format is one "
+          "whose no-overflow proof goes through")
+
+    code, text = run("init", w / "lowpass.sel", "--data", w / "d.json")
+    assert code != 0 and "already there" in text, text
+    x = json.loads((w / "d.json").read_text())["x"]
+    (w / "big.json").write_text(json.dumps({"x": [300 * v for v in x]}))
+    code, text = run("init", w / "lowpass.sel", "--data", w / "big.json",
+                     "--width", "8", "--force")
+    assert code != 0 and "too narrow" in text, text
+
+    # a learner: a constant must be named, and no format proves
+    rng = np.random.default_rng(0)
+    xs = rng.uniform(-1, 1, (601, 4))
+    (w / "learn.sel").write_text(
+        (FIRST.parent / "slice" / "learnvec.sel").read_text())
+    (w / "l.json").write_text(json.dumps(
+        {"x": xs.tolist(), "yt": (xs @ [0.6, -0.3, 0.2, -0.5]).tolist()}))
+    code, text = run("init", w / "learn.sel", "--data", w / "l.json")
+    assert code != 0 and "nothing says what lr is" in text, text
+    code, text = run("init", w / "learn.sel", "--data", w / "l.json",
+                     "--const", "lr=0.05", "--width", "24")
+    assert code == 0 and "was not proved at any of" in text, text
+    side = json.loads((w / "learn.json").read_text())
+    assert side["streams"] == [{"name": "x", "size": 4}, "yt"], side
+    assert side["float_check"]["call"] == "learn(x, yt, {lr})", side
+    code, text = run("build", w / "learn.sel", "--out", w / "out", "--prove")
+    assert code == 0 and "no overflow: not proved." in text, text
+    print("init: a learner needs its constant named; drafted with one spare "
+          "bit, it builds, and no overflow is 'not proved'")
+
+    (w / "fir.sel").write_text((FIRST.parent / "slice" / "fir.sel").read_text())
+    code, text = run("init", w / "fir.sel", "--data", w / "d.json")
+    assert code != 0 and "solves a selection" in text, text
+    print("init: a program that solves a selection is pointed at a sidecar "
+          "with a solve block")
+
+
 def main():
     have_icarus = tools.need("iverilog", "the command's simulation line") is not None
     have_yosys = tools.need("yosys", "the command's equivalence line") is not None
@@ -229,6 +285,7 @@ def main():
               "'not checked' with no bounds")
 
         golden(td, good, have_icarus)
+        init(td, have_icarus and have_yosys)
 
     tools.closing("the command line: all checks pass")
 
