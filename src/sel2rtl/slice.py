@@ -4942,6 +4942,31 @@ def error_trend(trace: dict, fl: dict, f: int) -> dict:
         if rising and qs[3] > 2 * qs[0] and qs[3] > 4 * lsb:
             growing.append(rname)
     return {"max_error_vs_float_by_quarter": quarters, "growing": growing}
+def register_names(names) -> str:
+    """The registers of a build, for a message: a scalar by its name, the
+    words of a vector or a matrix as `B__0 to B__8`. An array is flattened
+    row by row, so B[r][c] of a matrix with n columns is B__{r * n + c}."""
+    words, order = {}, []
+    for n in names:
+        base, sep, k = n.rpartition("__")
+        if sep and k.isdigit():
+            if base not in words:
+                words[base] = []
+                order.append(base)
+            words[base].append(int(k))
+        else:
+            order.append(n)
+    out = []
+    for n in order:
+        ks = words.get(n)
+        if ks is None:
+            out.append(f"'{n}'")
+        elif len(ks) == 1:
+            out.append(f"'{n}__{ks[0]}'")
+        else:
+            out.append(f"'{n}__{min(ks)}' to '{n}__{max(ks)}' (flattened "
+                       "row by row)")
+    return ", ".join(out) if out else "none"
 
 
 def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
@@ -5380,9 +5405,9 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
         return report
 
     reg0 = sidecar["float_check"]["register"]
-    if "__" in reg0 and reg0 not in trace:
+    if reg0 not in trace:
         raise Refuse(f"float_check register '{reg0}' is not a register of "
-                     "the build")
+                     f"the build; its registers are {register_names(trace)}")
 
     def _sel_answer(run_data):
         src_rec = _override_top_defs(src, consts) if "pipeline" not in sidecar else src
