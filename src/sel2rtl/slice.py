@@ -4867,6 +4867,69 @@ endmodule
 """
 
 
+def emit_golden_tb(d: Design, trace: dict, stream_vals: dict, steps: int,
+                   top: str, ports: dict, checked: list, tolerance: int = 0,
+                   latency: int = 0, clk: str = "clk", rst: str = "rst",
+                   rst_low: bool = False) -> str:
+    """A testbench for a module written elsewhere: the stimulus and the
+    instants of emit_tb, the module's own port names, and each checked
+    output held to the integer reference within `tolerance` LSB, `latency`
+    clocks late. An output with an unknown bit is a mismatch."""
+    w, f = d.width, d.frac
+    decls, init = [], []
+    for s_ in d.streams:
+        decls.append(f"  reg signed [{w - 1}:0] m_{s_} [0:{steps - 1}];")
+        for t, x in enumerate(stream_vals[s_]):
+            v = _mask(_q(x, f), w)
+            init.append(f"    m_{s_}[{t}] = {'-' if v < 0 else ''}{w}'sd{abs(v)};")
+    for n in checked:
+        decls.append(f"  reg signed [{w - 1}:0] e_{n} [0:{steps - 1}];")
+        decls.append(f"  wire signed [{w - 1}:0] o_{n};")
+        for t, v in enumerate(trace[n]):
+            init.append(f"    e_{n}[{t}] = {'-' if v < 0 else ''}{w}'sd{abs(v)};")
+    feeds = "\n".join(
+        f"  wire signed [{w - 1}:0] f_{s_} = m_{s_}[ti];" for s_ in d.streams)
+    conns = [f".{clk}(clk)", f".{rst}({'~rst' if rst_low else 'rst'})"]
+    conns += [f".{ports[s_]}(f_{s_})" for s_ in d.streams]
+    conns += [f".{ports[n]}(o_{n})" for n in checked]
+    checks = "\n".join(f"""      diff = o_{n} - e_{n}[t - {latency}];
+      if (diff < 0) diff = -diff;
+      if ((^o_{n}) === 1'bx) begin errors = errors + 1; if (errors < 5) $display("MISMATCH {n} at step %0d: an unknown bit, want %0d", t - {latency}, e_{n}[t - {latency}]); end
+      else begin
+        if (diff > worst) worst = diff;
+        if (diff > {tolerance}) begin errors = errors + 1; if (errors < 5) $display("MISMATCH {n} at step %0d: got %0d want %0d", t - {latency}, o_{n}, e_{n}[t - {latency}]); end
+      end""" for n in checked)
+    return f"""// generated testbench: a module written elsewhere vs the integer reference
+// of the SEL program, within {tolerance} LSB, {latency} clock(s) late
+module tb;
+  reg clk = 0, rst = 1;
+  integer t = 0, errors = 0;
+  reg signed [{w + 1}:0] diff, worst;
+{chr(10).join(decls)}
+  wire signed [31:0] ti = (t > {steps - 1}) ? {steps - 1} : t;
+{feeds}
+  {top} dut({", ".join(conns)});
+  always #5 clk = ~clk;
+  initial begin
+    worst = 0;
+{chr(10).join(init)}
+    #12 rst = 0;
+  end
+  always @(negedge clk) if (!rst) begin
+    if (t >= {latency}) begin
+{checks}
+    end
+    t = t + 1;
+    if (t == {steps}) begin
+      if (errors == 0) $display("GOLDEN OK: %0d steps, worst difference %0d LSB", t - {latency}, worst);
+      else $display("GOLDEN FAIL: %0d mismatches in %0d steps, worst difference %0d LSB", errors, t - {latency}, worst);
+      $finish;
+    end
+  end
+endmodule
+"""
+
+
 # ------------------------------------------------------------------ build
 def _flatten_streams(streams, data):
     """Sidecar stream declarations + data -> per-port sample lists."""
