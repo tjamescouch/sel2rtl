@@ -1196,7 +1196,10 @@ def derive_sgd(selection: str, stream_names: list, steps: int,
     With no stream there is nothing to average over, and the objective
     may be written without `E (...)`: `f = @[x: R, y: R] (1 - x)^2 + ...`.
 
-    The derived function returns its first unknown. With
+    The derived function returns its unknown. Where the selection has
+    several and each is one number, it returns them all, `[x, y]`, in the
+    order they are declared; where any is a vector or a matrix, it returns
+    the first. With
     `output=(name, expression)` it returns the expression instead, a number
     worked out at each step from the unknowns and samples of the step
     before: `output=("pred", "top(B onehot(c, 65))")`.
@@ -1262,6 +1265,10 @@ def derive_sgd(selection: str, stream_names: list, steps: int,
              f"-- at step size {step!r}; numeric factors fold into the step."]
     lines += _emit_const_lines(constants)
     ret, out_tree = unknowns[0][0], None
+    if len(unknowns) > 1 and all(n is None for _, n in unknowns):
+        # several numbers: the function returns them all, in the order
+        # the selection declares them
+        ret = "[" + ", ".join(u for u, _ in unknowns) + "]"
     if output is not None:
         ret, out_tree = _read_output(output, names | {fn_name, "N", "t"}
                                      | set(constants or {}))
