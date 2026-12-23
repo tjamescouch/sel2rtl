@@ -104,7 +104,17 @@ def _ival_ev(d, bounds_q, iv, clamp_sqrt=False):
 
     def ev(op):
         if id(op) not in memo:
-            memo[id(op)] = _ev(op)
+            got = _ev(op)
+            promised = d.assumed.get(id(op))
+            if promised is not None:
+                lo, hi, hname = promised
+                got = (max(got[0], lo), min(got[1], hi))
+                if got[0] > got[1]:
+                    raise sl.Refuse(
+                        f"formal.assume gives '{hname}' the range "
+                        f"[{lo / (1 << f):g}, {hi / (1 << f):g}], which "
+                        "holds no value the stream bounds allow it")
+            memo[id(op)] = got
         return memo[id(op)]
 
     def _ev(op):
@@ -348,6 +358,15 @@ def _parse_invariant(d, inv_decl: dict) -> dict[str, tuple[int, int]]:
 
 
 # ------------------------------------------------------------- z3 check
+class _Outside(Exception):
+    """A concrete step took a helper's value outside its formal.assume
+    range: the run is one the promise excludes."""
+
+    def __init__(self, hname, value):
+        super().__init__(hname)
+        self.hname, self.value = hname, value
+
+
 def _eval_step_int(s, d, regs_sym, rhist_sym, ins_sym, iv_for_sqrt,
                    bounds_q, tag: str):
     """Encode one exact integer step of Design `d` into solver `s`.
@@ -370,6 +389,14 @@ def _eval_step_int(s, d, regs_sym, rhist_sym, ins_sym, iv_for_sqrt,
         if key in zmemo:
             return zmemo[key]
         zmemo[key] = v = _ev(op)
+        promised = d.assumed.get(key)
+        if promised is not None:
+            lo, hi, hname = promised
+            if isinstance(v, int):
+                if not lo <= v <= hi:
+                    raise _Outside(hname, v)
+            else:
+                s.add(v >= lo, v <= hi)
         return v
 
     def _ev(op):
@@ -606,7 +633,11 @@ def _replay(d, bounds_q, iv, regs, rhist, ticks):
     broken obligation, or None."""
     regs, rhist = dict(regs), dict(rhist)
     for t, ins in enumerate(ticks):
-        obs, nxt = _eval_step_int(None, d, regs, rhist, ins, iv, bounds_q, "")
+        try:
+            obs, nxt = _eval_step_int(None, d, regs, rhist, ins, iv,
+                                      bounds_q, "")
+        except _Outside:
+            return None         # a run the sidecar's formal.assume excludes
         why = _breach(d, obs, nxt, iv)
         if why:
             return t, why
@@ -615,6 +646,101 @@ def _replay(d, bounds_q, iv, regs, rhist, ticks):
                 rhist[(n, j)] = rhist[(n, j - 1)]
             rhist[(n, 1)] = regs[n]
         regs = nxt
+    return None
+
+
+def _parse_assume(d, decl) -> dict:
+    """formal.assume as {id(Op): (lo, hi, helper name)} in Q ticks."""
+    if not isinstance(decl, dict) or not decl:
+        raise sl.Refuse("formal.assume is an object: the name of a helper "
+                        "function, and the [low, high] its value stays in")
+    f, out, wanted = d.frac, {}, {}
+    table, memo = {}, {}
+
+    def shape_of(top):
+        """A number that two nodes share exactly when they are the same
+        expression. Iterative: a graph can be deeper than the stack."""
+        stack = [top]
+        while stack:
+            op = stack[-1]
+            if id(op) in memo:
+                stack.pop()
+                continue
+            todo = [k for k in (op.a, op.b)
+                    if isinstance(k, sl.Op) and id(k) not in memo]
+            if todo:
+                stack += todo
+                continue
+            key = (op.kind,) + tuple(
+                ("op", memo[id(k)]) if isinstance(k, sl.Op) else ("v", k)
+                for k in (op.a, op.b))
+            memo[id(op)] = table.setdefault(key, len(table))
+            stack.pop()
+        return memo[id(top)]
+
+    for hname, rng in decl.items():
+        if hname not in d.named:
+            called = ", ".join(sorted(d.named)) or "none"
+            raise sl.Refuse(
+                f"formal.assume names '{hname}', which is not a helper "
+                f"function this build calls for a single number; those "
+                f"it calls: {called}")
+        if (not isinstance(rng, (list, tuple)) or len(rng) != 2
+                or not all(isinstance(v, (int, float))
+                           and not isinstance(v, bool) for v in rng)
+                or not rng[0] <= rng[1]):
+            raise sl.Refuse(f"formal.assume['{hname}'] is [low, high], two "
+                            "numbers in order")
+        # inward: the promise is never made wider than it was written
+        lo, hi = math.ceil(rng[0] * (1 << f) - 1e-9), \
+            math.floor(rng[1] * (1 << f) + 1e-9)
+        if lo > hi:
+            raise sl.Refuse(f"formal.assume['{hname}'] holds no value of "
+                            f"the format's step, 1/{1 << f}")
+        for op in d.named[hname]:
+            wanted[shape_of(op)] = (lo, hi, hname)
+    # the graph a design keeps is rebuilt after it is read, so a call is
+    # found by what it computes: every node that is the same expression
+    stack = [op for _, op, _ in d.regs]
+    seen = set()
+    while stack:
+        op = stack.pop()
+        if not isinstance(op, sl.Op) or id(op) in seen:
+            continue
+        seen.add(id(op))
+        hit = wanted.get(shape_of(op))
+        if hit is not None:
+            out[id(op)] = hit
+        stack += [op.a, op.b]
+    return out
+
+
+def left_assumed(d, bounds_q, iv, stream_vals):
+    """Run the build's own samples in exact integers from reset. Returns
+    (helper name, sample number, value) where a helper's value first leaves
+    its formal.assume range, or None when none does."""
+    if not d.assumed:
+        return None
+    w, f = d.width, d.frac
+    cols = {p: [sl._mask(sl._q(float(v), f), w) for v in vals]
+            for p, vals in stream_vals.items()}
+    steps = len(next(iter(cols.values()))) if cols else 1
+    regs, rhist = _reset(d)
+    for t in range(steps):
+        ins = {p: c[t] for p, c in cols.items()}
+        for p, dd in d.sdelay.items():
+            for j in range(1, dd + 1):
+                ins[(p, j)] = cols[p][t - j] if t >= j else 0
+        try:
+            _, nxt = _eval_step_int(None, d, regs, rhist, ins, iv,
+                                    bounds_q, "")
+        except _Outside as e:
+            return e.hname, t, e.value / (1 << f)
+        for n, dd in d.rdelay.items():
+            for j in range(dd, 1, -1):
+                rhist[(n, j)] = rhist[(n, j - 1)]
+            rhist[(n, 1)] = regs[n]
+        regs = {n: sl._mask(v, w) for n, v in nxt.items()}
     return None
 
 
@@ -880,6 +1006,39 @@ def prove(sel_path, sidecar, consts, data_example=None):
                            else size):
                 bounds_q[sl._elem(nm, e)] = qb
 
+    if "assume" in fb:
+        try:
+            d.assumed = _parse_assume(d, fb["assume"])
+        except sl.Refuse as e:
+            return {"name": name, "status": "refused", "why": str(e)}
+
+    def given(report):
+        """A proof that leans on formal.assume says so, and is checked
+        against the build's samples when they are at hand."""
+        if not d.assumed or report["status"] != "proved":
+            return report
+        ranges = {h: [lo / (1 << f), hi / (1 << f)]
+                  for lo, hi, h in d.assumed.values()}
+        said = ", ".join(f"'{h}' in [{a:g}, {b:g}]"
+                         for h, (a, b) in sorted(ranges.items()))
+        report["assumed"] = ranges
+        report["claim"] = (f"given {said}, which the sidecar promises and "
+                           f"nothing here proves: " + report["claim"])
+        if data_example is not None:
+            iv_q = {n: (lo, hi) for n, (lo, hi) in report["invariant"].items()}
+            out = left_assumed(d, bounds_q, iv_q,
+                               sl._flatten_streams(sidecar["streams"],
+                                                   data_example))
+            if out is not None:
+                hname, t, v = out
+                a, b = ranges[hname]
+                return {"name": name, "status": "refused",
+                        "why": f"the build's own samples break "
+                               f"formal.assume: '{hname}' is {v:g} at "
+                               f"sample {t}, outside [{a:g}, {b:g}]"}
+            report["assumed_checked_on"] = "the build's samples"
+        return report
+
     inv_q = None
     if "invariant" in fb:
         try:
@@ -909,14 +1068,14 @@ def prove(sel_path, sidecar, consts, data_example=None):
     if iv is not None and inv_q is None and _ival_fits(d, bounds_q, iv):
         # every wire's interval fits the word, so none wraps and the
         # intervals are the machine's own: no solver is needed
-        return {"name": name, "status": "proved", "induction_ticks": 1,
-                "claim": "for every stream within the declared bounds, at "
-                         "every step, no intermediate exceeds the word: the "
-                         "mask never changes a value (interval bounds, no "
-                         "solver needed)",
-                "invariant": {n: [lo, hi] for n, (lo, hi) in iv.items()},
-                "headroom_bits": (d.width - 1)
-                - _ival_max_abs(d, bounds_q, iv).bit_length()}
+        return given({"name": name, "status": "proved", "induction_ticks": 1,
+                      "claim": "for every stream within the declared bounds, "
+                               "at every step, no intermediate exceeds the "
+                               "word: the mask never changes a value "
+                               "(interval bounds, no solver needed)",
+                      "invariant": {n: [lo, hi] for n, (lo, hi) in iv.items()},
+                      "headroom_bits": (d.width - 1)
+                      - _ival_max_abs(d, bounds_q, iv).bit_length()})
     if iv is not None:
         one, cex = _z3_step(d, bounds_q, iv)
         if one != PROVED:
@@ -1000,11 +1159,11 @@ def prove(sel_path, sidecar, consts, data_example=None):
         return {"name": name, "status": "unprovable", "why": why}
 
     hbits = _z3_headroom_bits(d, bounds_q, iv)
-    return {"name": name, "status": "proved",
-            "induction_ticks": induction_ticks,
-            "claim": "for every stream within the declared bounds, at "
-                     "every step, no intermediate exceeds the word: the "
-                     f"mask never changes a value ({induction_ticks}-tick "
-                     "z3 induction)",
-            "invariant": {n: [lo, hi] for n, (lo, hi) in iv.items()},
-            "headroom_bits": hbits}
+    return given({"name": name, "status": "proved",
+                  "induction_ticks": induction_ticks,
+                  "claim": "for every stream within the declared bounds, at "
+                           "every step, no intermediate exceeds the word: the "
+                           f"mask never changes a value ({induction_ticks}-tick "
+                           "z3 induction)",
+                  "invariant": {n: [lo, hi] for n, (lo, hi) in iv.items()},
+                  "headroom_bits": hbits})
