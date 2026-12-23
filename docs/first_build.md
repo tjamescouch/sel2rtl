@@ -57,6 +57,7 @@ long as it is clocked.
 | `name` | the Verilog module, and the names of the files written |
 | `function` | the definition in the program to compile |
 | `streams` | which of its parameters arrive one sample a clock |
+| `constants` | optional: a value for a parameter of the function that is not a stream, or for a name the program defines at its top level. A name the program defines needs no entry here; one given here replaces the program's value, and the report lists what was replaced under `replaced_definitions` |
 | `data` | a file of samples to check the build on, beside the sidecar; `--data` names another |
 | `format` | the word: 16 bits, 12 of them after the point, so values from -8 to just under 8 in steps of 1/4096 |
 | `float_check` | the call SEL evaluates in float64, the register compared with it, and how far apart the two may be before the build is refused |
