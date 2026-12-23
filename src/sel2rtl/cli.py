@@ -396,6 +396,53 @@ def _peak(v) -> float:
     return float(a.max()) if a.size else 0.0
 
 
+def _walk(node):
+    """Every syntax node under one, itself first."""
+    import dataclasses
+    if dataclasses.is_dataclass(node):
+        yield node
+        for fld in dataclasses.fields(node):
+            yield from _walk(getattr(node, fld.name))
+    elif isinstance(node, (list, tuple)):
+        for x in node:
+            yield from _walk(x)
+
+
+def _solve_binding(tree, fn, lost: list):
+    """Which solved value each of `lost` is: the selection, among those the
+    program solves, that calls `fn` with its unknowns in those places.
+    (target, {parameter: "unknown" or "unknown[i]"}) for the selection that
+    accounts for most of them, or None."""
+    import sel.nodes as N
+    best = None
+    defs = {st.name: st for st in tree if isinstance(st, N.Def)}
+    for st in tree:
+        d = defs.get(st.target) if isinstance(st, N.Strategy) else None
+        if d is None:
+            continue
+        unknowns = {b.name for n in _walk(d.body)
+                    if isinstance(n, N.Binder) and n.kind in ("argmin", "argmax")
+                    for b in n.binds if getattr(b, "name", None)}
+        for call in _walk(d.body):
+            if not (isinstance(call, N.Call) and isinstance(call.fn, N.Name)
+                    and call.fn.id == fn.name and len(call.args) == len(fn.params)):
+                continue
+            bind = {}
+            for prm, arg in zip(fn.params, call.args):
+                if prm not in lost:
+                    continue
+                if isinstance(arg, N.Name) and arg.id in unknowns:
+                    bind[prm] = arg.id
+                elif (isinstance(arg, N.Index) and isinstance(arg.base, N.Name)
+                      and arg.base.id in unknowns and len(arg.args) == 1
+                      and isinstance(arg.args[0], N.Num)
+                      and arg.args[0].text.isdigit()):
+                    bind[prm] = f"{arg.base.id}[{arg.args[0].text}]"
+            if bind and (best is None or len(bind) > len(best[1])):
+                best = (d.name, bind)
+    return best
+
+
 def init(args) -> int:
     """Draft a sidecar: the streams, the constants, the word and the bound."""
     import sel.nodes as N
@@ -416,12 +463,6 @@ def init(args) -> int:
     data = load_data(data_path)
     src = sel_path.read_text()
     tree = parse(src)
-    if any(isinstance(st, N.Strategy) for st in tree):
-        raise SystemExit(
-            f"{sel_path.name} solves a selection (a `via` line). A build that "
-            "bakes a solved value in needs a `solve` block in its sidecar, "
-            "and this command does not draft one: start from "
-            "examples/slice/fir.json")
     fns = [st for st in tree if isinstance(st, N.Def) and st.params is not None
            and st.where]
     names = [st.name for st in fns]
@@ -467,13 +508,22 @@ def init(args) -> int:
             streams.append(prm if a.ndim == 1 else {"name": prm, "size": int(a.shape[1])})
         else:
             lost.append(prm)
+    solve = None
+    if lost:
+        found = _solve_binding(tree, fn, lost)
+        if found:
+            solve = {"target": found[0],
+                     "data": [k for k, v in data.items() if np.ndim(v) > 0],
+                     "bind": found[1]}
+            lost = [q for q in lost if q not in found[1]]
     if lost:
         raise SystemExit(
             f"{fn.name}({', '.join(fn.params)}): nothing says what "
             f"{', '.join(lost)} {'is' if len(lost) == 1 else 'are'}. A "
             f"parameter with samples in {data_path.name} is a stream; one "
             "given there as a single number, or with --const NAME=NUMBER, is "
-            "a constant")
+            "a constant; one that a selection the program solves passes "
+            "to the function as its unknown is solved")
     if not streams:
         raise SystemExit(f"{fn.name}: none of its parameters has samples in "
                          f"{data_path.name}, so there is nothing to clock in")
@@ -482,8 +532,49 @@ def init(args) -> int:
         raise SystemExit("--width is between 4 and 64 bits")
     name = args.name or fn.name
 
-    # how large the values get, from a float run of the graph in a word
-    # wide enough not to matter
+    call = (f"{fn.name}(" + ", ".join(
+        "{" + q + "}" if q in consts or (solve and q in solve["bind"]) else q
+        for q in fn.params) + ")")
+    rel = os.path.relpath(data_path, side_path.parent)
+    base = {"name": name, "function": fn.name, "streams": streams}
+    if consts:
+        base["constants"] = dict(consts)
+    base["data"] = rel
+
+    # a selection is solved once, in a word wide enough not to matter; the
+    # formats are then tried with its values as constants
+    solved = {}
+    if solve:
+        import sel
+        defined = {st.name for st in tree if isinstance(st, N.Def)}
+        prog = sel.Program(src, base_dir=str(sel_path.parent), data={
+            **{k: data[k] for k in solve["data"] if k not in defined},
+            **{k: v for k, v in consts.items() if k not in defined}})
+        with contextlib.redirect_stdout(io.StringIO()):
+            wit = prog.run(solve["target"])
+        if not (wit.converged or wit.converged is None):
+            print(f"{name}: REFUSED. the solve of '{solve['target']}' did "
+                  "not converge, so there is no value to bake in")
+            return 1
+        for prm, expr in solve["bind"].items():
+            unk, _, idx = expr.partition("[")
+            raw = wit.values[unk]
+            if hasattr(raw, "coefficients"):
+                solved[prm] = {"type": "function"}
+                continue
+            v = np.asarray(raw, dtype=float)
+            if idx:
+                solved[prm] = float(v.ravel()[int(idx.rstrip("]"))])
+            else:
+                solved[prm] = float(v) if v.ndim == 0 else v.tolist()
+        if any(isinstance(v, dict) for v in solved.values()):
+            raise SystemExit(f"{name}: '{solve['target']}' solves for a "
+                             "function, and this command drafts sidecars "
+                             "for solved numbers only")
+        consts.update(solved)
+        base["constants"] = dict(consts)
+
+    # how large the values get, from a float run of the graph in that word
     try:
         wide = sl.read_function(src, fn.name, streams, consts, 64, 32, name)
     except sl.Refuse as e:
@@ -512,14 +603,6 @@ def init(args) -> int:
     regs = [n for n, _, _ in wide.regs]
     reg = next((n for n in regs if n == returned or n.startswith(f"{returned}__")),
                regs[0])
-    call = (f"{fn.name}("
-            + ", ".join("{" + q + "}" if q in consts else q for q in fn.params) + ")")
-    rel = os.path.relpath(data_path, side_path.parent)
-    base = {"name": name, "function": fn.name, "streams": streams}
-    if consts:
-        base["constants"] = consts
-    base["data"] = rel
-
     # the widest fraction that holds the data, and up to five narrower: the
     # first whose no-overflow proof goes through for the drafted ranges is
     # the draft; with no proof, one spare bit over what the data reached
@@ -561,6 +644,12 @@ def init(args) -> int:
     sidecar = {**base, "format": {"width": W, "fraction": frac},
                "float_check": {"call": call, "register": reg, "max_error": bound},
                "formal": {"bounds": bounds}}
+    if solve:
+        given_consts = {k: v for k, v in consts.items() if k not in solved}
+        sidecar = {k: v for k, v in sidecar.items() if k != "constants"}
+        if given_consts:
+            sidecar["constants"] = given_consts
+        sidecar["solve"] = solve
     side_path.write_text(json.dumps(sidecar, indent=1) + "\n")
 
     print(f"{side_path}: a sidecar for {fn.name}, drafted from "
@@ -568,8 +657,15 @@ def init(args) -> int:
     shown = [s if isinstance(s, str) else f"{s['name']} ({s['size']} wide)"
              for s in streams]
     print(f"  streams: {', '.join(shown)}")
-    if consts:
-        print("  constants: " + ", ".join(f"{k} = {v:g}" for k, v in consts.items()))
+    given_consts = {k: v for k, v in consts.items() if k not in solved}
+    if given_consts:
+        print("  constants: " + ", ".join(f"{k} = {v:g}" for k, v in given_consts.items()))
+    if solve:
+        for k, v in solved.items():
+            shown = json.dumps(v)
+            print(f"  solved by '{solve['target']}' and baked in: {k} = "
+                  f"{solve['bind'][k]} = "
+                  f"{shown if len(shown) < 60 else shown[:56] + ' ...'}")
     print(f"  format: Q{W - frac}.{frac} in {W} bits; values reach "
           f"{peak:.3g} on this data and in the ranges below")
     if proved:

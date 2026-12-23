@@ -173,11 +173,46 @@ def init(td, full):
     print("init: a learner needs its constant named; drafted with one spare "
           "bit, it builds, and no overflow is 'not proved'")
 
+    # a value the program solves for: the selection that passes its unknown
+    # to the function is found, solved once, and written as a solve block
+    from example_slice import fir_data, fir_true_taps
     (w / "fir.sel").write_text((FIRST.parent / "slice" / "fir.sel").read_text())
-    code, text = run("init", w / "fir.sel", "--data", w / "d.json")
-    assert code != 0 and "solves a selection" in text, text
-    print("init: a program that solves a selection is pointed at a sidecar "
-          "with a solve block")
+    (w / "f.json").write_text(json.dumps(fir_data()))
+    code, text = run("init", w / "fir.sel", "--data", w / "f.json", "--width", "24")
+    assert code == 0 and "solved by 'fit' and baked in: h = h = [" in text, text
+    side = json.loads((w / "fir.json").read_text())
+    assert side["solve"] == {"target": "fit", "data": ["x", "target"],
+                             "bind": {"h": "h"}}, side["solve"]
+    assert "constants" not in side and side["float_check"]["call"] == "fir(x, {h})", side
+    code, text = run("build", w / "fir.sel", "--out", w / "out", "--prove",
+                     *(["--strict"] if full else []))
+    assert code == 0 and "no overflow: proved" in text, text
+    taps = json.loads((w / "out" / "fir_report.json").read_text())["solved_constants"]["h"]
+    assert max(abs(a - b) for a, b in zip(taps, fir_true_taps())) < 1e-3, taps
+    print("init: a filter whose taps the program solves for gets a solve "
+          "block; it builds as written with the taps recovered")
+
+    # two parameters that are entries of one unknown, k[0] and k[1]
+    from example_slice import pll_data
+    (w / "pll.sel").write_text((FIRST.parent / "slice" / "pll.sel").read_text())
+    (w / "p.json").write_text(json.dumps(pll_data()))
+    code, text = run("init", w / "pll.sel", "--data", w / "p.json", "--width", "24")
+    assert code == 0, text
+    side = json.loads((w / "pll.json").read_text())
+    assert side["solve"]["bind"] == {"kp": "k[0]", "ki": "k[1]"}, side["solve"]
+    code, text = run("build", w / "pll.sel", "--out", w / "out")
+    assert code == 0 and "baked in: ki = 0.0257" in text, text
+    print("init: a loop whose two gains are entries of one unknown binds "
+          "each to its entry, and builds")
+
+    # a parameter that is neither in the data nor an unknown of a selection
+    (w / "odd.sel").write_text(
+        (FIRST.parent / "slice" / "fir.sel").read_text()
+        .replace("fir(x, h) = y", "fir(x, h, g) = y")
+        .replace("fir(x, h)[t]", "fir(x, h, 2.0)[t]"))
+    code, text = run("init", w / "odd.sel", "--data", w / "f.json")
+    assert code != 0 and "nothing says what g is" in text, text
+    print("init: a parameter no selection solves for is still asked for by name")
 
 
 def links(td):

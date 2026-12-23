@@ -95,7 +95,15 @@ lowpass.json: a sidecar for lowpass, drafted from lowpass_data.json (201 steps)
   edit: the data's own range, rounded outward, is rarely the range the
   input is promised to keep.
 
-It does not draft a `solve` block, a pipeline or a schedule.
+- A parameter the program solves for needs nothing from you. Where a
+  selection with a `via` line passes its unknown to the function, as
+  `fir(x, h)` does inside `fit` in [`examples/slice/fir.sel`](../examples/slice/fir.sel),
+  the selection is solved once and the sidecar gets a `solve` block that
+  bakes the value in. The data file then also holds what the selection
+  reads, there `target`.
+
+It does not draft a pipeline or a schedule, and a selection that solves for
+a function is not drafted.
 
 ## What comes back
 
