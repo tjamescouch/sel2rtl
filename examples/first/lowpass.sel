@@ -1,0 +1,6 @@
+T = 200
+a = 0.125
+
+lowpass(x) = y
+  where y[t: 0..T] = y[t-1] + a * (x[t-1] - y[t-1])
+        y[0] = 0
