@@ -48,6 +48,7 @@ a signed word in the sidecar's format. The names are the module's own:
 | `--top NAME` | the module to instantiate | |
 | `--port NAME=PORT` | its port for a stream or a checked register | `in_NAME` for a stream, `r_NAME` for a register |
 | `--clk`, `--rst` | its clock and reset ports | `clk`, `rst` |
+| `--en PORT` | its clock-enable port: the bench lowers it on about half the clocks, and steps and latency count enabled clocks | none: a step every clock |
 | `--rst-active-low` | the reset is asserted low | high |
 | `--check a,b` or `all` | the registers compared | the sidecar's `float_check.register` |
 | `--tolerance LSB` | how far an output may be from the reference | 0, bit-exact |

@@ -73,6 +73,26 @@ def _is_select(op) -> bool:
             and nz.a.a is c and nz.b.a.kind == "neg" and nz.b.a.a is c)
 
 
+def _tdiv(num: int, den: int) -> int:
+    """num / den truncated toward zero, as Verilog's signed `/` and the
+    integer reference have it."""
+    q = abs(num) // abs(den)
+    return q if (num >= 0) == (den >= 0) else -q
+
+
+def _divisor_side(c: int, e: int):
+    """The part of a divisor's interval a quotient's bound is worked out
+    on: the interval itself when zero is outside it, else its positive
+    part, else its negative one. None for the interval [0, 0]."""
+    if c > 0 or e < 0:
+        return (c, e)
+    if e > 0:
+        return (1, e)
+    if c < 0:
+        return (c, -1)
+    return None
+
+
 def _ival_ev(d, bounds_q, iv, clamp_sqrt=False):
     """An evaluator: op -> its integer interval, for registers in iv."""
     w, f = d.width, d.frac
@@ -159,11 +179,19 @@ def _ival_ev(d, bounds_q, iv, clamp_sqrt=False):
             hi0 = sl._log_q_raw(max(ahi, 1), w, f)
             return (min(lo0, hi0) - 1, max(lo0, hi0) + 1)
         if op.kind == "div":
-            raise sl.Refuse(
-                "no-overflow for a division by a signal is not proved: "
-                "the quotient's range needs the divisor proved away from "
-                "zero, which intervals cannot carry -- the float shadow "
-                "stays the guarantee")
+            (a, b), (c, e) = ev(op.a), ev(op.b)
+            side = _divisor_side(c, e)
+            if (c <= 0 <= e and not clamp_sqrt) or side is None:
+                raise sl.Refuse(
+                    "no-overflow for a division by a signal is not proved: "
+                    "the quotient's range needs the divisor away from zero, "
+                    "and its interval is "
+                    f"[{c / (1 << f):.6g}, {e / (1 << f):.6g}] -- the float "
+                    "shadow stays the guarantee")
+            # truncation is monotone, and the exact quotient takes its
+            # extremes at the corners
+            qs = [_tdiv(x << f, y) for x in (a, b) for y in side]
+            return (min(qs), max(qs))
         if op.kind == "sqrt":
             a, b = ev(op.a)
             if a < 0 and not clamp_sqrt:
@@ -351,11 +379,31 @@ def _eval_step_int(s, d, regs_sym, rhist_sym, ins_sym, iv_for_sqrt,
             return ins_sym[op.a] if not op.b else ins_sym[(op.a, op.b)]
         if op.kind == "reg":
             return regs_sym[op.a] if not op.b else rhist_sym[(op.a, op.b)]
-        if op.kind == "div":
-            raise sl.Refuse(
-                "no-overflow for a division by a signal is not proved")
         fresh[0] += 1
         k = fresh[0]
+        if op.kind == "div":
+            a, b = ev(op.a), ev(op.b)
+            side = _divisor_side(*ival(op.b))
+            if side is None:
+                raise sl.Refuse(
+                    "no-overflow for a division by a signal is not proved: "
+                    "the divisor is always zero")
+            lo_d, hi_d = side
+            big = 1 << (w - 1)
+            if isinstance(a, int) and isinstance(b, int):
+                obligations.append(("divisor", 0 if lo_d <= b <= hi_d else big))
+                v = _tdiv(a << f, b) if b else 0
+            else:
+                # the divisor must stay on the side of zero the quotient's
+                # bound was worked out on; the quotient itself is only
+                # bounded here, as sin, exp, log and sqrt are
+                obligations.append(("divisor", z3.If(
+                    z3.And(b >= lo_d, b <= hi_d), z3.IntVal(0), z3.IntVal(big))))
+                lo, hi = ival(op)
+                v = z3.Int(f"dv_{tag}_{k}")
+                s.add(v >= lo, v <= hi)
+            obligations.append((op.kind, v))
+            return v
         if op.kind == "step":
             a = ev(op.a)
             one = sl._q(1.0, f)

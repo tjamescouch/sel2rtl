@@ -125,6 +125,28 @@ def golden(td, generated, have_icarus):
           "are each said by name")
 
 
+def enable(td, have_icarus, have_yosys):
+    """A sidecar with "enable": true, through both commands."""
+    o = td / "en"
+    code, text = run("build", FIRST / "lowpass.sel", "--sidecar",
+                     FIRST / "lowpass_en.json", "--out", o, "--prove",
+                     *(["--strict"] if have_icarus and have_yosys else []))
+    assert code == 0 and "no overflow: proved" in text, text
+    assert "  input en,\n" in (o / "lowpass_en.v").read_text()
+    rep = json.loads((o / "lowpass_en_report.json").read_text())
+    assert "enable" in rep, rep
+    if have_icarus:
+        g = ("golden", FIRST / "lowpass.sel", "--sidecar",
+             FIRST / "lowpass_en.json", "--dut", o / "lowpass_en.v",
+             "--top", "lowpass_en", "--out", o)
+        code, text = run(*g, "--en", "en")
+        assert code == 0 and "worst difference 0 LSB" in text, text
+        code, text = run(*g)
+        assert code == 1 and "does NOT agree" in text, text
+    print("enable: the first example with an en port builds and proves; "
+          "golden --en drives the port, and without it the module never steps")
+
+
 def init(td, full):
     """`sel2rtl init`: the sidecar drafted from the program and its data,
     then built by the command with nothing edited."""
@@ -350,6 +372,7 @@ def main():
               "'not checked' with no bounds")
 
         golden(td, good, have_icarus)
+        enable(td, have_icarus, have_yosys)
         init(td, have_icarus and have_yosys)
         links(td)
 

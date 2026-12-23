@@ -313,7 +313,8 @@ def golden(args) -> int:
     tb = out / f"{name}_golden_tb.v"
     tb.write_text(sl.emit_golden_tb(
         d, trace, stream_vals, steps, args.top, ports, checked,
-        args.tolerance, args.latency, args.clk, args.rst, args.rst_active_low))
+        args.tolerance, args.latency, args.clk, args.rst, args.rst_active_low,
+        args.en))
     wrote = [tb]
     for s in d.streams:
         hp = out / f"{name}_in_{s}.hex"
@@ -763,6 +764,9 @@ def main(argv=None) -> int:
     g.add_argument("--clk", default="clk", help="its clock port (default: clk)")
     g.add_argument("--rst", default="rst",
                    help="its synchronous reset port (default: rst)")
+    g.add_argument("--en", metavar="PORT",
+                   help="its clock-enable port, if it has one: the bench "
+                        "lowers it on about half the clocks")
     g.add_argument("--rst-active-low", action="store_true",
                    help="the reset is asserted low")
     g.add_argument("--check", help="the registers to compare, with commas, "
