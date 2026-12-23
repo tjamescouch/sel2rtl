@@ -62,7 +62,9 @@ the yosys/z3 next-state proof covers it (bvsdiv truncates the same
 way), while the exp table is a named gap beside the sine's.
 `example_softmax.py` carries the battery: Icarus bit-exact on both,
 planted one-LSB bugs in each primitive caught, out-of-domain data
-refused, no-overflow refusing division by name. The one-clock
+refused. No overflow is proved for `ratio`, whose sidecar keeps the
+divisor in [0.5, 2]; for `softmax2` it is not, by name, because the sum
+of two table values reaches zero in Q6.10. The one-clock
 divider is slow and the number is published, not hidden: ratio 8.2
 MHz, softmax2 17.2 MHz on the 25F, both floored in CI.
 
