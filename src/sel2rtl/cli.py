@@ -618,8 +618,12 @@ def init(args) -> int:
                          f"{W} is too narrow")
     returned = fn.body.id if isinstance(fn.body, N.Name) else None
     regs = [n for n, _, _ in wide.regs]
-    reg = next((n for n in regs if n == returned or n.startswith(f"{returned}__")),
-               regs[0])
+    reg = next((n for n in regs if n == returned or n.startswith(f"{returned}__")), None)
+    if reg is None:
+        print(f"{name}: REFUSED. '{fn.name}' returns an expression rather than a "
+              f"register name ({', '.join(regs)}); add a float_check.register "
+              "or return the register directly")
+        return 1
     # the widest fraction that holds the data, and up to five narrower: the
     # first whose no-overflow proof goes through for the drafted ranges is
     # the draft; with no proof, one spare bit over what the data reached

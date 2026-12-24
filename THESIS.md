@@ -70,7 +70,8 @@ slice with a sidecar and nothing else.
   bound 0.02 for both. Icarus and owaveform are bit-exact; the exp
   table is the named equivalence gap. example_block_sel.py. The
   unrolled build has 1056 multiply or table sites, so it is not for
-  the board; a schedule for it needs a square root unit first.
+  the board; a scheduled build (`block4_s`) uses the square root unit
+  and fits on the board (see T6 below).
 - [ ] The survey headline moves off 0 of 19 compiling as spelled.
   Target: at least the attention and router families (proposed).
   Status 2026-12-20: 7 of 20 compile -- transformer attn, stories

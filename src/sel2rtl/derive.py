@@ -59,6 +59,8 @@ def _touch(e, u):
 
 def _wide(e, unknowns):
     """Is e certainly a vector or a matrix, going by the unknowns alone?"""
+    if isinstance(e, N.Vec):
+        return True
     if isinstance(e, N.Name):
         return unknowns.get(e.id) is not None
     if isinstance(e, N.BinOp):
@@ -164,10 +166,19 @@ def _back(e, adj, grads, unknowns, consts=None):
                              "unknown with itself; only terms linear in "
                              "each unknown (or symmetric u . (P u)) are "
                              "derived")
+            res_wide = _wide(e, unknowns)
             if any(_touch(e.left, u) for u in unknowns):
+                if not _wide(e.left, unknowns) and res_wide:
+                    raise Refuse("the objective multiplies a scalar that holds "
+                                 "an unknown by an array; only products matching "
+                                 "the unknown's shape are derived there")
                 _back(e.left, _mul(adj, ("ast", e.right)), grads,
                       unknowns, consts)
             if any(_touch(e.right, u) for u in unknowns):
+                if not _wide(e.right, unknowns) and res_wide:
+                    raise Refuse("the objective multiplies a scalar that holds "
+                                 "an unknown by an array; only products matching "
+                                 "the unknown's shape are derived there")
                 _back(e.right, _mul(("ast", e.left), adj), grads,
                       unknowns, consts)
             return
@@ -185,7 +196,9 @@ def _back(e, adj, grads, unknowns, consts=None):
             # need a sum the adjoint here does not carry.
             num_u = any(_touch(e.left, u) for u in unknowns)
             den_u = any(_touch(e.right, u) for u in unknowns)
-            if den_u and _wide(e.left, unknowns) != _wide(e.right, unknowns):
+            res_wide = _wide(e, unknowns)
+            if ((den_u and _wide(e.left, unknowns) != _wide(e.right, unknowns))
+                    or (num_u and not _wide(e.left, unknowns) and res_wide)):
                 raise Refuse("the objective divides a vector by a number "
                              "that holds an unknown (or the reverse); only "
                              "a quotient of two numbers, or of two arrays "

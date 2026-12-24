@@ -97,8 +97,8 @@ python3 sel2rtl/src/example_block_sel.py
 block behind a UART on an iCESugar-Pro (Lattice ECP5, 25 MHz): 64 bytes
 in -- sixteen Q7.13 inputs, little-endian -- and 16 bytes of logits back,
 with the RGB LED walking receive/compute/sent. The testbench is
-generated from the solve's own artifacts (stimulus from the emitted
-testbench, expected logits from the float reference), never hardcoded,
+generated from the solve's own artifacts (stimulus and expected logits
+from `out/block4_s_ref.json`, the integer reference), never hardcoded,
 because the trained weights are not bit-identical across platforms.
 `make sim` gates on Icarus and the owaveform kernel printing the same
 logits as the reference, and CI re-runs the whole chain -- solve,

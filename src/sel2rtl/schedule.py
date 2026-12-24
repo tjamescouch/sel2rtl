@@ -1179,8 +1179,8 @@ def clock(p: Plan, s: dict, u: dict, A) -> dict:
     n["tab"] = none(A.exp, s["ix"])
     if p.rom:                    # the address a clock, the entry the next
         n["ri"] = None if s["P"] is None or not u["rl"] else (
-            s["P"], p.rom[u["rb"]:u["rb"] + u["rl"]])
-        n["rv"] = none(lambda at: A.rom(*at), s["ri"])
+            s["P"], p.rom[u["rb"]:u["rb"] + u["rl"]], u["rb"])
+        n["rv"] = none(lambda at: A.rom(at[0], at[1]), s["ri"])
     last = p.div_clocks()
     for i in range(p.dividers):
         was = s["div"][i]        # (a, b, bits done)
@@ -1335,8 +1335,15 @@ def _check_table(p: Plan, A, s, form) -> None:
         if isinstance(at[0], tuple):
             size[at[0][1]] = max(size.get(at[0][1], 0), k)
     names = sorted(size)
-    entry = {_entry_form(A, x, j): (x, j) for x in names
-             for j in range(size[x])}
+    entry = {}
+    same_pairs = []
+    for x in names:
+        for j in range(size[x]):
+            ef = _entry_form(A, x, j)
+            if ef in entry:
+                same_pairs.append((entry[ef], (x, j)))
+            else:
+                entry[ef] = (x, j)
     one, case = 1 << A.f, {}
 
     def where(at):
@@ -1399,6 +1406,9 @@ def _check_table(p: Plan, A, s, form) -> None:
     for combo in itertools.product(*[[None, *range(size[x])] for x in names]):
         case.clear()
         case.update(zip(names, combo))
+        if any((case[x1] == j1) != (case[x2] == j2)
+               for (x1, j1), (x2, j2) in same_pairs):
+            continue
         for i, (reg, _, _) in enumerate(plain):
             got = s["o"].get(i)
             if got is None or under(got) != under(g_plain[i]):

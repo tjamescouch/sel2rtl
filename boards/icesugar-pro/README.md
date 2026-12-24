@@ -18,6 +18,7 @@ The grid price solvers go on the same board: see [`prices/`](prices/README.md).
 ## Verify before silicon (no FPGA toolchain needed)
 
 ```sh
+python3 ../../src/example_block.py       # trains weights and writes out/block4_ref.json
 python3 ../../src/example_block_sel.py   # writes out/block4_s.v
 make sim
 ```

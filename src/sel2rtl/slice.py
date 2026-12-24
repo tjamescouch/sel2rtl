@@ -394,11 +394,20 @@ def _fold(expr, ctx, ienv, modc):
             return None
         if k is not None and k[0] == "mapdef" and len(k[2]) == len(idx):
             _, d, names, scope = k
-            _in_its_range(d, idx, scope, modc)
-            memo, key = scope["__folds__"], (nm, *idx)
-            if key not in memo:
-                memo[key] = None
+            # a cached None is "not a constant"; _FOLDING is "being folded now"
+            memo = scope["__folds__"]
+            busy = any(k[0] == nm and v is _FOLDING for k, v in memo.items())
+            idx = _from_end(d, tuple(idx), scope, modc, busy)
+            key = (nm, *idx)
+            if key in memo:
+                return None if memo[key] is _FOLDING else memo[key]
+            _in_its_range(d, idx, scope, modc, busy)
+            memo[key] = _FOLDING
+            try:
                 memo[key] = _fold(d.body, scope, dict(zip(names, idx)), modc)
+            except BaseException:
+                del memo[key]
+                raise
             return memo[key]
         if k is not None:
             nf = _lang.entry_to_floats(k)
@@ -618,14 +627,38 @@ def _mentions(e, name: str) -> bool:
     return any(_mentions(getattr(e, f), name) for f in getattr(e, "__dataclass_fields__", ()))
 
 
-def _in_its_range(d, idx, scope, modc) -> None:
+_FOLDING = object()             # in a "__folds__" memo: this entry is being folded
+
+
+def _from_end(d, idx, scope, modc, busy: bool):
+    """A negative index counts from the end, as in SEL: `x[-1]` over
+    `t: 0..3` is `x[3]`. That is for a read from outside the definition. A
+    read made while the definition is itself being worked out (`busy`: by
+    its own body, or by another definition its body reads) is a recurrence
+    looking back past its first entry, and `_in_its_range` refuses it."""
+    if busy or len(idx) != 1 or idx[0] >= 0:
+        return idx
+    ix = next((ix for ix in (d.index or ()) if isinstance(ix, N.BindIn)), None)
+    if ix is None:
+        return idx
+    try:
+        lo, hi = _domain(ix, scope, {}, modc, d.name)
+    except Refuse:              # a range that is not a constant: left as it is
+        return idx
+    at = hi + 1 + idx[0]
+    return (at,) if lo <= at <= hi else idx
+
+
+def _in_its_range(d, idx, scope, modc, busy: bool = False) -> None:
     """Refuse a read of an indexed definition outside the range it is given.
 
     `x[t: 0..3] = x[t-1] + 1` with no `x[0] = ...` reads x[-1], x[-2] and so
     on without end; it used to stop at Python's recursion limit. SEL refuses
-    it too ("defined in terms of itself")."""
-    if not _mentions(d.body, d.name):
-        return                  # not a recurrence: a negative index counts from the end
+    it too ("defined in terms of itself"). So does a pair that read each
+    other (`a[t] = b[t-1] + 1`, `b[t] = a[t-1]`): neither body names itself,
+    so `busy` says the definition is already being worked out (F288)."""
+    if not busy and not _mentions(d.body, d.name):
+        return                  # not a recurrence: nothing to run away
     for ix, v in zip(d.index or (), idx):
         if not isinstance(ix, N.BindIn):
             continue
@@ -2881,6 +2914,9 @@ def interleave_rewrite(d: Design, C: int):
         if op.kind == "log":
             v = pre(op.a)
             return 0 if v <= 0 else _mask(_log_q_raw(v, w, f, llut, lscale), w)
+        if op.kind == "rom":
+            idx = _trunc_q(pre(op.a), f)
+            return _mask(_q(op.b[idx], f), w) if 0 <= idx < len(op.b) else 0
         if op.kind == "div":
             av, bv = pre(op.a), pre(op.b)
             if bv == 0:
@@ -3064,6 +3100,8 @@ def _map_read(name: str, pos: tuple, ctx, modc):
     if entry[0] == "maprec":
         _, step_d, base_dict, ixname, scope = entry
         memo = scope["__memo__"]
+        pos = _from_end(step_d, pos, scope, modc, any(
+            k[0] == name and v is None for k, v in memo.items()))
         key = (name,) + pos
         if key in memo:
             if memo[key] is None:
@@ -3089,6 +3127,9 @@ def _map_read(name: str, pos: tuple, ctx, modc):
         return val
 
     memo = entry[3]["__memo__"]
+    _, d, idxnames, scope = entry
+    busy = any(k[0] == name and v is None for k, v in memo.items())
+    pos = _from_end(d, pos, scope, modc, busy)
     key = (name,) + pos
     if key in memo:
         if memo[key] is None:
@@ -3096,8 +3137,7 @@ def _map_read(name: str, pos: tuple, ctx, modc):
                          "same position")
         return memo[key]
     memo[key] = None
-    _, d, idxnames, scope = entry
-    _in_its_range(d, pos, scope, modc)
+    _in_its_range(d, pos, scope, modc, busy)
     memo[key] = lower(d.body, scope, name,
                       dict(zip(idxnames, pos)), modc)
     return memo[key]
@@ -5441,10 +5481,44 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
                 if not (abs(_q(x, f)) < lim):
                     raise Refuse(f"the table entry {x} does not fit "
                                  f"Q{w - f}.{f}; refusing the build")
+                if x != 0 and _q(x, f) == 0:
+                    below_lsb.add(float(x))
         for ch in (op.a, op.b):
             if hasattr(ch, "kind"):
                 _gconsts(ch)
 
+    # `x < 2^(w-f-1)` holds for every x the word can carry, and that bound is
+    # the one constant the word cannot: onehot(c, k) asks it of its last
+    # entry when k is as far as the format reaches (F230). A gate that keeps
+    # a 0-or-1 condition only when that is true is the condition itself.
+    top_int = float(lim >> f)
+    oh_memo = {}
+
+    def _is_bit(op):
+        return op.kind == "step" or (
+            op.kind == "sub" and op.a.kind == "const" and op.a.a == 1.0
+            and op.b.kind == "step")
+
+    def _drop_top_oh(op):
+        if not hasattr(op, "kind"):
+            return op
+        oid = id(op)
+        if oid in oh_memo:
+            return oh_memo[oid]
+        a = _drop_top_oh(op.a)
+        b = _drop_top_oh(op.b)
+        if (op.kind == "zgate" and _is_bit(a) and b.kind == "step"
+                and b.a.kind == "sub" and b.a.a.kind == "const"
+                and b.a.a.a == top_int):
+            res = a
+        elif a is op.a and b is op.b:
+            res = op
+        else:
+            res = Op(op.kind, a, b)
+        oh_memo[oid] = res
+        return res
+
+    d = dataclasses.replace(d, regs=[(n, _drop_top_oh(op), b) for n, op, b in d.regs])
     for _, op, _ in d.regs:
         _gconsts(op)
     if below_lsb:

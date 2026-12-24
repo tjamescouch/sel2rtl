@@ -346,9 +346,11 @@ class _Step:
         self.top, self.ab = top, ab
         relation = re.search(rf"^\(define-fun \|{top}_t\| .*?^\)\)",
                              smt2, re.S | re.M).group(0)
-        self.next = {reg: after for after, reg in re.findall(
-            rf"^  \(= \(\|({top}#[\d#]+)\| state\) "
-            rf"\(\|({top}#[\d#]+)\| next_state\)\)", relation, re.M)}
+        self.next = {}
+        for node_id, const_val, reg in re.findall(
+            rf"^  \(= (?:(?:\(\|({top}#[\d#]+)\| state\))|(#b[01]+|true|false)) "
+            rf"\(\|({top}#[\d#]+)\| next_state\)\)", relation, re.M):
+            self.next[reg] = (True, node_id) if node_id else (False, const_val)
         assert len(self.next) == relation.count("next_state)"), \
             "a line of yosys's transition relation was not understood"
         self.model, self.sort, self.reg = [], {}, {}
@@ -427,7 +429,8 @@ class _Step:
         goals = []
         for reg, val in want:
             at, part = self.reg["mem" if isinstance(reg, tuple) else reg]
-            after = f"(|{self.next[at]}| s)"
+            nxt_is_state, nxt_val = self.next[at]
+            after = f"(|{nxt_val}| s)" if nxt_is_state else nxt_val
             if isinstance(reg, tuple):
                 after = f"(select {after} {_bv(reg[0], self.ab)})"
             if part:
@@ -567,13 +570,14 @@ class _Clock:
             out = f"(ite {ok} (store {out} {a} {self.v(A, v)}) {out})"
         return out
 
-    def rom_at(self, A, a, row) -> str:
+    def rom_at(self, A, a, row, base=None) -> str:
         """The address register for entry trunc(a) of the table `row`: where
         that entry is in the ROM, or 0, which holds 0, off the table."""
         w, f, p = self.w, self.f, self.p
         ra = dict(p.layout)["rb"]
-        base = next(b for b in range(1, len(p.rom))
-                    if p.rom[b:b + len(row)] == row)
+        if base is None:
+            base = next(b for b in range(1, len(p.rom))
+                        if p.rom[b:b + len(row)] == row)
         va = self.v(A, a)
         i = (f"(bvashr (ite (bvslt {va} {_bv(0, w)}) (bvadd {va} "
              f"{_bv((1 << f) - 1, w)}) {va}) {_bv(f, w)})")
