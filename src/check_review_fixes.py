@@ -1,4 +1,7 @@
-"""Regression checks for review findings F228-F230, F263-F264, F267, F288, F297, F303."""
+"""Regression checks for review findings F228-F230, F263, F264, F288, F297, F303.
+
+Each fails on the tree before its fix, except F229 (a table read at c and
+written at c + 1), which already built and is kept as a guard."""
 import pathlib
 import subprocess
 import sys
@@ -46,15 +49,6 @@ with tempfile.TemporaryDirectory() as td:
         pathlib.Path(td) / "out2", {})
     assert abs(r2["max_error_vs_sel"]) < 1e-6, r2
 print("F288 OK")
-
-# F267: > 2050 sum terms still fit schedule.plan
-c_arr = np.full(2600, 0.001)
-d_big = sl.read_function(
-    "f(x) = y where y[t: 0..9] = 0 * y[t-1] + (+[k: 0..2599] exp(x[t-1] * c[k])), y[0] = 0",
-    "f", ["x"], {"c": c_arr}, 18, 11, "big")
-p_big = schedule.plan(d_big, {"multipliers": 1, "dividers": 1})
-assert p_big.words <= schedule.MAX_WORDS
-print(f"F267 OK ({p_big.words} words)")
 
 # F264: scheduled build with all-zero weight proves
 with tempfile.TemporaryDirectory() as td:

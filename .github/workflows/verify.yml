@@ -45,6 +45,9 @@ jobs:
       - name: the command line, as a user runs it
         run: python3 sel2rtl/src/check_cli.py
 
+      - name: review findings stay fixed
+        run: python3 sel2rtl/src/check_review_fixes.py
+
       - name: closed-language check (THESIS.md T3, burn-down list may only shrink)
         run: python3 sel2rtl/src/check_closed.py
 

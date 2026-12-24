@@ -802,24 +802,18 @@ def plan(d, spec: dict) -> Plan:
     # each block takes the lowest run of words free from its first write to
     # its last read
     blocks.sort(key=lambda vs: min(born[v] for v in vs))
-    def _pack(blks):
-        a_map, u_list = {}, []
-        for vs in blks:
-            at, k, a, run = min(born[v] for v in vs), len(vs), 0, 0
-            while run < k:
-                if a == len(u_list):
-                    u_list.append(-1)
-                run = run + 1 if u_list[a] < at else 0
-                a += 1
-            end = max(last[v] for v in vs)
-            for i, v in enumerate(vs):
-                a_map[v] = a - k + i
-                u_list[a - k + i] = end
-        return a_map, u_list
-
-    addr, until = _pack(blocks)
-    if len(until) > MAX_WORDS:
-        addr, until = _pack([(v,) for vs in blocks for v in vs])
+    addr, until = {}, []                 # until[a]: the clock word a is last read
+    for vs in blocks:
+        at, k, a, run = min(born[v] for v in vs), len(vs), 0, 0
+        while run < k:
+            if a == len(until):
+                until.append(-1)
+            run = run + 1 if until[a] < at else 0
+            a += 1
+        end = max(last[v] for v in vs)
+        for i, v in enumerate(vs):
+            addr[v] = a - k + i
+            until[a - k + i] = end
     words = max(len(until), 1)
     if words > MAX_WORDS:
         raise sl.Refuse(f"this schedule keeps {words} values at once and the "

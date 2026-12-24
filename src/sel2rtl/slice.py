@@ -394,27 +394,20 @@ def _fold(expr, ctx, ienv, modc):
             return None
         if k is not None and k[0] == "mapdef" and len(k[2]) == len(idx):
             _, d, names, scope = k
+            # a cached None is "not a constant"; _FOLDING is "being folded now"
             memo = scope["__folds__"]
-            in_cycle = any(v is None for v in memo.values())
-            if not in_cycle and len(idx) == 1 and idx[0] < 0:
-                for ix in (d.index or ()):
-                    if isinstance(ix, N.BindIn):
-                        try:
-                            lo, hi = _domain(ix, scope, {}, modc, d.name)
-                            mapped = hi + 1 + idx[0]
-                            if lo <= mapped <= hi:
-                                idx = (mapped,)
-                        except Refuse:
-                            pass
-                        break
+            busy = any(k[0] == nm and v is _FOLDING for k, v in memo.items())
+            idx = _from_end(d, tuple(idx), scope, modc, busy)
             key = (nm, *idx)
             if key in memo:
-                if memo[key] is None:
-                    raise Refuse(f"'{nm}{list(idx)}' depends on itself at the same position")
-                return memo[key]
-            _in_its_range(d, idx, scope, modc, allow_neg=not in_cycle)
-            memo[key] = None
-            memo[key] = _fold(d.body, scope, dict(zip(names, idx)), modc)
+                return None if memo[key] is _FOLDING else memo[key]
+            _in_its_range(d, idx, scope, modc, busy)
+            memo[key] = _FOLDING
+            try:
+                memo[key] = _fold(d.body, scope, dict(zip(names, idx)), modc)
+            except BaseException:
+                del memo[key]
+                raise
             return memo[key]
         if k is not None:
             nf = _lang.entry_to_floats(k)
@@ -634,14 +627,38 @@ def _mentions(e, name: str) -> bool:
     return any(_mentions(getattr(e, f), name) for f in getattr(e, "__dataclass_fields__", ()))
 
 
-def _in_its_range(d, idx, scope, modc, allow_neg=True) -> None:
+_FOLDING = object()             # in a "__folds__" memo: this entry is being folded
+
+
+def _from_end(d, idx, scope, modc, busy: bool):
+    """A negative index counts from the end, as in SEL: `x[-1]` over
+    `t: 0..3` is `x[3]`. That is for a read from outside the definition. A
+    read made while the definition is itself being worked out (`busy`: by
+    its own body, or by another definition its body reads) is a recurrence
+    looking back past its first entry, and `_in_its_range` refuses it."""
+    if busy or len(idx) != 1 or idx[0] >= 0:
+        return idx
+    ix = next((ix for ix in (d.index or ()) if isinstance(ix, N.BindIn)), None)
+    if ix is None:
+        return idx
+    try:
+        lo, hi = _domain(ix, scope, {}, modc, d.name)
+    except Refuse:              # a range that is not a constant: left as it is
+        return idx
+    at = hi + 1 + idx[0]
+    return (at,) if lo <= at <= hi else idx
+
+
+def _in_its_range(d, idx, scope, modc, busy: bool = False) -> None:
     """Refuse a read of an indexed definition outside the range it is given.
 
     `x[t: 0..3] = x[t-1] + 1` with no `x[0] = ...` reads x[-1], x[-2] and so
     on without end; it used to stop at Python's recursion limit. SEL refuses
-    it too ("defined in terms of itself")."""
-    if allow_neg and not _mentions(d.body, d.name):
-        return                  # not a recurrence: a negative index counts from the end
+    it too ("defined in terms of itself"). So does a pair that read each
+    other (`a[t] = b[t-1] + 1`, `b[t] = a[t-1]`): neither body names itself,
+    so `busy` says the definition is already being worked out (F288)."""
+    if not busy and not _mentions(d.body, d.name):
+        return                  # not a recurrence: nothing to run away
     for ix, v in zip(d.index or (), idx):
         if not isinstance(ix, N.BindIn):
             continue
@@ -3072,18 +3089,8 @@ def _map_read(name: str, pos: tuple, ctx, modc):
     if entry[0] == "maprec":
         _, step_d, base_dict, ixname, scope = entry
         memo = scope["__memo__"]
-        if len(pos) == 1 and pos[0] < 0 and not any(
-                k[0] == name and v is None for k, v in memo.items()):
-            for ix in (step_d.index or ()):
-                if isinstance(ix, N.BindIn):
-                    try:
-                        lo, hi = _domain(ix, scope, {}, modc, name)
-                        mapped = hi + 1 + pos[0]
-                        if lo <= mapped <= hi:
-                            pos = (mapped,)
-                    except Refuse:
-                        pass
-                    break
+        pos = _from_end(step_d, pos, scope, modc, any(
+            k[0] == name and v is None for k, v in memo.items()))
         key = (name,) + pos
         if key in memo:
             if memo[key] is None:
@@ -3110,18 +3117,8 @@ def _map_read(name: str, pos: tuple, ctx, modc):
 
     memo = entry[3]["__memo__"]
     _, d, idxnames, scope = entry
-    in_cycle = any(v is None for v in memo.values())
-    if not in_cycle and len(pos) == 1 and pos[0] < 0:
-        for ix in (d.index or ()):
-            if isinstance(ix, N.BindIn):
-                try:
-                    lo, hi = _domain(ix, scope, {}, modc, name)
-                    mapped = hi + 1 + pos[0]
-                    if lo <= mapped <= hi:
-                        pos = (mapped,)
-                except Refuse:
-                    pass
-                break
+    busy = any(k[0] == name and v is None for k, v in memo.items())
+    pos = _from_end(d, pos, scope, modc, busy)
     key = (name,) + pos
     if key in memo:
         if memo[key] is None:
@@ -3129,7 +3126,7 @@ def _map_read(name: str, pos: tuple, ctx, modc):
                          "same position")
         return memo[key]
     memo[key] = None
-    _in_its_range(d, pos, scope, modc, allow_neg=not in_cycle)
+    _in_its_range(d, pos, scope, modc, busy)
     memo[key] = lower(d.body, scope, name,
                       dict(zip(idxnames, pos)), modc)
     return memo[key]
@@ -5422,8 +5419,17 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
             if hasattr(ch, "kind"):
                 _gconsts(ch)
 
+    # `x < 2^(w-f-1)` holds for every x the word can carry, and that bound is
+    # the one constant the word cannot: onehot(c, k) asks it of its last
+    # entry when k is as far as the format reaches (F230). A gate that keeps
+    # a 0-or-1 condition only when that is true is the condition itself.
     top_int = float(lim >> f)
     oh_memo = {}
+
+    def _is_bit(op):
+        return op.kind == "step" or (
+            op.kind == "sub" and op.a.kind == "const" and op.a.a == 1.0
+            and op.b.kind == "step")
 
     def _drop_top_oh(op):
         if not hasattr(op, "kind"):
@@ -5433,7 +5439,7 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
             return oh_memo[oid]
         a = _drop_top_oh(op.a)
         b = _drop_top_oh(op.b)
-        if (op.kind == "zgate" and b.kind == "step"
+        if (op.kind == "zgate" and _is_bit(a) and b.kind == "step"
                 and b.a.kind == "sub" and b.a.a.kind == "const"
                 and b.a.a.a == top_int):
             res = a
