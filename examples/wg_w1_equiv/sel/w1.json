@@ -1,0 +1,30 @@
+{
+ "name": "w1_sel",
+ "eval": {
+  "expr": "w1(x)",
+  "output": "y"
+ },
+ "streams": [
+  {
+   "name": "x",
+   "size": 48
+  }
+ ],
+ "data": "w1_data.json",
+ "format": {
+  "width": 10,
+  "fraction": 1
+ },
+ "float_check": {
+  "call": "w1(x)",
+  "max_error": 0.0
+ },
+ "formal": {
+  "bounds": {
+   "x": [
+    -8.0,
+    7.0
+   ]
+  }
+ }
+}
