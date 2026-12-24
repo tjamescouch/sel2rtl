@@ -2,6 +2,7 @@
 
 Each fails on the tree before its fix, except F229 (a table read at c and
 written at c + 1), which already built and is kept as a guard."""
+import os
 import pathlib
 import subprocess
 import sys
@@ -124,10 +125,13 @@ with tempfile.TemporaryDirectory() as td:
     p_init = pathlib.Path(td) / "lp.sel"
     p_init.write_text("lp(x) = 4 * y where y[t: 0..9] = y[t-1] + 0.125 * (x[t-1] - y[t-1]), y[0] = 0\n")
     np.savez(pathlib.Path(td) / "lp.npz", x=np.sin(np.arange(10) * 0.1))
-    import os
+    # the child finds sel2rtl where this script did, installed or not
+    here = str(pathlib.Path(__file__).resolve().parent)
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(
+        [here] + ([os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else []))}
     proc = subprocess.run(
         [sys.executable, "-m", "sel2rtl", "init", str(p_init), "--data", str(pathlib.Path(td) / "lp.npz")],
-        capture_output=True, text=True, env=os.environ)
+        capture_output=True, text=True, env=env)
     assert proc.returncode == 1, (proc.returncode, proc.stdout, proc.stderr)
     assert "wraps" not in proc.stdout
     assert "expression" in proc.stdout, proc.stdout
