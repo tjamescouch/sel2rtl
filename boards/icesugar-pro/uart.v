@@ -14,24 +14,28 @@ module uart_rx(
   reg [15:0] cnt;
   reg [2:0] bitn;
   reg [7:0] shift;
+  // rx is asynchronous to clk: two flops before any logic reads it
+  reg rx_meta, rx_s;
   always @(posedge clk) begin
     if (rst) begin
+      rx_meta <= 1; rx_s <= 1;
       state <= 0; cnt <= 0; bitn <= 0; valid <= 0; data <= 0; shift <= 0;
     end else begin
+      rx_meta <= rx; rx_s <= rx_meta;
       valid <= 0;
       if (state == 0) begin
         cnt <= 0; bitn <= 0;
-        if (rx == 0) state <= 1;
+        if (rx_s == 0) state <= 1;
       end else if (state == 1) begin
         // half a bit in: confirm the start bit, align to mid-bit
         if (cnt == (DIV / 2)) begin
           cnt <= 0;
-          if (rx == 0) state <= 2; else state <= 0;
+          if (rx_s == 0) state <= 2; else state <= 0;
         end else cnt <= cnt + 1;
       end else if (state == 2) begin
         if (cnt == DIV - 1) begin
           cnt <= 0;
-          shift <= {rx, shift[7:1]};
+          shift <= {rx_s, shift[7:1]};
           if (bitn == 7) state <= 3; else bitn <= bitn + 1;
         end else cnt <= cnt + 1;
       end else begin

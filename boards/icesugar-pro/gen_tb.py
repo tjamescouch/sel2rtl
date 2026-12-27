@@ -42,8 +42,9 @@ def main() -> None:
     w("  always @(posedge clk) if (mv) $display(\"BYTE %d\", md);")
     w(f"  always #{PERIOD // 2} clk = ~clk;")
     w("  initial begin")
-    w("    clk = 0; btn_n = 0; rx = 1; mrst = 1;")
-    w(f"    #{4 * PERIOD} btn_n = 1; mrst = 0;")
+    # the button is never pressed: a board has only its power-on reset
+    w("    clk = 0; btn_n = 1; rx = 1; mrst = 1;")
+    w(f"    #{4 * PERIOD} mrst = 0;")
     w(f"    #{4 * BIT};")
     t = 0
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Ask the board for grid prices before and after a load step. Stdlib only.
 
-    python3 talk.py lmp5 [/dev/tty.usbmodem*]
+    python3 talk.py lmp5 [/dev/cu.usbmodem*]
     python3 talk.py lmp5 --replay lmp5.icarus   a simulated board's answers
 
 Each line is one answer: the registers n steps after the load changed (first,

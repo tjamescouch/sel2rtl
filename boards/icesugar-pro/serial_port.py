@@ -3,10 +3,12 @@ import glob
 import os
 import sys
 import termios
+import time
 
 
 def find_port() -> str:
-    ports = glob.glob("/dev/tty.usbmodem*") + glob.glob("/dev/ttyACM*")
+    # cu, not tty: on macOS opening tty.* waits for a carrier that never comes
+    ports = glob.glob("/dev/cu.usbmodem*") + glob.glob("/dev/ttyACM*")
     if not ports:
         sys.exit("no serial port found; pass it explicitly")
     return ports[0]
@@ -23,4 +25,7 @@ def open_port(path: str) -> int:
     attrs[6][termios.VMIN] = 0
     attrs[6][termios.VTIME] = 20      # 2 s read timeout
     termios.tcsetattr(fd, termios.TCSANOW, attrs)
+    # loading the FPGA glitches its TX pin, which leaves a stray byte queued
+    time.sleep(0.2)
+    termios.tcflush(fd, termios.TCIFLUSH)
     return fd
