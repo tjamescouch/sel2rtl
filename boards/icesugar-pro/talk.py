@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Talk to the transformer on the board. Stdlib only.
 
-    python3 talk.py [/dev/tty.usbmodem*]
+    python3 talk.py [/dev/cu.usbmodem*]
 
 Sends reference sample 0 (16 Q7.13 words) over the iCELink CDC
 serial port and prints the four logits the FPGA answers. Inputs and

@@ -49,10 +49,10 @@ except the contents of the exp table, which simulation checks.
 | whole design, LFE5U-25F | used |
 |---|---|
 | MULT18X18D | 6 of 28 (21%) |
-| TRELLIS_COMB | 1,852 of 24,288 (7%) |
-| TRELLIS_FF | 1,062 of 24,288 (4%) |
-| DP16KD | 16 of 56 (28%) |
-| clock | 56 MHz; the board runs at 25 |
+| TRELLIS_COMB | 1,835 of 24,288 (7%) |
+| TRELLIS_FF | 1,070 of 24,288 (4%) |
+| DP16KD | 20 of 56 (35%) |
+| clock | 55 MHz; the board runs at 25 |
 
 An answer takes 632 clocks, 25 us at 25 MHz. The 64-byte UART packet takes
 5.5 ms. CI builds the bitstream on every push.
@@ -67,7 +67,7 @@ B11/A11/A12, button L14.
 ## Talk to it
 
 ```sh
-python3 talk.py                 # stdlib only; finds /dev/tty.usbmodem*
+python3 talk.py                 # stdlib only; finds /dev/cu.usbmodem*
 ```
 
 sends sample 0 and prints the logits. If they read

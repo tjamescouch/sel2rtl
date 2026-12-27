@@ -22,7 +22,16 @@ module top(
 );
   parameter DIV = 217;   // 25 MHz / 115200
 
-  wire rst = ~btn_n;
+  // Reset for 15 clocks after configuration, then whenever the button is
+  // down. Without the first, nothing starts until someone presses it.
+  reg [3:0] por;
+  reg btn_meta, btn_s;
+  initial por = 0;
+  always @(posedge clk25) begin
+    btn_meta <= btn_n; btn_s <= btn_meta;
+    if (por != 15) por <= por + 1;
+  end
+  wire rst = (por != 15) | ~btn_s;
 
   wire [7:0] rxd;
   wire rxv;
