@@ -4593,8 +4593,12 @@ def emit_scheduled(p) -> str:
     for name, bits in p.layout:
         L.append(f"  wire [{bits - 1}:0] u_{name} = u[{at + bits - 1}:{at}];")
         at += bits
-    L += ["  always @* begin", "    case (pc)"]
-    L += [f"      {pb}'d{i}: rom = {rb}'h{r:x};" for i, r in enumerate(p.rows)]
+    # busy is in the address so that idle reads a zero row. Clearing u when
+    # not busy instead becomes the block RAM's own reset, and on an ECP5 that
+    # lost the last row, the one that raises done.
+    L += ["  always @* begin", "    case ({busy, pc})"]
+    L += [f"      {{1'b1, {pb}'d{i}}}: rom = {rb}'h{r:x};"
+          for i, r in enumerate(p.rows)]
     L += [f"      default: rom = {rb}'h0;", "    endcase", "  end"]
 
     delays = []                       # (register, next value, reset value)
@@ -4808,7 +4812,7 @@ def emit_scheduled(p) -> str:
           "      done <= 1'b0;"]
     L += [f"      r_{n} <= {lit(base_of[n])};" for n, _, _ in plain]
     L += [f"      {n} <= {lit(b)};" for n, _, b in delays]
-    L += ["    end else begin", f"      u <= busy ? rom : {rb}'h0;",
+    L += ["    end else begin", "      u <= rom;",
           "      done <= u_cm;",
           "      if (!busy) begin", "        busy <= start;",
           f"        pc <= {pb}'d0;",
