@@ -114,7 +114,7 @@ simulated here; the larger ones were built to be counted.
 
 - **Placed, routed, and run on silicon at 4 x 4** on the iCESugar-Pro (`LFE5U-25F-6BG256C`:
   4,459 `TRELLIS_COMB` = 18%, 424 FFs, 76.87 MHz `Fmax`, all 257 cooling steps bit-exact over
-  115200 8N1 UART in [`boards/icesugar-pro/annealer/`](../../boards/icesugar-pro/annealer/README.md));
+  115200 8N1 UART in [`boards/icesugar-pro/annealer/`](../../boards/icesugar-pro/annealer/README.md) — **[Open Live Silicon Capture (`silicon_capture.vcd`) in owaveform →](https://tjamescouch.github.io/owaveform/?vcd=https://raw.githubusercontent.com/tjamescouch/sel2rtl/main/boards/icesugar-pro/annealer/silicon_capture.vcd)**);
   larger grids above were built to be counted, not placed and routed.
 - **Grid problems only**, with couplings of +1 or -1. Max-Cut on a general graph or
   a Sherrington-Kirkpatrick glass needs every spin to see every other.

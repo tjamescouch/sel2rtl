@@ -7,6 +7,10 @@ the Muse Lab iCESugar-Pro (ECP5 LFE5U-25F, CABGA256). Zero hand-written annealer
 core Verilog: every RNG step, checkerboard heat-bath threshold comparison, and
 1-bit spin register comes straight from `annealer.sel`.
 
+![Live ECP5 LFE5U-25F silicon capture cooling from E = +2 to the exact ground state E = -22 across 257 clocks in owaveform](silicon_waveform.png)
+
+**[Open Live Silicon Capture (`silicon_capture.vcd`) in owaveform →](https://tjamescouch.github.io/owaveform/?vcd=https://raw.githubusercontent.com/tjamescouch/sel2rtl/main/boards/icesugar-pro/annealer/silicon_capture.vcd)**
+
 ## Autonomous Desk Mode + UART Protocol (115200 8N1)
 
 - **Autonomous boot / button (`L14`)**: Immediately after bitstream load (or
