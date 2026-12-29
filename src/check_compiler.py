@@ -2584,6 +2584,12 @@ def narrow_wires(out):
         if most > 1 and tools.proof(equiv.prove_emitter("probe", emit(d), d), "proved"):
             assert equiv.prove_emitter("probe", emit(d, _lane=short), d)["status"] == "FAILED", term
 
+    # a gate into wide products: the proof has to know the gate before the
+    # product, or it compares two multipliers of different shapes and stalls
+    d = read(program("0.25 * v[t-1] * (u[t-1] * (1.0 * (v[t-1] > u[t-1])))"), ["v", "u"])
+    assert cut_down(emit(d))
+    tools.proof(equiv.prove_emitter("probe", emit(d), d), "proved")
+
     # one branch open: an OR. On a raw word both can open, so the sum stays
     assert " | " in emit(read(program(f"select({V}, v[t-1], u[t-1])"), ["v", "u"]))
     raw = read(program("select(v[t-1], u[t-1], v[t-1])"), ["v", "u"])

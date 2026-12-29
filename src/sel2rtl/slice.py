@@ -4571,8 +4571,8 @@ def _lane(values, w: int):
 # ------------------------------------------------------------------ verilog
 def emit_verilog(d: Design, cuts: dict | None = None) -> str:
     """The design as Verilog. cuts, if given, is filled with id(op) -> wire
-    name where the prover does well to cut: at every square root, and at
-    every sum of a select's two branches that is emitted as an OR."""
+    name where the prover does well to stop: at every square root, every
+    narrow wire, and every sum of a select's branches emitted as an OR."""
     w, f = d.width, d.frac
     ew = 2 * w + 32
     use_sin = any(_has_sin(op) for _, op, _ in d.regs)
@@ -4669,6 +4669,8 @@ def emit_verilog(d: Design, cuts: dict | None = None) -> str:
         size = f"[{hi - lo}:0] " if hi > lo else ""
         lines.append(f"  wire {size}{n}b = {body};")
         lines.append(f"  wire signed [{w - 1}:0] {n} = {widen(f'{n}b', hi, lo, signed)};")
+        if cuts is not None:
+            cuts[id(op)] = n
         return n
 
     def widen(b, hi, lo, signed=False) -> str:

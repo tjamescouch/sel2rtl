@@ -113,7 +113,7 @@ def main():
     r = equiv.prove_emitter("mlp3", verilog, d)
     print(f"[equiv] mlp3: {r['status']}")
     tools.proof(r, "proved")
-    gate = re.search(r"wire signed \[23:0\] g_\d+ = \(\S+ (>) ", verilog)
+    gate = re.search(r"wire g_\d+b = \S+ (>) ", verilog)
     bugged = verilog[:gate.start(1)] + ">=" + verilog[gate.end(1):]
     r = equiv.prove_emitter("mlp3", bugged, d)
     if tools.proof(r, "FAILED"):
