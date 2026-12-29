@@ -97,6 +97,7 @@ Stories, architecture notes, and training lessons for every rung live in [`NOTES
 - [`docs/schedules.md`](docs/schedules.md) — schedules: one op graph on a few shared multipliers, dividers and a pick unit, and how each is proved.
 - [`docs/tables.md`](docs/tables.md) — table reads, and a learned table kept in a memory.
 - [`docs/slice_survey.md`](docs/slice_survey.md) — generated function-by-function report across `sel`'s 96-file examples corpus.
+- [`owl/product.md`](owl/product.md) — product specification, component contracts, and behavior specs (part of [omnicompile](https://github.com/tjamescouch/omnicompile)).
 
 ## License
 
