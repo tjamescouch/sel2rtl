@@ -112,13 +112,14 @@ def rtl():
         print("rtl: 4 x 4: z3 proves each clock of the Verilog is the compiled program's, for every state and input")
 
 
+LIMIT = 900    # seconds, against a hang: 28,133 LUTs take about 70 on an M-series Mac, and longer in CI
 PROVE = """
 read_verilog {source}; proc; opt_clean; rename annealer4 gold; design -stash gold
 read_json {netlist}; read_verilog -icells +/ecp5/cells_sim.v; hierarchy -top annealer4
 proc; flatten; opt_clean; rename annealer4 gate; design -stash gate
 design -copy-from gold -as gold gold; design -copy-from gate -as gate gate
 miter -equiv -flatten -make_assert gold gate m; hierarchy -top m; opt -full
-sat -verify -tempinduct -prove-asserts -seq 1 -set-at 1 in_rst 1 -maxsteps 5 -timeout 100 m
+sat -verify -tempinduct -prove-asserts -seq 1 -set-at 1 in_rst 1 -maxsteps 5 -timeout {limit} m
 """
 
 
@@ -146,9 +147,11 @@ def synth():
     print("synth: owaveform:", next(ln for ln in said.stdout.splitlines() if ln.startswith("SYNTH")))
 
     def proves(path):
-        ran = subprocess.run(["yosys", "-p", PROVE.format(source=source, netlist=path)], capture_output=True, text=True)
+        ran = subprocess.run(["yosys", "-p", PROVE.format(source=source, netlist=path, limit=LIMIT)], capture_output=True, text=True)
         if "Induction step proven: SUCCESS!" in ran.stdout and ran.returncode == 0:
             return True
+        if "TIMEOUT" in ran.stdout + ran.stderr:
+            raise SystemExit(f"ERROR: Yosys did not finish the proof in {LIMIT} seconds; nothing is shown either way")
         assert "proof did fail" in ran.stdout + ran.stderr, (ran.stdout + ran.stderr)[-1500:]
         return False
     assert proves(netlist), "owaveform's netlist is not the source"
