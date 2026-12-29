@@ -19,6 +19,11 @@ and requires each check to fail (F111: the rst=0 proof alone never
 looks at the reset branch, and yosys's transition relation abstracts
 the edge).
 
+A register the emitter keeps as one bit is read here through its port, a
+word that is 0 or 1.0 for either value of the bit. "Every register state"
+is then every state the hardware has, and a next value that is not 0 or
+1.0 has no bit to match it, so a register narrowed wrongly fails.
+
 Scope, honestly: builds whose graphs use the sine, exp, or log LUTs are
 not yet proved here (the tables would need an exact Array encoding);
 they are reported as a named gap, and keep the empirical referees.

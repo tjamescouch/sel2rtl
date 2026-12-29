@@ -4427,6 +4427,113 @@ def float_run(d: Design, stream_vals: dict, steps: int | None = None) -> dict:
     return trace
 
 
+# -------------------------------------------------------- one-bit registers
+_FEW = 16                        # past this many values an op may hold any
+
+
+def _values(op, d: Design, bits: set, memo: dict):
+    """Every word `op` can hold, as a set, or None for "any": the registers
+    in `bits` hold 0 or 1.0, and every other register, every input and every
+    random word may be anything. Each op is worked out on whole words, wrap
+    included, as reference_run does it, so no overflow proof is assumed."""
+    if id(op) in memo:
+        return memo[id(op)][1]
+    w, f = d.width, d.frac
+    ev = lambda o: _values(o, d, bits, memo)                          # noqa: E731
+
+    def each(fn, *sets):
+        if any(s is None for s in sets):
+            return None
+        got = {_mask(fn(*v), w) for v in itertools.product(*sets)}
+        return got if len(got) <= _FEW else None
+
+    k, got = op.kind, None
+    if k == "const":
+        got = {_mask(_q(op.a, f), w)}
+    elif k == "reg" and op.a in bits:
+        got = {0, 1 << f}
+    elif k == "step":
+        a = ev(op.a)
+        got = {0, 1 << f} if a is None else {(1 << f) if v > 0 else 0 for v in a}
+    elif k == "zgate":
+        gate = ev(op.a)
+        if gate == {0}:
+            got = {0}
+        elif gate is not None and 0 not in gate:
+            got = ev(op.b)
+        else:
+            held = ev(op.b)
+            got = None if held is None else held | {0}
+    elif k == "rom":
+        got = {_mask(_q(v, f), w) for v in op.b} | {0}
+        got = got if len(got) <= _FEW else None
+    elif k == "add" and _picks_one(op, ev, w):
+        a, b = ev(op.a.b), ev(op.b.b)
+        got = None if a is None or b is None else a | b
+        got = got if got is None or len(got) <= _FEW else None
+    elif (k == "add" and op.a.kind == op.b.kind == "relu"
+          and op.b.a.kind == "neg" and op.b.a.a is op.a.a):           # abs(x)
+        got = each(lambda v: max(v, 0) + max(_mask(-v, w), 0), ev(op.a.a))
+    elif k == "add":
+        got = each(lambda a, b: a + b, ev(op.a), ev(op.b))
+    elif k == "sub":
+        got = each(lambda a, b: a - b, ev(op.a), ev(op.b))
+    elif k == "mul" and f:
+        got = each(lambda a, b: (a * b + (1 << (f - 1))) >> f, ev(op.a), ev(op.b))
+    elif k == "neg":
+        got = each(lambda a: -a, ev(op.a))
+    elif k == "relu":
+        got = each(lambda a: max(a, 0), ev(op.a))
+    elif k == "floor":
+        got = each(lambda a: (a >> f) << f, ev(op.a))
+    memo[id(op)] = (op, got)
+    return got
+
+
+def _picks_one(op, ev, w: int) -> bool:
+    """Whether `op` is select's zgate(c, a) + zgate(1 - [c != 0], b) with
+    exactly one gate open. [c != 0] is (c > 0) + (-c > 0), and the lowest
+    word is its own negation: there both gates open and the sum is a + b, so
+    c must be known never to be that word."""
+    ga, gb = op.a, op.b
+    if ga.kind != "zgate" or gb.kind != "zgate":
+        return False
+    c, z = ga.a, gb.a
+    if not (z.kind == "sub" and z.a.kind == "const" and z.a.a == 1.0
+            and z.b.kind == "add" and z.b.a.kind == z.b.b.kind == "step"
+            and z.b.a.a is c and z.b.b.a.kind == "neg" and z.b.b.a.a is c):
+        return False
+    held = ev(c)
+    return held is not None and -(1 << (w - 1)) not in held
+
+
+def one_bit_registers(d: Design) -> set:
+    """The registers proved to hold only 0 or 1.0 at every step, whatever the
+    inputs. By induction: each starts at 0 or 1.0, and its next value is 0 or
+    1.0 whenever all of the set hold 0 or 1.0 now. The largest such set is
+    found by dropping, until none is left to drop, each register that fails.
+
+    A register that is not proved is not in the set, true of it or not. The
+    claim is about one step from any state, so equiv.prove_emitter, which
+    does not read this set, proves it again on the Verilog."""
+    if d.frac >= d.width - 1:            # the word does not hold 1.0
+        return set()
+    bit = {0, 1 << d.frac}
+    bits = {n for n, _, b in d.regs if _q(b, d.frac) in bit}
+    while bits:
+        memo: dict = {}
+        fails = set()
+        for n, op, _ in d.regs:
+            if n in bits:
+                got = _values(op, d, bits, memo)
+                if got is None or not got <= bit:
+                    fails.add(n)
+        if not fails:
+            break
+        bits -= fails
+    return bits
+
+
 # ------------------------------------------------------------------ verilog
 def emit_verilog(d: Design, sqrt_wires: dict | None = None) -> str:
     """The design as Verilog. sqrt_wires, if given, is filled with
@@ -4672,7 +4779,15 @@ def emit_verilog(d: Design, sqrt_wires: dict | None = None) -> str:
 
     ports = ["  input clk", "  input rst"] + (["  input en"] if d.enable else [])
     ports += [f"  input signed [{w - 1}:0] in_{s}" for s in d.streams]
-    ports += [f"  output reg signed [{w - 1}:0] r_{n}" for n, _, _ in d.regs]
+    # a register that holds only 0 or 1.0 is kept as one bit, b_ and its
+    # name; r_ and its name is still a word, wired from the bit
+    bits = one_bit_registers(d)
+    ports += [f"  output {'' if n in bits else 'reg '}signed [{w - 1}:0] r_{n}"
+              for n, _, _ in d.regs]
+
+    def word(b):
+        return f"{{{w - f - 1}'d0, {b}{f', {f}' + chr(39) + 'd0' if f else ''}}}"
+
     head = (f"// generated by sel2rtl slice from SEL source -- do not edit\n"
             f"// Q{w - f}.{f}; sin: {SINN}-entry table, index (x*K)>>2F mod {SINN};\n"
             f"// exp: {EXPN + 1}-entry table over [{EXPLO:g}, 0], nearest,\n"
@@ -4727,7 +4842,15 @@ def emit_verilog(d: Design, sqrt_wires: dict | None = None) -> str:
     base_of = {n: b for n, _, b in d.regs}
     for n, dd in sorted(d.rdelay.items()):
         for j in range(1, dd + 1):
-            body.append(f"  reg signed [{w - 1}:0] dr_{n}_{j};")
+            if n in bits:
+                body.append(f"  reg bd_{n}_{j};")
+                body.append(f"  wire signed [{w - 1}:0] dr_{n}_{j} = {word(f'bd_{n}_{j}')};")
+            else:
+                body.append(f"  reg signed [{w - 1}:0] dr_{n}_{j};")
+    for n, _, _ in d.regs:
+        if n in bits:
+            body.append(f"  reg b_{n};              // r_{n} is only ever 0 or 1")
+            body.append(f"  assign r_{n} = {word(f'b_{n}')};")
 
     nxt = []
     for n, op, _ in d.regs:
@@ -4737,25 +4860,28 @@ def emit_verilog(d: Design, sqrt_wires: dict | None = None) -> str:
 
     seq = ["  always @(posedge clk) begin", "    if (rst) begin"]
     for n, _, b in d.regs:
-        seq.append(f"      r_{n} <= {lit(_mask(_q(b, d.frac), w))};")
+        seq.append(f"      b_{n} <= 1'b{int(_q(b, f) != 0)};" if n in bits else
+                   f"      r_{n} <= {lit(_mask(_q(b, d.frac), w))};")
     for s, dd in sorted(d.sdelay.items()):
         for j in range(1, dd + 1):
             seq.append(f"      d_{s}_{j} <= {lit(0)};")
     for n, dd in sorted(d.rdelay.items()):
         bl = lit(_mask(_q(base_of[n], d.frac), w))
         for j in range(1, dd + 1):
-            seq.append(f"      dr_{n}_{j} <= {bl};")
+            seq.append(f"      bd_{n}_{j} <= 1'b{int(_q(base_of[n], f) != 0)};" if n in bits
+                       else f"      dr_{n}_{j} <= {bl};")
     seq.append("    end else if (en) begin" if d.enable else "    end else begin")
     for n in nxt:
-        seq.append(f"      r_{n} <= n_{n};")
+        seq.append(f"      b_{n} <= n_{n}[{f}];" if n in bits else f"      r_{n} <= n_{n};")
     for s, dd in sorted(d.sdelay.items()):
         seq.append(f"      d_{s}_1 <= in_{s};")
         for j in range(2, dd + 1):
             seq.append(f"      d_{s}_{j} <= d_{s}_{j - 1};")
     for n, dd in sorted(d.rdelay.items()):
-        seq.append(f"      dr_{n}_1 <= r_{n};")
+        r, dr = ("b", "bd") if n in bits else ("r", "dr")
+        seq.append(f"      {dr}_{n}_1 <= {r}_{n};")
         for j in range(2, dd + 1):
-            seq.append(f"      dr_{n}_{j} <= dr_{n}_{j - 1};")
+            seq.append(f"      {dr}_{n}_{j} <= {dr}_{n}_{j - 1};")
     seq += ["    end", "  end"]
     return head + "\n".join(body + lines + seq) + "\nendmodule\n"
 
@@ -5794,6 +5920,9 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
     (out_dir / f"{name}_tb.v").write_text(bench)
     shared = {"schedule": sched.report()} if sched else {}
     shared.update(_series_report(d, sched is not None))
+    bits = set() if sched else one_bit_registers(d)
+    if bits:                             # a scheduled build keeps whole words
+        shared["one_bit_registers"] = [n for n, _, _ in d.regs if n in bits]
     trend = error_trend(trace, fl, f)
     if trend["max_error_vs_float_by_quarter"]:
         shared["error_trend"] = trend

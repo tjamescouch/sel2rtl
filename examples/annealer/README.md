@@ -60,17 +60,41 @@ is held to a sum over all states.
 
 ## What it costs
 
-The 4 x 4 grid, on ECP5 cells, before place and route:
+sel2rtl proves that a spin only ever holds 0 or 1 and keeps it as one bit. The 4 x 4 grid, on ECP5
+cells, before place and route, with each spin a 20-bit word and then one bit:
 
-| Mapper | LUTs | Flops |
-|---|---|---|
-| Yosys | about 5,000, and 1,100 carry cells | 576 |
-| owaveform | 15,821 | 320 |
+| Mapper | | LUTs | Carry cells | Flops |
+|---|---|---|---|---|
+| Yosys | a word | 4,948 | 1,084 | 576 |
+| Yosys | one bit | 2,256 | 443 | 272 |
+| owaveform | a word | 15,821 | | 320 |
+| owaveform | one bit | 14,435 | | 272 |
+
+Of the 272 flops, 256 are the eight random generators and 16 are the spins. owaveform's netlist is
+proved equal to its source both times: its count is a gap in its mapping, not a different circuit.
 
 owaveform needed 28,133 LUTs until it learned to [drop registers that never change](https://github.com/tjamescouch/owaveform/pull/69), a gap this example found.
 
-A 25F has about 24,000 LUTs. Most of this is waste: a spin is one bit and sel2rtl gives it a
-20-bit word. Until it gives a spin one bit, a large grid does not fit.
+## How large a grid fits a 25F
+
+An estimate from Yosys's counts. Nothing here was placed and routed. A 25F has 24,288 LUTs, and a
+carry cell takes the place of two.
+
+| Grid | Word | LUTs | Carry cells | Flops | Share of a 25F |
+|---|---|---|---|---|---|
+| 6 x 6 | 24 bits | 6,021 | 1,250 | 612 | 35% |
+| 8 x 8 | 22 bits | 9,076 | 2,126 | 1,088 | 55% |
+| 10 x 10 | 23 bits | 16,600 | 3,503 | 1,700 | 97% |
+| 12 x 12 | 24 bits | 19,862 | 5,022 | 2,448 | 123% |
+
+**8 x 8 is the largest that should fit.** 10 x 10 fits by count only: at 97%, with nothing left for
+a way to load a problem or read an answer, expect it not to route. 16 x 16 would need about 53,000
+LUTs, over twice the part, at the 210 a spin that these grids cost. The spins are no longer the
+waste. What is left is arithmetic: each spin's vote count, and its comparison with a random number,
+are still worked out on whole words.
+
+The counts are `synth_ecp5` in Yosys 0.72, on the grid alone, with no pins. Only 4 x 4 and 6 x 6 are
+simulated here; the larger ones were built to be counted.
 
 ## What is not claimed
 

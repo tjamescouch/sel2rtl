@@ -2393,10 +2393,139 @@ def random_streams(out):
     print("random streams: SEL's own bits at three widths, proved, and refused by name elsewhere")
 
 
+def bit_registers(out):
+    """A register proved to hold only 0 or 1 is kept as one bit; every other
+    one keeps its word, a register that looks like a bit but is not among
+    them. The prover does not read the compiler's claim, so it is the judge:
+    a register narrowed without a reason fails there."""
+    n = 40
+    data = {"v": [0.75, -0.5, 1.0, 0.0, -1.0] * (n // 5) + [0.0] * 4,
+            "u": [1.0, 0.0, 0.0, 1.0] * (n // 4) + [0.0] * 4}
+    head = f"N = {n + 3}\n\nf(v, u) = y\n  where "
+
+    def program(*lines):
+        return head + "\n        ".join(lines) + "\n"
+
+    def bits(src, w=W, f=F):
+        return sl.one_bit_registers(read(src, ["v", "u"], w, f))
+
+    y, z = "y[t: 0..N] = ", "z[t: 0..N] = "
+
+    def fresh(name, value):
+        """`value` as a recurrence, which SEL wants to read an earlier step."""
+        return f"{name}[t: 0..N] = select({name}[t-1] > 9, 0, {value})"
+    kept = {                                 # what the program is: its one-bit registers
+        "a comparison": ([fresh("y", "v[t-1] > 0"), "y[0] = 0"], "y"),
+        "one that starts at 1 and flips": ([y + "1 - y[t-1]", "y[0] = 1"], "y"),
+        "one that waits": ([y + "select(v[t-1] > 0, u[t-1] > 0, y[t-1])", "y[0] = 0"], "y"),
+        "a difference of bits": ([y + "abs((v[t-1] > 0) - y[t-1])", "y[0] = 0"], "y"),
+        "a product": ([fresh("y", "(v[t-1] > 0) * z[t-1]"), fresh("z", "1 - y[t-1]"), "y[0] = 0", "z[0] = 1"], "yz"),
+        "beside a word": ([y + "0.5 * y[t-1] + z[t-1]", fresh("z", "y[t-1] < 0.5"), "y[0] = 0", "z[0] = 0"], "z"),
+    }
+    for what, (lines, names) in kept.items():
+        src = program(*lines)
+        assert bits(src) == set(names), (what, bits(src))
+        for more in ({}, {"enable": True}):
+            rep = build(src, data, out, bound=0.001, **more)
+            assert rep["one_bit_registers"] == sorted(names), what
+            v = (out / "probe.v").read_text()
+            for name in names:
+                assert f"  reg b_{name};" in v and f"output signed [{W - 1}:0] r_{name}" in v, what
+            tools.icarus("probe", out)
+            d = read(src, ["v", "u"])
+            d.enable = bool(more)
+            if tools.proof(equiv.prove_emitter("probe", v, d), "proved"):
+                name = names[-1]
+                for old, bad in ((f"b_{name} <= n_{name}[{F}];", f"b_{name} <= n_{name}[{F - 1}];"),
+                                 (f"b_{name} <= 1'b", f"b_{name} <= ~1'b")):
+                    assert old in v, (what, old)
+                    got = equiv.prove_emitter("probe", v.replace(old, bad, 1), d)
+                    assert got["status"] == "FAILED", (what, bad)
+
+    # interleaved, each register is also read some clocks late: bits as well
+    d, _ = sl.interleave_rewrite(read(program(*kept["a product"][0]), ["v", "u"]), 3)
+    v = sl.emit_verilog(d)
+    assert d.rdelay["z"] == 2 and "  reg bd_z_2;" in v and "reg signed" not in v
+    if tools.proof(equiv.prove_emitter("probe", v, d), "proved"):
+        for old, bad in (("bd_z_2 <= bd_z_1;", "bd_z_2 <= b_z;"), ("bd_z_2 <= 1'b1;", "bd_z_2 <= 1'b0;")):
+            assert old in v, old
+            assert equiv.prove_emitter("probe", v.replace(old, bad), d)["status"] == "FAILED", bad
+    build(program(*kept["a product"][0]), {k: x[:42] for k, x in data.items()}, out, interleave=3)
+    tools.icarus("probe", out)
+
+    words = {                                # none of these may be narrowed
+        "a half": [fresh("y", "select(v[t-1] > 0, 0.5, 0)"), "y[0] = 0"],
+        "a fraction between 0 and 1": [fresh("y", "min(relu(v[t-1]), 1)"), "y[0] = 0"],
+        "a count": [y + "y[t-1] + (v[t-1] > 0)", "y[0] = 0"],
+        "a sum of two bits": [fresh("y", "1.0 * (v[t-1] > 0) + 1.0 * (u[t-1] > 0)"), "y[0] = 0"],
+        "a signed difference": [fresh("y", "1.0 * (v[t-1] > 0) - 1.0 * (u[t-1] > 0)"), "y[0] = 0"],
+        "a bit that starts at a half": [fresh("y", "v[t-1] > 0"), "y[0] = 0.5"],
+        "a bit that starts at 2": [fresh("y", "v[t-1] > 0"), "y[0] = 2"],
+        "an input that is 0 or 1 in the data only": [fresh("y", "u[t-1]"), "y[0] = 0"],
+        "a copy of a word": [fresh("y", "z[t-1]"), z + "0.5 * z[t-1] + u[t-1]", "y[0] = 0", "z[0] = 0"],
+        "a loop that lets a word in": [fresh("y", "z[t-1]"), fresh("z", "select(v[t-1] > 0, y[t-1], u[t-1])"),
+                                       "y[0] = 0", "z[0] = 1"],
+        # 0 or 1 in truth, but only because both terms read the same bits
+        "exclusive or, by arithmetic": [y + "y[t-1] + (v[t-1] > 0) - 2 * y[t-1] * (v[t-1] > 0)", "y[0] = 0"],
+    }
+    true_claim = "exclusive or, by arithmetic"
+    prove = sl.one_bit_registers
+    for what, lines in words.items():
+        src = program(*lines)
+        assert not bits(src), (what, bits(src))
+        rep = build(src, data, out, bound=0.001)
+        v = (out / "probe.v").read_text()
+        assert "one_bit_registers" not in rep and "  reg b_" not in v, what
+        d = read(src, ["v", "u"])
+        if not tools.proof(equiv.prove_emitter("probe", v, d), "proved"):
+            continue
+        try:                                 # narrowed all the same
+            sl.one_bit_registers = lambda _: {"y"}
+            forced = sl.emit_verilog(d)
+        finally:
+            sl.one_bit_registers = prove
+        got = equiv.prove_emitter("probe", forced, d)
+        assert got["status"] == ("proved" if what == true_claim else "FAILED"), (what, got)
+
+    # select(c, 1, 1) on a raw word: the lowest word is its own negation, so
+    # both branches pass and the machine answers 2
+    src = program(y + "select(v[t-1], 1, 1)", "y[0] = 0")
+    low = -float(1 << (W - F - 1))
+    got = sl.reference_run(read(src, ["v", "u"]), {"v": [1.0, low], "u": [0.0, 0.0]})["y"]
+    assert got == [1 << F, 2 << F] and not bits(src), got
+    # a word with no integer bit does not hold 1
+    assert not bits(program(y + "0 * v[t-1]", "y[0] = 0"), 16, 15)
+
+    # any program: a register called a bit is one, on inputs at the word's ends too
+    rng, some, none = random.Random(20261228), 0, 0
+    ends = [low, -low - 2.0 ** -F, 0.0, 1.0, 2.0 ** -F, -(2.0 ** -F), 0.5]
+    for k in range(400):
+        def term(depth):
+            if depth == 0:
+                return rng.choice(["y[t-1]", "z[t-1]", "(v[t-1] > 0)", "(u[t-1] > y[t-1])",
+                                   "0", "1", "v[t-1]", "0.5"][:rng.choice([6, 6, 8])])
+            a, b, c = (term(depth - 1) for _ in range(3))
+            return rng.choice([f"select({a} > 0, {b}, {c})", f"select({a}, {b}, {c})", f"abs({a} - {b})",
+                               f"({a} * {b})", f"(1 - {a})", f"relu({a} - {b})", f"(({a} + {b}) > 1)"])
+        src = program(y + term(2), z + term(1), f"y[0] = {rng.choice('01')}", f"z[0] = {rng.choice('01')}")
+        d = read(src, ["v", "u"])
+        found = sl.one_bit_registers(d)
+        some, none = some + len(found), none + 2 - len(found)
+        got = sl.reference_run(d, {s: [rng.choice(ends) for _ in range(30)] for s in "vu"})
+        for name in found:
+            assert set(got[name]) <= {0, 1 << F}, (name, src)
+        if k % 20 == 0:
+            tools.proof(equiv.prove_emitter("probe", sl.emit_verilog(d), d), "proved")
+    assert min(some, none) > 100, (some, none)
+    print(f"one-bit registers: {len(kept)} kinds kept as a bit and {len(words)} kept as a word, proved on "
+          f"the Verilog, which fails for a register narrowed wrongly; in 400 random programs, {some} bits and {none} words")
+
+
 def main():
     check_milestone2_constructs()
     with tempfile.TemporaryDirectory() as td:
         random_streams(pathlib.Path(td))
+        bit_registers(pathlib.Path(td))
     rng = random.Random(20261219)
     with tempfile.TemporaryDirectory() as td:
         out = pathlib.Path(td)
