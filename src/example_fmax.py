@@ -126,9 +126,9 @@ def harness(verilog: str, top: str) -> str:
     nothing constant-folds) and the outputs XOR-reduce into one flop."""
     w = int(re.search(r"input signed \[(\d+):0\]", verilog).group(1)) + 1 \
         if re.search(r"input signed \[(\d+):0\]", verilog) else \
-        int(re.search(r"output reg signed \[(\d+):0\]", verilog).group(1)) + 1
+        int(re.search(r"output (?:reg )?signed \[(\d+):0\]", verilog).group(1)) + 1
     ins = re.findall(r"input signed \[\d+:0\] (in_\w+)", verilog)
-    outs = re.findall(r"output reg signed \[\d+:0\] (r_\w+)", verilog)
+    outs = re.findall(r"output (?:reg )?signed \[\d+:0\] (r_\w+)", verilog)
     L = ["module fmax_top(input clk, input rst_pin, input din, "
          "output reg dout);",
          "  reg rst_r; always @(posedge clk) rst_r <= rst_pin;"]
