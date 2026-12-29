@@ -65,8 +65,9 @@ The 4 x 4 grid, on ECP5 cells, before place and route:
 | Mapper | LUTs | Flops |
 |---|---|---|
 | Yosys | about 5,000, and 1,100 carry cells | 576 |
-| owaveform's main, 28 December | 28,133 | 640 |
-| owaveform with [constant registers dropped](https://github.com/tjamescouch/owaveform/pull/69) | 15,821 | 320 |
+| owaveform | 15,821 | 320 |
+
+owaveform needed 28,133 LUTs until it learned to [drop registers that never change](https://github.com/tjamescouch/owaveform/pull/69), a gap this example found.
 
 A 25F has about 24,000 LUTs. Most of this is waste: a spin is one bit and sel2rtl gives it a
 20-bit word. Until it gives a spin one bit, a large grid does not fit.

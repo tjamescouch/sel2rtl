@@ -112,7 +112,7 @@ def rtl():
         print("rtl: 4 x 4: z3 proves each clock of the Verilog is the compiled program's, for every state and input")
 
 
-LIMIT = 900    # seconds, against a hang: 28,133 LUTs take about 70 on an M-series Mac, and longer in CI
+LIMIT = 900    # seconds, against a hang: 15,821 LUTs take about 10 on an M-series Mac, and longer in CI
 PROVE = """
 read_verilog {source}; proc; opt_clean; rename annealer4 gold; design -stash gold
 read_json {netlist}; read_verilog -icells +/ecp5/cells_sim.v; hierarchy -top annealer4
