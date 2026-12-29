@@ -1,31 +1,31 @@
 # equiv
 
-formal equivalence prover verifying that emitted verilog implements the exact next-state and reset transition relation of the lowered op graph across all bitvector states and inputs.
+formal equivalence prover verifying via `yosys` and `z3` that emitted verilog implements the exact next-state, reset, and clock-enable transition relation of the lowered op graph across all bitvector states and inputs.
 
 ## state
 
-- synthesized SMT2 transition relation exported from the emitted `.v` file
-- canonical full-width SMT2 encoding of the lowered `Design` (or per-clock symbolic obligations of a scheduled `Plan`)
+- SMT2 transition system synthesized from emitted Verilog by `yosys`
+- canonical full-width SMT2 encoding of the unrolled `Design` (or per-clock symbolic obligations of a scheduled `Plan`)
 
 ## capabilities
 
-- verify textually that every sequential block in the emitted verilog triggers on `@(posedge clk)`
-- prove one-step next-state equality (`rst = 0`), synchronous reset base-value equality (`rst = 1`), and clock-enable hold equality (`en = 0` when `"enable": true`) between unrolled verilog and the op graph over all `2^N` register and input bit patterns
-- cut compositional subgraphs at `sqrt` nodes, narrow wires, and OR-joined `select` nodes so multiplier/divider consumers and root definitions prove without bit-blast timeouts [partial: unrolled builds using `sin`, `exp`, `expf`, or `log` lookup tables are not encoded as SMT2 arrays and return `status: "gap"`]
-- prove scheduled multi-clock verilog designs clock by clock against `schedule.clock`, including inductive bit-step proofs for the restoring divider (`prove_divider`), restoring square-root unit (`prove_root`), weight ROM, constant-table ROM, and block-ram state table port [partial: scheduled `exp` table contents and input mutations between `start` and `done` are outside the proof; at >100,000 clocks per step, per-clock proof obligations do not scale without loop-shape factoring (`docs/storyteller.md` step 4c)]
+- verify textually that every sequential block in emitted Verilog triggers exclusively on `@(posedge clk)`
+- prove one-step next-state equality (`rst = 0`), synchronous reset equality (`rst = 1`), and clock-enable hold equality (`en = 0` when `"enable": true`) over all `2^N` register and input bitvectors, including narrowed 1-bit spin/state registers and narrowed combinational wires
+- decompose bit-level miter proofs across `sqrt` cuts, narrowed value-set wires, OR-joined `select` trees, and external gate-level/ECP5 netlists (including Yosys vs. `owaveform` ECP5 cell mappings on `annealer4`) so proofs finish without bit-blast timeouts [partial: unrolled builds containing `sin`, `exp`, `expf`, or `log` lookup tables do not encode LUT arrays in SMT2 and return `status: "gap"`]
+- prove scheduled multi-clock Verilog clock-by-clock against `schedule.clock`, including inductive bit-step proofs for restoring division (`prove_divider`), restoring square root (`prove_root`), ROMs, and block-RAM state tables [partial: scheduled `exp` LUT contents and input changes while busy between `start` and `done` lie outside the proof, and flat per-clock obligations above ~100,000 clocks require counted-loop factoring]
 
 ## interfaces
 
 exposes:
-- `equiv.prove_emitter(name, verilog, design)` - prove unrolled verilog against `design`, returning `status` in `{"proved", "FAILED", "gap", "skipped", "unknown"}`
-- `equiv.prove_scheduled(name, verilog, plan)` - prove scheduled verilog clock by clock against `plan`
-- `equiv.prove_divider(width, frac)` / `equiv.prove_root(width, frac)` - prove restoring arithmetic units by bit-step induction
+- `equiv.prove_emitter(name, verilog, design)` -> report with `status` in `{"proved", "FAILED", "gap", "skipped", "unknown"}`
+- `equiv.prove_scheduled(name, verilog, plan)` -> clock-by-clock proof report
+- `equiv.prove_divider(width, frac)` / `equiv.prove_root(width, frac)`
 
 depends on:
 - [slice](slice.md) and [schedule](schedule.md)
-- external `yosys` and `z3` binaries resolved via `sel2rtl.tools`
+- external `yosys` and `z3` binaries
 
 ## invariants
 
-- a `proved` unrolled equivalence check covers every possible register state (including unreachable states and narrowed 1-bit registers) and every input word, wrap included
-- when `yosys` is absent outside strict/CI mode, equivalence returns `skipped` (`not checked`) and never reports `proved`
+- a `proved` unrolled verdict holds across every reachable and unreachable register bit pattern and every input word, wraparound included
+- missing `yosys` outside strict/CI mode returns `skipped` (`not checked`) and never reports `proved`
