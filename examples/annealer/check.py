@@ -1,12 +1,14 @@
 # Origin: written by Claude Opus 5.6, 2026-12-28.
 """Checks for the spin annealer. Run one part, or all of them:
 
-    python3 examples/annealer/check.py [sel] [rtl] [physics] [ground]
+    python3 examples/annealer/check.py [sel] [rtl] [synth] [view] [physics] [ground]
     python3 examples/annealer/check.py exact      # recompute instances.json (about a minute)
 
 sel      annealer.sel, run by sel, == model.py on every spin at every step
-rtl      KNOWN FAILING: annealer.sel built by sel2rtl. Passes while the build is
-         refused, and fails the day it builds, so that this mark is taken off
+rtl      annealer.sel built by sel2rtl == model.py on every spin at every clock; Icarus agrees;
+         bugs planted in the generator are caught; z3 proves the Verilog is the compiled program
+synth    owaveform's ECP5 netlist of the 4 x 4 grid, proved equal to its source by Yosys
+view     a session file for owaveform, its energies held to the model's
 physics  long runs at fixed temperature against a sum over all 65,536 states of a 4 x 4 grid
 ground   the best energy found against the exact ground state of each instance
 """
@@ -24,7 +26,9 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 OUT = ROOT / "out" / "annealer"
 sys.path[:0] = [str(HERE), str(ROOT / "src")]
+import gen_view  # noqa: E402
 import model    # noqa: E402
+from sel2rtl import equiv  # noqa: E402
 from sel2rtl import slice as sl  # noqa: E402
 from sel2rtl import tools  # noqa: E402
 
@@ -84,22 +88,115 @@ def sel_():
 
 
 def rtl():
-    """The hardware this example is for. sel2rtl cannot build it yet."""
-    consts, streams, want = problem(4, 1)
+    """annealer.sel, built by sel2rtl, against model.py and in Icarus. What owaveform makes of the
+    same files: node src/verify_slice.mjs build out/annealer/rtl annealer4 (under its tsx)."""
     out = OUT / "rtl"
     out.mkdir(parents=True, exist_ok=True)
-    sidecar = {"name": "annealer4", "function": "anneal", "streams": list(streams),
-               "constants": {k: np.asarray(v).tolist() for k, v in consts.items()},
-               "format": {"width": 20, "fraction": 16},
-               "float_check": {"call": "anneal(ini, odd, q2, q4)", "register": "s__0", "max_error": 0.0}}
-    try:
-        sl.build(HERE / "annealer.sel", sidecar, out, streams)
-    except (sl.Refuse, sl.sel.SelError) as e:
-        print(f"rtl: KNOWN FAILING, as expected: sel2rtl does not build annealer.sel\n"
-              f"     {type(e).__name__}: {e}")
+    for n, seed, sweeps, width in ((4, 1, 8, 20), (6, 2, 2, 24)):     # the word holds the numbers in gen
+        consts, streams, want = problem(n, seed, sweeps)
+        name = f"annealer{n}"
+        sidecar = {"name": name, "function": "anneal", "streams": list(streams),
+                   "constants": {k: np.asarray(v).tolist() for k, v in consts.items()},
+                   "format": {"width": width, "fraction": 16},
+                   "float_check": {"call": "anneal(ini, odd, q2, q4)", "register": "s__0", "max_error": 0.0}}
+        sl.build(HERE / "annealer.sel", sidecar, out, dict(streams, T=len(want) - 1))
+        got = np.load(out / f"{name}_traces.npz")
+        spins = np.stack([got[f"s__{i}"] for i in range(n * n)], axis=1)
+        assert spins.shape == want.shape and np.array_equal(spins, want), (n, seed)
+        print(f"rtl: {n} x {n}: every spin matches model.py at every one of {len(want) - 1} clocks")
+        tools.icarus(name, out)
+    for old, new in (("<< 13", "<< 12"), (">> 17", ">> 16"), ("<< 5)", "<< 6)"), ("[31:16]", "[30:15]")):
+        tools.planted("annealer4", out, old, new)
+    proved = equiv.prove_emitter("annealer4", (out / "annealer4.v").read_text(), design(4, 1))
+    if tools.proof(proved, "proved"):
+        print("rtl: 4 x 4: z3 proves each clock of the Verilog is the compiled program's, for every state and input")
+
+
+PROVE = """
+read_verilog {source}; proc; opt_clean; rename annealer4 gold; design -stash gold
+read_json {netlist}; read_verilog -icells +/ecp5/cells_sim.v; hierarchy -top annealer4
+proc; flatten; opt_clean; rename annealer4 gate; design -stash gate
+design -copy-from gold -as gold gold; design -copy-from gate -as gate gate
+miter -equiv -flatten -make_assert gold gate m; hierarchy -top m; opt -full
+sat -verify -tempinduct -prove-asserts -seq 1 -set-at 1 in_rst 1 -maxsteps 5 -timeout 100 m
+"""
+
+
+def synth():
+    """owaveform maps annealer4 to ECP5 cells, and Yosys, which shares no code with it, proves the
+    JSON a place-and-route tool would read equal to the source, from reset on."""
+    out = OUT / "synth"
+    out.mkdir(parents=True, exist_ok=True)
+    source, netlist = out / "annealer4.v", out / "mapped.json"
+    source.write_text(sl.emit_verilog(design(4, 1)))
+    (out / "owaveform.json").write_text(json.dumps({"version": 1, "owaveform": "0.2.0", "files": ["annealer4.v"], "top": "annealer4"}))
+    package = ROOT.parent / "owaveform" / "packages" / "project"
+    what = "owaveform's netlist against its source"
+    if not tools.need("yosys", what):
         return
-    raise SystemExit("rtl: annealer.sel now BUILDS. Take off the known-failing mark: hold the build to "
-                     "model.py on every spin, and to Icarus, here")
+    if not (package / "node_modules").exists():
+        if tools.strict():
+            raise SystemExit(f"ERROR: no owaveform installed beside sel2rtl, so this cannot be checked: {what}")
+        print("synth: not checked (no owaveform installed beside sel2rtl)")
+        tools.UNCHECKED.append(f"{what} (needs owaveform)")
+        return
+    said = subprocess.run(["node", "--import", "tsx", "src/cli.ts", str(out), "--synth", "--emit-json", str(netlist)],
+                          cwd=package, capture_output=True, text=True)
+    assert said.returncode == 0 and netlist.exists(), said.stdout + said.stderr
+    print("synth: owaveform:", next(ln for ln in said.stdout.splitlines() if ln.startswith("SYNTH")))
+
+    def proves(path):
+        ran = subprocess.run(["yosys", "-p", PROVE.format(source=source, netlist=path)], capture_output=True, text=True)
+        if "Induction step proven: SUCCESS!" in ran.stdout and ran.returncode == 0:
+            return True
+        assert "proof did fail" in ran.stdout + ran.stderr, (ran.stdout + ran.stderr)[-1500:]
+        return False
+    assert proves(netlist), "owaveform's netlist is not the source"
+    d = json.loads(netlist.read_text())
+    cells = d["modules"]["annealer4"]["cells"]
+    drives = {b: c for c in cells.values() if c["type"] == "TRELLIS_FF" for b in c["connections"]["DI"]}
+    lut = next(c for c in cells.values() if c["type"] == "LUT4" and c["connections"]["Z"][0] in drives)
+    init = lut["parameters"]["INIT"]
+    lut["parameters"]["INIT"] = "".join("10"[int(b)] for b in init) if isinstance(init, str) else init ^ 0xFFFF
+    bad = out / "bad.json"
+    bad.write_text(json.dumps(d))
+    assert not proves(bad), "an inverted LUT went unnoticed"
+    print("synth: Yosys proves the netlist equal to the source, and notices one inverted LUT")
+
+
+def view():
+    """annealer4 as a picture: a bench with every spin on its own trace and the energy as a number,
+    saved with its signal list as a session file that owaveform opens. The energies the bench
+    prints in Icarus are held to the model's."""
+    consts, streams, want = problem(4, 1, 2)
+    (OUT / "rtl").mkdir(parents=True, exist_ok=True)
+    text = sl.emit_verilog(design(4, 1))
+    jr, jd = instance(4, 1)
+    steps = len(want) - 1
+    bench = gen_view.bench(streams, steps, jr, jd)
+    path = OUT / "rtl" / "view.v"
+    path.write_text(text + "\n" + bench)
+    if tools.need("iverilog", "the energies in the picture"):
+        subprocess.run(["iverilog", "-g2012", "-o", str(path.with_suffix(".vvp")), str(path)], check=True)
+        said = subprocess.run(["vvp", str(path.with_suffix(".vvp"))], capture_output=True, text=True, check=True).stdout
+        a, energies = model.Annealer(4, jr, jd), []
+        for spins in want[1:]:
+            a.s = np.array(spins, np.uint8)
+            energies.append(int(a.energy()))
+        assert [int(ln.split()[1]) for ln in said.splitlines() if ln.startswith("energy")] == energies
+        print(f"view: the energy on screen is the model's at all {steps} clocks, {energies[0]} at the start, {energies[-1]} at the end")
+    shown = ["clk", "rst", "start", "odd_turn", "chance", "random", "energy"] + [f"spin_{r}{c}" for r in range(4) for c in range(4)]
+    session = {"displayed": shown, "collapsed": [], "radix": {"chance": "dec", "random": "hex", "energy": "signed"},
+               "colors": {}, "order": {}, "markers": [], "view": {"x0": 0, "pps": 1, "yOff": 0, "fit": True}, "selected": "energy"}
+    out = OUT / "annealer4.owave.json"
+    out.write_text(json.dumps({"owaveform": 1, "source": path.read_text(), "cycles": 5 * steps + 20, "session": session}) + "\n")
+    print(f"view: wrote {out.relative_to(ROOT)}; in owaveform: Open, Files...")
+
+
+def design(n, seed):
+    consts, streams, _ = problem(n, seed)
+    c = {k: np.asarray(v).tolist() for k, v in consts.items()}
+    return sl.read_function((HERE / "annealer.sel").read_text(), "anneal", list(streams), c, 20, 16, f"annealer{n}")
 
 
 def exact_mean(n, jr, jd, beta):
@@ -197,11 +294,7 @@ def ground():
 
 
 if __name__ == "__main__":
-    parts = sys.argv[1:] or ["sel", "rtl", "physics", "ground"]
+    parts = sys.argv[1:] or ["sel", "rtl", "synth", "view", "physics", "ground"]
     for p in parts:
-        {"sel": sel_, "rtl": rtl, "physics": physics, "ground": ground, "exact": exact}[p]()
-    ran = [p for p in parts if p != "rtl"]
-    if ran:
-        tools.closing("annealer: " + ", ".join(ran) + " passed")
-    if "rtl" in parts:
-        print("annealer: rtl is a known failing case: there is no hardware for this example yet")
+        {"sel": sel_, "rtl": rtl, "physics": physics, "ground": ground, "exact": exact, "synth": synth, "view": view}[p]()
+    tools.closing("annealer: " + ", ".join(parts) + " passed")

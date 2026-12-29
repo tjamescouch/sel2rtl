@@ -1,5 +1,5 @@
 {
- "language": 1,
+ "language": 3,
  "cases": {
   "function/boundary-value-problem-by-root": {
    "mid": "builds"
@@ -88,7 +88,7 @@
    "f": "refused: sel: unknown strategy option 'frobnicate'; available: batch, decay, disc, i"
   },
   "refusal/unknown-solver": {
-   "f": "refused: sel: unknown solver 'bogus'; available: adam, eigen, extragradient, gda, gr"
+   "f": "refused: sel: unknown solver 'bogus'; available: adam, diloco, eigen, extragradient,"
   },
   "root/closest-point": {
    "r": "refused: the solve of 'r' did not converge; refusing to bake its values into ha"
@@ -357,6 +357,13 @@
    "b": "builds",
    "c": "builds",
    "d": "builds"
+  },
+  "values/rng": {
+   "one": "builds",
+   "top": "builds",
+   "x": "refused: the constant 1091855116.0 in the equations does not fit Q24.24; refusi",
+   "u": "builds",
+   "heads": "builds"
   },
   "values/scope": {
    "a": "builds",

@@ -154,6 +154,10 @@ def _ival_ev(d, bounds_q, iv, clamp_sqrt=False):
             ev(op.a)
             lo, hi = ev(op.b)
             return (min(lo, 0), max(hi, 0))
+        if op.kind in ("rnghi", "rnglo"):     # 16 bits, read as a fraction
+            ev(op.a)
+            ev(op.b)
+            return (0, sl._q(65535 / 65536, f))
         if op.kind == "rom":            # an entry, or 0 off the table
             ev(op.a)
             qs = [sl._mask(sl._q(x, f), w) for x in op.b] + [0]
@@ -408,6 +412,12 @@ def _eval_step_int(s, d, regs_sym, rhist_sym, ins_sym, iv_for_sqrt,
             return regs_sym[op.a] if not op.b else rhist_sym[(op.a, op.b)]
         fresh[0] += 1
         k = fresh[0]
+        if op.kind in ("rnghi", "rnglo"):    # any 16 bits: only the range is used
+            ev(op.a)
+            ev(op.b)
+            v = z3.Int(f"rng_{tag}_{k}")
+            s.add(v >= 0, v <= sl._q(65535 / 65536, f))
+            return v
         if op.kind == "div":
             a, b = ev(op.a), ev(op.b)
             side = _divisor_side(*ival(op.b))

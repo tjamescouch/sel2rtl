@@ -153,6 +153,15 @@ class _Render:
                       else f"(bvsge {a} {_bv(j << f, w)})")
                 hi = f"(bvslt {a} {_bv((j + 1) << f, w)})" if ((j + 1) << f) < (1 << (w - 1)) else "true"
                 e = self._def(f"(ite (and {lo} {hi}) {v} {e})", w)
+        elif k in ("rnghi", "rnglo"):
+            # xorshift32 on the state the two halves hold, as SEL defines it
+            lo = f - sl.RNG_BITS
+            x = self._def("(concat " + " ".join(
+                f"((_ extract {f - 1} {lo}) {self.ev(h)})" for h in (op.a, op.b)) + ")", 32)
+            for shift, by in (("bvshl", 13), ("bvlshr", 17), ("bvshl", 5)):
+                x = self._def(f"(bvxor {x} ({shift} {x} {_bv(by, 32)}))", 32)
+            half = f"((_ extract {'31 16' if k == 'rnghi' else '15 0'}) {x})"
+            e = f"(bvshl ((_ zero_extend {w - sl.RNG_BITS}) {half}) {_bv(lo, w)})"
         elif k == "zgate":
             c, x = self.ev(op.a), self.ev(op.b)
             e = f"(ite (= {c} {_bv(0, w)}) {_bv(0, w)} {x})"
