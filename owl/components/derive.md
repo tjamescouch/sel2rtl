@@ -1,27 +1,27 @@
 # derive
 
-symbolic differentiator and KKT inverter that transforms sel optimization selections and solver strategies into standalone sel recurrence programs.
+symbolic differentiator and KKT inverter that transforms `.sel` optimization selections and `via` solver lines into standalone `.sel` update recurrences.
 
 ## state
 
-- parsed selection AST: objective expression, unknown bindings and shapes, `st` constraint clauses, and `via` solver strategy
-- reverse-mode adjoint trees and folded exact binary step multipliers
+- parsed selection AST: objective, unknown shapes, `st` constraints, and `via` strategy (`sgd`, `pgd`, `exact`, `dual_ascent`)
+- reverse-mode symbolic adjoint expressions and folded binary learning-rate factors
 
 ## capabilities
 
-- differentiate `@[...] E (...)` objectives (or stream-free `@[...] (...)` objectives) in reverse mode over `+`, `-`, `*`, `.`, even squares `(...)^2`, elementwise or scalar quotients `/`, `relu`, `xent(B x, y)`, matrix-vector applications `W x`, and verified symmetric quadratic forms `u . (P u)`
-- fold exact calculus numeric factors (`2` from squares, `0.5 * 2`) into the learning rate before emitting sel source
-- emit unconstrained stochastic/batch gradient recurrences for scalar, vector, and matrix unknowns under `via sgd(step)`
-- emit box-projected gradient recurrences (`clip` and `relu` projections) for scalar and vector unknowns under `via pgd(step)` with closed per-unknown bounds `st u >= lo, u <= hi` [partial: matrix unknowns under `pgd` box bounds and coupled or non-box inequalities are refused by name]
-- emit exact running-count table recurrences without a step size under `via exact` for `@[B: [k, m]] E (xent(B onehot(c, m), y))` [partial: `via exact` covers only cross-entropy over a table read by `onehot` with readout `top(B onehot(s, m))`; all other objectives are refused by name]
-- emit same-tick projected primal-dual recurrences under `via dual_ascent(alpha[, beta]) [cap C]` for separable strictly convex diagonal quadratic programs with primal box bounds, one scalar affine balance equality `u . w = d`, and optional two-sided affine line limits `abs((Hm u) + offset) <= fmax` [partial: off-diagonal quadratic matrices, multiple equality constraints, and one-sided or non-affine line limits are refused by name; two-player saddle-point/minimax game derivation is not implemented]
-- emit a custom per-step readout register when `output=(name, expression)` is supplied (except under `dual_ascent`, which returns dual prices)
-- verify initial iterates lie within declared `pgd` box bounds and quadratic form matrices `P` satisfy `P == P^T` within `1e-12`
+- differentiate `@[...] E (...)` and stream-free `@[...] (...)` objectives in reverse mode across `+`, `-`, `*`, `.`, squares `(...)^2`, quotients `/`, `relu`, `xent(B x, y)`, matrix-vector products `W x`, and symmetric quadratic forms `u . (P u)`
+- fold exact calculus constants (`2` from squares) into step multipliers before emitting `.sel` source
+- emit unconstrained gradient recurrences for scalar, vector, and matrix unknowns under `via sgd(step)`
+- emit box-projected gradient recurrences (`clip` / `relu`) for scalar and vector unknowns under `via pgd(step)` with closed per-unknown bounds `st u >= lo, u <= hi` [partial: matrix unknowns under `pgd` and coupled or non-box inequalities are refused by name]
+- emit step-free running-count table recurrences under `via exact` for `@[B: [k, m]] E (xent(B onehot(c, m), y))` [partial: `via exact` applies only to `onehot`-indexed cross-entropy tables with `top(B onehot(s, m))` readout]
+- emit single-tick projected primal-dual recurrences under `via dual_ascent(alpha[, beta]) [cap C]` for separable strictly convex diagonal QPs with primal box bounds, one scalar balance equality `u . w = d`, and optional two-sided affine line limits `abs((Hm u) + offset) <= fmax` [partial: off-diagonal Hessians, multiple equalities, one-sided/non-affine line limits, and two-player min-max games are refused by name]
+- emit custom per-step readout registers via `output=(name, expression)` (except under `dual_ascent`, which outputs dual prices)
+- check initial iterates against `pgd` box bounds and verify quadratic matrices satisfy `P == P^T` within `1e-12`
 
 ## interfaces
 
 exposes:
-- `derive.derive(selection, stream_names, steps, fn_name, init=None, constants=None, price_floor=None, output=None)` (alias `derive_sgd`) - return a complete `.sel` source string implementing the update recurrence
+- `derive.derive(selection, stream_names, steps, fn_name, init=None, constants=None, price_floor=None, output=None)` (alias `derive_sgd`) -> standalone `.sel` recurrence source
 
 depends on:
 - `sel` parser and ASCII printer
@@ -29,5 +29,5 @@ depends on:
 
 ## invariants
 
-- derived output is valid `.sel` source that `sel.Program` can evaluate as the float64 referee and [slice](slice.md) can compile without per-model hints
-- every objective term mentioning an unknown in an unsupported operator, power other than 2, self-product, transposed matrix-argument adjoint (`W x` where `x` also depends on an unknown), or unknown-dependent `xent` label is refused by name and never silently dropped from the gradient
+- emitted `.sel` recurrences evaluate directly in `sel.Program` as the float64 referee and compile through [slice](slice.md) with zero model-specific hints
+- any unknown appearing in an unsupported operator, power `!= 2`, non-quadratic self-product, transposed matrix-argument adjoint, or unknown-dependent `xent` label raises `slice.Refuse` naming the term and is never silently omitted
