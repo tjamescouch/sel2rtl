@@ -59,6 +59,8 @@ A sidecar with `"enable": true` gives the module an `en` input: a step is taken 
 
 A register that provably only ever holds 0 or 1 is kept as one bit, and its output port stays a word. The proof is by induction over every input, wrap included, and the build report lists what it found under `one_bit_registers`. A register it cannot prove keeps its word, and so does every register of a scheduled build.
 
+A wire is treated the same way: where the compiler can list every value a sum, product, comparison or `select` can take (up to 16 of them), it is computed on only the bits those values need, and a `select` proved to open one branch at a time joins the two with an OR, not an adder. Where it cannot, the wire is a whole word. Neither claim is trusted: `equiv.prove_emitter` proves the finished Verilog equal to the program without reading them.
+
 Unsupported constructs are refused by name, each pinned by a test in `src/check_compiler.py`. sel's [conformance suite](https://github.com/tjamescouch/sel/tree/main/conformance), 107 small programs with their expected answers, is run by `src/check_conformance.py`: 187 of its values build, match the suite's numbers in fixed point and run bit-exact in Icarus; 32 are refused by name (18 of them because the suite says they must be); and which is which is recorded in `src/conformance_expected.json`, so a build that turns into a refusal is seen. Compiler internals and design trade-offs live in [`NOTES.md`](NOTES.md).
 
 ## Verification Stack

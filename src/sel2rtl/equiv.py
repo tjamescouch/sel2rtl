@@ -89,7 +89,7 @@ class _Render:
     definition each, so the text stays linear in the graph size."""
 
     def __init__(self, d, top, cuts=None):
-        self.cuts = cuts or {}       # id(sqrt op) -> its cut symbol
+        self.cuts = cuts or {}       # id(op) -> its cut symbol
         self.cut_goals: list[str] = []
         self.d, self.top, self.w, self.f = d, top, d.width, d.frac
         self.defs: list[str] = []
@@ -198,13 +198,13 @@ class _Render:
                  f"{_bv(0, w)}) {_bv(0, wf)} (bvsdiv {num} {b})))")
         elif k == "sqrt":
             e = self._sqrt(self.ev(op.a))
-            sym = self.cuts.get(id(op))
-            if sym is not None:
-                self.cut_goals.append(f"(= (|{sym}_def| s) {e})")
-                e = f"(|{sym}| s)"
         else:
             raise sl.Refuse(f"equiv cannot yet render '{k}' (the sine, "
                             "exp and log LUTs need an exact Array encoding)")
+        sym = self.cuts.get(id(op))
+        if sym is not None:
+            self.cut_goals.append(f"(= (|{sym}_def| s) {e})")
+            e = f"(|{sym}| s)"
         self.memo[id(op)] = self._def(e, w)
         return self.memo[id(op)]
 
@@ -215,8 +215,10 @@ def _cut(smt2: str, top: str, wires: dict) -> tuple[str, dict]:
     fed by a square root is then proved equal for EVERY value of the
     root, and the root's own definition is proved against the op graph
     as a separate goal; by induction along the graph the two give the
-    original claim. An uninterpreted symbol only adds behaviours, so a
-    cut can cost a proof but never grant one."""
+    original claim. A select joined by an OR is cut too, so that what
+    reads it need not see that the OR is the sum. An uninterpreted
+    symbol only adds behaviours, so a cut can cost a proof but never
+    grant one."""
     cuts = {}
     for key, wire in wires.items():
         m = re.search(rf"\(define-fun \|{top}_n {wire}\| \(\(state "
@@ -301,15 +303,18 @@ def prove_emitter(name: str, verilog: str, d) -> dict:
                 f"(declare-const sp |{top}_s|)",
                 f"(assert (|{top}_t| s sp))",
                 f"(assert {rst_lit})",
-                "(assert (not (and " + " ".join(body_eqs) + ")))",
-                "(check-sat)",
+                # one question each: asked as a single "one of these fails",
+                # many small equalities take z3 far longer
+                *(f"(push)\n(assert (not {eq}))\n(check-sat)\n(pop)" for eq in body_eqs),
             ])
             hpath = tdp / "h.smt2"
             hpath.write_text(harness)
             z = subprocess.run([_z3_bin(), "-T:300", "-smt2", hpath.name], cwd=td,
                                capture_output=True, text=True)
-            return (z.stdout.strip().splitlines()[-1] if z.stdout.strip()
-                    else z.stderr[:200])
+            said = z.stdout.split("\n")[:-1]
+            if said == ["unsat"] * len(body_eqs):
+                return "unsat"
+            return next((ln for ln in said if ln != "unsat"), "") or z.stderr[:200] or "no answer"
 
         run = f"(not (|{top}_n rst| s))"
         if d.enable:
