@@ -89,7 +89,7 @@ class _Render:
     definition each, so the text stays linear in the graph size."""
 
     def __init__(self, d, top, cuts=None):
-        self.cuts = cuts or {}       # id(sqrt op) -> its cut symbol
+        self.cuts = cuts or {}       # id(op) -> (what to prove equal to it, what then stands for it)
         self.cut_goals: list[str] = []
         self.d, self.top, self.w, self.f = d, top, d.width, d.frac
         self.defs: list[str] = []
@@ -198,31 +198,41 @@ class _Render:
                  f"{_bv(0, w)}) {_bv(0, wf)} (bvsdiv {num} {b})))")
         elif k == "sqrt":
             e = self._sqrt(self.ev(op.a))
-            sym = self.cuts.get(id(op))
-            if sym is not None:
-                self.cut_goals.append(f"(= (|{sym}_def| s) {e})")
-                e = f"(|{sym}| s)"
         else:
             raise sl.Refuse(f"equiv cannot yet render '{k}' (the sine, "
                             "exp and log LUTs need an exact Array encoding)")
+        if id(op) in self.cuts:
+            made, e_ = self.cuts[id(op)]
+            self.cut_goals.append(f"(= {made} {e})")
+            e = e_
         self.memo[id(op)] = self._def(e, w)
         return self.memo[id(op)]
 
 
-def _cut(smt2: str, top: str, wires: dict) -> tuple[str, dict]:
+def _cut(smt2: str, top: str, wires: dict, w: int) -> tuple[str, dict]:
     """Make each named wire's value an uninterpreted function of the
     state, keeping its definition as |sym_def|. A multiplier or divider
     fed by a square root is then proved equal for EVERY value of the
     root, and the root's own definition is proved against the op graph
     as a separate goal; by induction along the graph the two give the
-    original claim. An uninterpreted symbol only adds behaviours, so a
-    cut can cost a proof but never grant one."""
+    original claim. A select joined by an OR is cut too, so that what
+    reads it need not see that the OR is the sum. An uninterpreted
+    symbol only adds behaviours, so a cut can cost a proof but never
+    grant one.
+
+    A narrow wire's word is not a value of its own in the export but
+    padding around one, and what reads it may rely on that padding. It is
+    proved equal to its op just the same, and then the wire itself, not a
+    free symbol, stands for the op: a multiplier it feeds is then the same
+    multiplier on both sides."""
     cuts = {}
     for key, wire in wires.items():
         m = re.search(rf"\(define-fun \|{top}_n {wire}\| \(\(state "
                       rf"\|{top}_s\|\)\) (\(_ BitVec \d+\)) "
                       rf"\(\|({top}#\d+)\| state\)\)", smt2)
         if m is None:
+            if f"(define-fun |{top}_n {wire}| ((state |{top}_s|)) (_ BitVec {w}) " in smt2:
+                cuts[key] = (f"(|{top}_n {wire}| s)",) * 2
             continue
         sort, sym = m.groups()
         head = f"(define-fun |{sym}| ((state |{top}_s|)) {sort}"
@@ -230,7 +240,7 @@ def _cut(smt2: str, top: str, wires: dict) -> tuple[str, dict]:
         smt2 = smt2.replace(
             head, f"(declare-fun |{sym}| (|{top}_s|) {sort})\n"
                   f"(define-fun |{sym}_def| ((state |{top}_s|)) {sort}")
-        cuts[key] = sym
+        cuts[key] = (f"(|{sym}_def| s)", f"(|{sym}| s)")
     return smt2, cuts
 
 
@@ -286,7 +296,7 @@ def prove_emitter(name: str, verilog: str, d) -> dict:
 
         wires: dict = {}
         sl.emit_verilog(d, wires)
-        smt2_text, cuts = _cut(smt2.read_text(), top, wires)
+        smt2_text, cuts = _cut(smt2.read_text(), top, wires, d.width)
         try:
             rend = _Render(d, top, cuts)
             eqs = _eqs(d, top, rend) + rend.cut_goals

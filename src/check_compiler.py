@@ -11,6 +11,7 @@ own function, a constant wider than its declaration.
 import dataclasses
 import pathlib
 import random
+import re
 import sys
 import tempfile
 import time
@@ -1434,8 +1435,9 @@ def complete_primitives_and_ad(out):
     assert fm_rep["status"] == "proved", fm_rep
     tools.planted("zf_prove", out, "{10{1'b0}}};", "{9'd0, 1'b1}};")
     v_zf = (out / "zf_prove.v").read_text()
-    zg_ln = next(ln for ln in v_zf.splitlines() if "zg_" in ln)
-    tools.planted("zf_prove", out, zg_ln, zg_ln.replace(": 16'sd0;", ": 16'sd1;"))
+    # the last gate: 0.5 let into the first one's -0.25 would change no bit of it
+    zg_ln = [ln for ln in v_zf.splitlines() if re.match(r"  wire .*zg_\w+ = \(", ln)][-1]
+    tools.planted("zf_prove", out, zg_ln, re.sub(r": (\d+'s?d)0;$", r": \g<1>1;", zg_ln))
 
     # Formal proof on positive-domain log vs non-positive-domain log refusal
     lg_path = out / "lg_f.sel"
@@ -2521,11 +2523,143 @@ def bit_registers(out):
           f"the Verilog, which fails for a register narrowed wrongly; in 400 random programs, {some} bits and {none} words")
 
 
+def narrow_wires(out):
+    """A wire proved to hold few values is built on the bits those need, and a
+    select proved to open one branch joins them without carries. Everything
+    else is built as if the compiler had never looked. The prover does not
+    read the compiler's claim, so a wire narrowed wrongly fails there."""
+    n = 40
+    data = {"v": [0.75, -0.5, 1.0, 0.0, -1.0] * (n // 5) + [0.0] * 4,
+            "u": [1.0, 0.0, 0.0, 1.0] * (n // 4) + [0.0] * 4}
+    look, lane, values = sl.wire_values, sl._lane, sl._values
+
+    def program(term, base="0"):
+        return (f"N = {n + 3}\n\nf(v, u) = y\n  where y[t: 0..N] = 0.5 * y[t-1] + {term}\n"
+                f"        y[0] = {base}\n")
+
+    def emit(d, **claims):
+        """The Verilog of `d` with some of the compiler's own reasoning replaced."""
+        try:
+            for name, claim in claims.items():
+                setattr(sl, name, claim)
+            return sl.emit_verilog(d)
+        finally:
+            sl.wire_values, sl._lane, sl._values = look, lane, values
+
+    def cut_down(v):
+        """The widths of the wires in `v` that are narrower than a word."""
+        return [int(k or 0) + 1 for k in re.findall(r"^  wire (?:\[(\d+):0\] )?\w+_\d+b = ", v, re.M)]
+
+    def blind(d, bits):
+        return lambda op: None
+
+    def short(values, w):                    # one bit fewer than the values need
+        got = lane(values, w)
+        return got and (got[0] - 1, *got[1:]) if got and got[0] > got[1] else got
+
+    V, U = "(v[t-1] > 0)", "(u[t-1] > 0)"
+    narrow = {                               # a term: the bits of its widest narrow wire
+        f"0.25 * (1.0 * {V} + 1.0 * {U})": 2,                       # a count: 0, 1, 2
+        f"0.25 * (1.0 * {V} - 1.0 * {U})": 2,                       # -1, 0, 1
+        f"0.25 * relu(1.0 * {V} - 1.0 * {U})": 2,
+        f"0.25 * abs(1.0 * {V} - 1.0 * {U})": 2,
+        f"0.25 * (3 * {V} - 5 * {U})": 4,                           # down to -5
+        f"0.25 * floor(0.5 * {V} + 0.5 * {U})": 2,                  # 0, 0.5, 1
+        f"0.25 * ((1.0 * {V} + 1.0 * {U}) * (1.0 * {V} - 2.0 * {U}))": 3,             # down to -4
+        f"0.25 * (127 * {V} + 1.0 * {U})": 8,                       # 128 is past the word: -128
+        f"select({V}, v[t-1], u[t-1])": 1,
+    }
+    for term, most in narrow.items():
+        src = program(term)
+        for more in ({}, {"enable": True}):
+            build(src, data, out, bound=99.0, **more)    # one wraps on purpose
+            v = (out / "probe.v").read_text()
+            d = read(src, ["v", "u"])
+            d.enable = bool(more)
+            sizes = cut_down(v)
+            assert sizes and max(sizes) == most, (term, sizes)
+            assert v != emit(d, wire_values=blind), term
+            tools.icarus("probe", out)
+            tools.proof(equiv.prove_emitter("probe", v, d), "proved")
+        if most > 1 and tools.proof(equiv.prove_emitter("probe", emit(d), d), "proved"):
+            assert equiv.prove_emitter("probe", emit(d, _lane=short), d)["status"] == "FAILED", term
+
+    # a gate into wide products: the proof has to know the gate before the
+    # product, or it compares two multipliers of different shapes and stalls
+    d = read(program("0.25 * v[t-1] * (u[t-1] * (1.0 * (v[t-1] > u[t-1])))"), ["v", "u"])
+    assert cut_down(emit(d))
+    tools.proof(equiv.prove_emitter("probe", emit(d), d), "proved")
+
+    # one branch open: an OR. On a raw word both can open, so the sum stays
+    assert " | " in emit(read(program(f"select({V}, v[t-1], u[t-1])"), ["v", "u"]))
+    raw = read(program("select(v[t-1], u[t-1], v[t-1])"), ["v", "u"])
+    assert " | " not in emit(raw)
+
+    full = {                                 # no value is known: byte for byte the plain build
+        "inputs": "0.25 * v[t-1] + u[t-1]",
+        "an input that is 0 or 1 in the data only": "u[t-1]",
+        "a product of words": "0.25 * v[t-1] * u[t-1]",
+        "a floor": "floor(v[t-1])",
+        "relu of a word": "0.25 * relu(v[t-1])",
+        "the size of a word": "0.25 * abs(v[t-1])",
+        "a quotient": "0.25 * (v[t-1] / 3)",
+    }
+    for what, term in full.items():
+        d = read(program(term), ["v", "u"])
+        assert emit(d) == emit(d, wire_values=blind) and not cut_down(emit(d)), what
+        tools.proof(equiv.prove_emitter("probe", emit(d), d), "proved")
+    # more values than are followed: the total of five weighted bits is a word
+    five = " + ".join(f"{2.0 ** -k} * (v[t-1] > {k / 8})" for k in range(1, 6))
+    d = read(program(f"0.25 * ({five})"), ["v", "u"])
+    text = emit(d)
+    assert sorted(cut_down(text))[-3:] == [2, 3, 4] and re.search(rf"signed \[{W - 1}:0\] q_\d+ = q_\d+ \+ p_\d+;", text), text
+    tools.proof(equiv.prove_emitter("probe", text, d), "proved")
+
+    # a claim that is false: a word called a bit, in a sum, a select and a comparison
+    def liar(op, *rest):
+        return {0, 1 << F} if op.kind == "in" and op.a == "v" else values(op, *rest)
+    for term in ("0.25 * (v[t-1] + 1)", "select(v[t-1], u[t-1], 1)", "0.25 * (v[t-1] > 0)",
+                 "0.25 * relu(v[t-1])", "0.25 * -v[t-1]"):
+        d = read(program(term), ["v", "u"])
+        wrong = emit(d, _values=liar)
+        assert wrong != emit(d), term
+        if tools.proof(equiv.prove_emitter("probe", emit(d), d), "proved"):
+            got = equiv.prove_emitter("probe", wrong, d)
+            assert got["status"] == "FAILED", (term, got)
+    # and an OR where both branches can open
+    d = read(program(f"select({V}, v[t-1], u[t-1])"), ["v", "u"])
+    good = emit(d)
+    if tools.proof(equiv.prove_emitter("probe", good, d), "proved"):
+        gate = re.search(r"wire \w+b = q_\d+\[\d+\];|\(q_\d+\[\d+\]\) \?", good)
+        assert gate, good
+        both = good.replace(gate[0], "(1'b1) ?", 1)
+        assert equiv.prove_emitter("probe", both, d)["status"] == "FAILED"
+
+    # any program: what is emitted is the program
+    rng, some = random.Random(20261229), 0
+    for k in range(60):
+        def term(depth):
+            if depth == 0:
+                return rng.choice([V, U, "(v[t-1] > y[t-1])", "0.5", "1", "3", "v[t-1]"])
+            a, b, c = (term(depth - 1) for _ in range(3))
+            return rng.choice([f"select({a} > 0, {b}, {c})", f"select({a}, {b}, {c})", f"abs({a} - {b})",
+                               f"(1.0 * {a} + {b})", f"({a} * {rng.choice(['0.5', '3', '-1'])})", f"(1 - {a})",
+                               f"relu({a} - {b})", f"floor({a} + {b})", f"(({a} + {b}) > 1)"])
+        d = read(program(term(3)), ["v", "u"])
+        text = emit(d)
+        some += bool(cut_down(text))
+        tools.proof(equiv.prove_emitter("probe", text, d), "proved")
+    assert some > 40, some
+    print(f"narrow wires: {len(narrow)} kinds built on the bits they need, {len(full)} left as they were, "
+          f"and 60 random programs, {some} of them narrowed, proved on the Verilog, which fails for a wire narrowed wrongly")
+
+
 def main():
     check_milestone2_constructs()
     with tempfile.TemporaryDirectory() as td:
         random_streams(pathlib.Path(td))
         bit_registers(pathlib.Path(td))
+        narrow_wires(pathlib.Path(td))
     rng = random.Random(20261219)
     with tempfile.TemporaryDirectory() as td:
         out = pathlib.Path(td)

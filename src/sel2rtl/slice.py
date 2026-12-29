@@ -4474,6 +4474,10 @@ def _values(op, d: Design, bits: set, memo: dict):
     elif (k == "add" and op.a.kind == op.b.kind == "relu"
           and op.b.a.kind == "neg" and op.b.a.a is op.a.a):           # abs(x)
         got = each(lambda v: max(v, 0) + max(_mask(-v, w), 0), ev(op.a.a))
+    elif k == "add" and _nonzero_of(op) is not None:
+        c = ev(_nonzero_of(op))          # v and -v are never both above 0
+        got = {0, 1 << f} if c is None else {
+            (1 << f) if v > 0 or _mask(-v, w) > 0 else 0 for v in c}
     elif k == "add":
         got = each(lambda a, b: a + b, ev(op.a), ev(op.b))
     elif k == "sub":
@@ -4490,6 +4494,14 @@ def _values(op, d: Design, bits: set, memo: dict):
     return got
 
 
+def _nonzero_of(op):
+    """c when `op` is (c > 0) + (-c > 0), select's "c is not 0", else None."""
+    if (op.kind == "add" and op.a.kind == op.b.kind == "step"
+            and op.b.a.kind == "neg" and op.b.a.a is op.a.a):
+        return op.a.a
+    return None
+
+
 def _picks_one(op, ev, w: int) -> bool:
     """Whether `op` is select's zgate(c, a) + zgate(1 - [c != 0], b) with
     exactly one gate open. [c != 0] is (c > 0) + (-c > 0), and the lowest
@@ -4500,8 +4512,7 @@ def _picks_one(op, ev, w: int) -> bool:
         return False
     c, z = ga.a, gb.a
     if not (z.kind == "sub" and z.a.kind == "const" and z.a.a == 1.0
-            and z.b.kind == "add" and z.b.a.kind == z.b.b.kind == "step"
-            and z.b.a.a is c and z.b.b.a.kind == "neg" and z.b.b.a.a is c):
+            and _nonzero_of(z.b) is c):
         return False
     held = ev(c)
     return held is not None and -(1 << (w - 1)) not in held
@@ -4534,10 +4545,34 @@ def one_bit_registers(d: Design) -> set:
     return bits
 
 
+# ------------------------------------------------------------ narrow wires
+def wire_values(d: Design, bits: set):
+    """op -> the words it can hold, or None for "any", given that the
+    registers in `bits` hold 0 or 1.0. The emitter's only source for what a
+    wire needs; equiv.prove_emitter does not read it, and proves the result."""
+    memo: dict = {}
+    return lambda op: _values(op, d, bits, memo)
+
+
+def _lane(values, w: int):
+    """(hi, lo, signed): the bits of a w-bit word that tell `values` apart
+    from the rest of it. Below lo every bit is 0; above hi every bit is 0,
+    or a copy of bit hi when signed. None when that is the whole word, when
+    the values are not known, or when there is only 0."""
+    if not values or values == {0}:
+        return None
+    lo = min((v & -v).bit_length() - 1 for v in values if v)
+    signed = min(values) < 0
+    size = max((v if v >= 0 else ~v).bit_length() for v in values) + signed
+    hi = max(size - 1, lo)
+    return None if (hi, lo) == (w - 1, 0) else (hi, lo, signed)
+
+
 # ------------------------------------------------------------------ verilog
-def emit_verilog(d: Design, sqrt_wires: dict | None = None) -> str:
-    """The design as Verilog. sqrt_wires, if given, is filled with
-    id(op) -> wire name for every square root (the prover cuts there)."""
+def emit_verilog(d: Design, cuts: dict | None = None) -> str:
+    """The design as Verilog. cuts, if given, is filled with id(op) -> wire
+    name where the prover does well to stop: at every square root, every
+    narrow wire, and every sum of a select's branches emitted as an OR."""
     w, f = d.width, d.frac
     ew = 2 * w + 32
     use_sin = any(_has_sin(op) for _, op, _ in d.regs)
@@ -4553,6 +4588,10 @@ def emit_verilog(d: Design, sqrt_wires: dict | None = None) -> str:
     tmp, lines = [0], []
     ememo: dict = {}
     rng_next: dict = {}
+    # a register that holds only 0 or 1.0 is kept as one bit, b_ and its
+    # name; r_ and its name is still a word, wired from the bit
+    bits = one_bit_registers(d)
+    held = wire_values(d, bits)
 
     def lit(v):
         return f"{w}'sd{v}" if v >= 0 else f"(-{w}'sd{-v})"
@@ -4561,8 +4600,84 @@ def emit_verilog(d: Design, sqrt_wires: dict | None = None) -> str:
         key = id(op)
         if key in ememo:
             return ememo[key]
-        ememo[key] = v = _ev(op)
+        known = held(op)
+        if known is not None and len(known) == 1:
+            v = lit(next(iter(known)))
+        else:
+            if known is not None:        # from here, so a deep graph costs few frames
+                for x in (op.a, op.b):
+                    if isinstance(x, Op):
+                        ev(x)
+            v = _narrow(op) or _ev(op)
+        ememo[key] = v
         return v
+
+    # A wire known to hold few values is computed on the bits those need:
+    # the wire is named q_7b, and q_7 is still a word, wired from it, so what
+    # reads q_7 need not know. Sums, products and negations are exact in
+    # their low bits whatever is above them, so a result that fits needs no
+    # more of its operands than the bits it keeps itself.
+    def part(op, hi, lo) -> str:
+        v = ev(op)
+        if op.kind == "const" or len(held(op) or ()) == 1:
+            c = next(iter(held(op)))
+            return f"{hi - lo + 1}'d{(c >> lo) & ((1 << (hi - lo + 1)) - 1)}"
+        return f"{v}[{hi}]" if hi == lo else f"{v}[{hi}:{lo}]"
+
+    def test(op, sym) -> str:
+        """`op` against 0, on the bits that decide it."""
+        v, lane = ev(op), _lane(held(op), w)
+        if lane is None or len(held(op)) == 1:
+            return f"{v} {sym} {w}'sd0"
+        hi, lo, signed = lane
+        some = part(op, hi, lo) if hi == lo else f"{part(op, hi, lo)} != {hi - lo + 1}'d0"
+        if sym == "!=":
+            return some
+        if sym == "<":
+            return f"{v}[{hi}]" if signed else "1'b0"
+        return f"!{v}[{hi}] && ({some})" if signed else some
+
+    def _narrow(op):
+        """`op` on the bits its values need, or None to build the word."""
+        k, lane = op.kind, _lane(held(op), w)
+        if lane is None or k not in ("add", "sub", "neg", "mul", "relu", "zgate", "step", "floor"):
+            return None
+        hi, lo, signed = lane
+        if k in ("add", "sub", "neg", "mul"):
+            low = [(_lane(held(x), w) or (w - 1, 0))[1] for x in (op.a, op.b)
+                   if isinstance(x, Op) and held(x) != {0}]
+            if k == "mul":               # a 2^i times b 2^j is a b 2^(i + j - f), if none is lost
+                lo = sum(low) - f
+                if lo < 0 or max(low) + hi - lo >= w:
+                    return None
+                body = " * ".join(part(x, i + hi - lo, i) for x, i in zip((op.a, op.b), low))
+            else:
+                lo = min(low)
+                sym = "-" if k == "sub" else "|" if k == "add" and _picks_one(op, held, w) else "+"
+                body = (f"-{part(op.a, hi, lo)}" if k == "neg" else
+                        f"{part(op.a, hi, lo)} {sym} {part(op.b, hi, lo)}")
+        elif k == "step":
+            body = test(op.a, ">")
+        elif k == "floor":
+            body = part(op.a, hi, lo)
+        elif k == "relu":
+            body = f"({test(op.a, '<')}) ? {hi - lo + 1}'d0 : {part(op.a, hi, lo)}"
+        else:
+            body = f"({test(op.a, '!=')}) ? {part(op.b, hi, lo)} : {hi - lo + 1}'d0"
+        tmp[0] += 1
+        n = f"{dict(zgate='zg', step='g', floor='fl', mul='p').get(k, 'q')}_{tmp[0]}"
+        size = f"[{hi - lo}:0] " if hi > lo else ""
+        lines.append(f"  wire {size}{n}b = {body};")
+        lines.append(f"  wire signed [{w - 1}:0] {n} = {widen(f'{n}b', hi, lo, signed)};")
+        if cuts is not None:
+            cuts[id(op)] = n
+        return n
+
+    def widen(b, hi, lo, signed=False) -> str:
+        top = w - 1 - hi
+        sign = f"{b}[{hi - lo}]" if hi > lo else b
+        above = [f"{{{top}{{{sign}}}}}" if signed else f"{top}'d0"] if top else []
+        return "{" + ", ".join(above + [b] + ([f"{lo}'d0"] if lo else [])) + "}"
 
     def _ev(op) -> str:
         if op.kind == "const":
@@ -4572,11 +4687,14 @@ def emit_verilog(d: Design, sqrt_wires: dict | None = None) -> str:
         if op.kind == "reg":
             return f"r_{op.a}" if not op.b else f"dr_{op.a}_{op.b}"
         if op.kind in ("add", "sub"):
-            sym = "+" if op.kind == "add" else "-"
+            # a select with one branch open at a time needs no carries
+            sym = "-" if op.kind == "sub" else "|" if _picks_one(op, held, w) else "+"
             a, b = ev(op.a), ev(op.b)
             tmp[0] += 1
             n = f"q_{tmp[0]}"
             lines.append(f"  wire signed [{w - 1}:0] {n} = {a} {sym} {b};")
+            if sym == "|" and cuts is not None:
+                cuts[id(op)] = n
             return n
         if op.kind == "neg":
             a = ev(op.a)
@@ -4628,11 +4746,12 @@ def emit_verilog(d: Design, sqrt_wires: dict | None = None) -> str:
                          f"{{{{{w - f}{{1'b0}}}}, {bits}{tail}}};")
             return out
         if op.kind == "zgate":
-            c, b = ev(op.a), ev(op.b)
+            ev(op.a)
+            b = ev(op.b)
             tmp[0] += 1
             n = f"zg_{tmp[0]}"
             lines.append(f"  wire signed [{w - 1}:0] {n} = "
-                         f"({c} != {w}'sd0) ? {b} : {w}'sd0;")
+                         f"({test(op.a, '!=')}) ? {b} : {w}'sd0;")
             return n
         if op.kind == "floor":
             a = ev(op.a)
@@ -4772,21 +4891,18 @@ def emit_verilog(d: Design, sqrt_wires: dict | None = None) -> str:
             rem, root = f"{n}r0", f"{n}q0"
             lines.append(f"  wire {n}u = {rem} > {root};")
             lines.append(f"  wire signed [{w - 1}:0] {n} = {root} + {n}u;")
-            if sqrt_wires is not None:
-                sqrt_wires[id(op)] = n
+            if cuts is not None:
+                cuts[id(op)] = n
             return n
         raise AssertionError(op.kind)
 
     ports = ["  input clk", "  input rst"] + (["  input en"] if d.enable else [])
     ports += [f"  input signed [{w - 1}:0] in_{s}" for s in d.streams]
-    # a register that holds only 0 or 1.0 is kept as one bit, b_ and its
-    # name; r_ and its name is still a word, wired from the bit
-    bits = one_bit_registers(d)
     ports += [f"  output {'' if n in bits else 'reg '}signed [{w - 1}:0] r_{n}"
               for n, _, _ in d.regs]
 
     def word(b):
-        return f"{{{w - f - 1}'d0, {b}{f', {f}' + chr(39) + 'd0' if f else ''}}}"
+        return widen(b, f, f)
 
     head = (f"// generated by sel2rtl slice from SEL source -- do not edit\n"
             f"// Q{w - f}.{f}; sin: {SINN}-entry table, index (x*K)>>2F mod {SINN};\n"
