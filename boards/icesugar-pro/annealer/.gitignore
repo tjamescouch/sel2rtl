@@ -1,0 +1,9 @@
+top_tb.v
+*.vvp
+*.out
+silicon_sim.vcd
+silicon_replay.vcd
+silicon_rng_run2.vcd
+*.json
+*.config
+*.bit

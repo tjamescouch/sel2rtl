@@ -55,6 +55,10 @@ HARNESSES = {
     "boards/icesugar-pro/prices/prices.v",
     "boards/icesugar-pro/prices/pll.v",
     "boards/icesugar-pro/prices/gen_tb.py",
+    # the spin-glass annealer on the same board: framing, VCD dump, testbench
+    "boards/icesugar-pro/annealer/top.v",
+    "boards/icesugar-pro/annealer/vcd_dump.v",
+    "boards/icesugar-pro/annealer/gen_tb.py",
     # external netlist equivalence & formal miter harnesses (mjtomei/compression wg_w1)
     "examples/wg_w1_equiv/cells_comb.v",
     "examples/wg_w1_equiv/lemmas.v",

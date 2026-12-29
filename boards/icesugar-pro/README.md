@@ -5,7 +5,8 @@ slice compiles from [`block4.sel`](../../examples/slice/block4.sel), wrapped for
 iCESugar-Pro (ECP5 LFE5U-25F): UART in, UART out, one inference per
 packet, over the same USB-C cable that flashes the board.
 
-The grid price solvers go on the same board: see [`prices/`](prices/README.md).
+The grid price solvers and the 4 x 4 spin-glass annealer go on the same board:
+see [`prices/`](prices/README.md) and [`annealer/`](annealer/README.md).
 
 ## Protocol (115200 8N1, iCELink CDC serial)
 
