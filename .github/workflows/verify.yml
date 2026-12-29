@@ -152,6 +152,11 @@ jobs:
         env:
           SEL2RTL_REQUIRE_ICARUS: "1"
 
+      - name: spin annealer (model, Icarus, z3, and owaveform's netlist proved by Yosys)
+        run: python3 sel2rtl/examples/annealer/check.py
+        env:
+          SEL2RTL_REQUIRE_ICARUS: "1"
+
       - name: grid reference prices, builds and docs
         run: |
           python3 sel2rtl/examples/grid/reference.py

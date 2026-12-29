@@ -2345,8 +2345,58 @@ def divisions(out):
           "not proved by name, and a box too small is left by a run from reset")
 
 
+def random_streams(out):
+    """rng, rngstep, rngunit: each build is held to SEL's own stream, exactly.
+    The output adds draws up and starts over, so nothing here rounds."""
+    n, T = 40, {"constants": {"T": 40}}
+    v = {"v": [1.0, 0.0, 0.0, 1.0] * (n // 4)}
+    stream = "  x[t: 0..T] = rngstep(x[t-1])\n"
+    use = "  y[t: 0..T] = {} + select(v[t-1] > 0, y[t-1], 0)\n  y[0] = 0\n"
+    programs = {
+        "one state": stream + "  x[0] = rng(3, 4)[2]\n" + use.format("rngunit(x[t-1])"),
+        "a vector of them": stream + "  x[0] = rng(9, 5)\n"
+                            + use.format("rngunit(x[t-1])[4] - rngunit(x[t-1])[0]"),
+        "one that waits": "  x[t: 0..T] = select(v[t-1] > 0, rngstep(x[t-1]), x[t-1])\n"
+                          "  x[0] = rng(3, 1)[0]\n" + use.format("rngunit(x[t-1])"),
+        "two steps a clock": "  x[t: 0..T] = rngstep(rngstep(x[t-1]))\n  x[0] = rng(3, 1)[0]\n"
+                             + use.format("rngunit(rngstep(x[t-1]))"),
+    }
+    heads = "f(v) = y\n  where"
+    for what, body in programs.items():
+        for w, f in ((20, 16), (24, 18), (40, 24)):
+            if w - f < 7:                    # T, a constant, has to fit the word
+                src, more = (heads + body[1:]).replace("0..T", f"0..{n}"), {}
+            else:
+                src, more = heads + body[1:], T
+            r = build(src, v, out, w=w, f=f, bound=0.0, **more)
+            assert r["max_error_vs_sel"] == 0.0, (what, w, f)
+            if (w, f) == (24, 18):
+                tools.icarus("probe", out)
+                d = sl.read_function(src, "f", ["v"], {}, w, f, "probe")
+                got = equiv.prove_emitter("probe", (out / "probe.v").read_text(), d)
+                if tools.proof(got, "proved"):
+                    bad = (out / "probe.v").read_text().replace(">> 17", ">> 18", 1)
+                    assert equiv.prove_emitter("probe", bad, d)["status"] == "FAILED", what
+
+    x0 = "  x[0] = rng(3, 1)[0]\n"
+    y = use.format("rngunit(x[t-1])")
+    for body, *why in (
+            ("  x[t] = rngstep(x[t-1])\n" + x0 + use.format("x[t-1]"), "no other arithmetic"),
+            ("  x[t] = rngstep(x[t-1]) + 1\n" + x0 + y, "no other arithmetic"),
+            ("  x[t] = rngunit(x[t-1])\n" + x0 + y, "must stay an rng state"),
+            ("  x[t] = rngstep(x[t-1])\n  x[0] = 1\n" + y, "takes a state from rng(seed, n)")):
+        refused(lambda: read(heads + body[1:], ["v"]), *why)
+    fine = heads + (stream + x0 + y)[1:].replace("0..T", f"0..{n}")
+    refused(lambda: read(fine, ["v"], 16, 12), "at least 16 fraction bits")
+    refused(lambda: build(fine, v, out, schedule={"multipliers": 1, "dividers": 1}), "no unit for 'rng")
+    refused(lambda: build(fine, v, out, pipeline={"stages": 2}), "does not yet carry a random stream")
+    print("random streams: SEL's own bits at three widths, proved, and refused by name elsewhere")
+
+
 def main():
     check_milestone2_constructs()
+    with tempfile.TemporaryDirectory() as td:
+        random_streams(pathlib.Path(td))
     rng = random.Random(20261219)
     with tempfile.TemporaryDirectory() as td:
         out = pathlib.Path(td)

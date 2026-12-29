@@ -69,6 +69,8 @@ def top_values(op):
 class Op:
     # const | in | reg | add | sub | mul | neg | sin | relu | step | exp
     # | expf | log | zgate | floor | div | sqrt | rom | __var__
+    # | rnghi | rnglo: a, b = the two halves of a random stream's state; the
+    # same half of its next state (see "random streams" below)
     # rom: a = the index, b = the table (a tuple of floats); the entry at j
     # when the index truncates to j, else 0 -- onehot(i, k) applied to a table
     kind: str
@@ -78,6 +80,115 @@ class Op:
 
 def _elem(name: str, e: int) -> str:
     return f"{name}__{e}"
+
+
+# --------------------------------------------------------- random streams
+# SEL's x[t] = rngstep(x[t-1]), x[0] = rng(seed, n) (its GUIDE.md, section
+# 12). A state is 32 bits, more than a word here need hold, so it is kept as
+# two registers of 16 bits, each read as a fraction: x_hi = top half / 2^16
+# and x_lo = low half / 2^16. rngunit(x) is x_hi itself, exactly.
+#
+# While a program is being lowered a clocked state is one Op, `state` (its
+# two halves), and rngstep and rngunit are Ops on it; _halves turns them into
+# rnghi and rnglo, which are all the rest of the compiler sees. A state known
+# at compile time is a plain constant.
+RNG_BITS = 16
+_RNG_MAX = 2**32 - 1
+
+
+def _rng_next(x: int) -> int:
+    x ^= (x << 13) & _RNG_MAX
+    x ^= x >> 17
+    return x ^ ((x << 5) & _RNG_MAX)
+
+
+def _rng_word(hi: int, lo: int, f: int) -> int:
+    """The state two Q words hold."""
+    half = (1 << RNG_BITS) - 1
+    return ((hi >> (f - RNG_BITS)) & half) << RNG_BITS | ((lo >> (f - RNG_BITS)) & half)
+
+
+def _rng_half(x: int, kind: str) -> int:
+    return x >> RNG_BITS if kind == "rnghi" else x & ((1 << RNG_BITS) - 1)
+
+
+def _is_state_const(v) -> bool:
+    return v is not None and math.isfinite(v) and v == int(v) and 0 <= v <= _RNG_MAX
+
+
+def _rng_call(expr, ctx) -> bool:
+    return (isinstance(expr, N.Call) and isinstance(expr.fn, N.Name)
+            and expr.fn.id == "rng" and not _own("rng", ctx))
+
+
+def _rng_states(expr, ctx, ienv, modc) -> list:
+    """rng(seed, n), the starting states: SEL's own function gives them."""
+    if len(expr.args) != 2:
+        raise Refuse("rng(seed, n) takes 2 arguments")
+    seed, n = (_fold(a, ctx, ienv, modc) for a in expr.args)
+    if seed is None or n is None:
+        raise Refuse("rng(seed, n): the seed and n must be constants")
+    whole = lambda v: int(v) if v == int(v) else v
+    return [float(v) for v in np.asarray(_SEL_BUILTINS["rng"](whole(seed), whole(n)))]
+
+
+def _halves(op, memo: dict):
+    """`op` without state, rngstep or rngunit: an Op, or for a value that is
+    a state the pair of its halves."""
+    if not isinstance(op, Op):
+        return op
+    if id(op) in memo:
+        return memo[id(op)][1]
+    memo[id(op)] = (op, None)            # op is kept, so that its id is not reused
+    a, b = _halves(op.a, memo), _halves(op.b, memo)
+    sa, sb = isinstance(a, tuple) and isinstance(op.a, Op), isinstance(b, tuple) and isinstance(op.b, Op)
+
+    def pair(v, src):
+        if isinstance(v, tuple):
+            return v
+        c = _eval_const_op_float(src)
+        if not _is_state_const(c):
+            raise Refuse("rngstep takes a state from rng(seed, n), a whole number; got a real")
+        return tuple(Op("const", _rng_half(int(c), k) / 65536.0) for k in ("rnghi", "rnglo"))
+
+    k = op.kind
+    if k == "state":
+        out = (a, b)
+    elif k == "rngstep":
+        hi, lo = pair(a, op.a)
+        out = (Op("rnghi", hi, lo), Op("rnglo", hi, lo))
+    elif k == "rngunit":
+        out = pair(a, op.a)[0]
+    elif k == "sg" and sa:
+        out = a
+    elif k == "zgate" and sb and not sa:
+        out = tuple(Op("zgate", a, h) for h in b)
+    elif (k == "add" and (sa or sb) and op.a.kind == "zgate" and op.b.kind == "zgate"):
+        def branch(v, z):                # the two branches of a select
+            return v if isinstance(v, tuple) else tuple(
+                Op("zgate", z.a, h) for h in pair(z.b, z.b))
+        out = tuple(Op("add", x, y) for x, y in zip(branch(a, op.a), branch(b, op.b)))
+    elif sa or sb:
+        raise Refuse("an rng state is stepped with rngstep(x) and read with rngunit(x); "
+                     "no other arithmetic on its 32 bits is built")
+    else:
+        out = op if a is op.a and b is op.b else Op(k, a, b)
+    memo[id(op)] = (op, out)
+    return out
+
+
+def _plain(op, memo: dict, where_of: str):
+    """_halves of a value that must be a number."""
+    got = _halves(op, memo)
+    if isinstance(got, tuple):
+        raise Refuse(f"'{where_of}' is an rng state, 32 bits that no word here holds: a "
+                     f"recurrence that steps one starts from rng(seed, n), and an output "
+                     f"reads it with rngunit(x)")
+    return got
+
+
+def _has_rng(d) -> bool:
+    return any(_has_kind(op, "rnghi") or _has_kind(op, "rnglo") for _, op, _ in d.regs)
 
 
 # ------------------------------------------------------------- small folds
@@ -210,6 +321,8 @@ def _fold_const_seq(expr, ctx, ienv, modc):
                     return None
                 out.append(sub)
         return out
+    if _rng_call(expr, ctx):
+        return _rng_states(expr, ctx, ienv, modc)
     if isinstance(expr, N.Call) and isinstance(expr.fn, N.Name):
         fn = expr.fn.id
         if fn in ("linspace", "logspace") and len(expr.args) == 3 and not _own(fn, ctx):
@@ -1813,6 +1926,15 @@ def lower(expr, ctx, where_of: str, ienv, modc):
             return res
 
         k = _lookup_ctx(fn, ctx, modc)
+        if fn == "rngunit" and len(expr.args) == 1 and k is not None and k[0] == "prelude":
+            # the prelude's formula needs all 32 bits in one word
+            def _unit(x):
+                c = _eval_const_op_float(x)
+                if c is None:
+                    return Op("rngunit", x)
+                return Op("const", math.floor(c / 65536.0) / 65536.0)
+
+            return _emap(_unit, lower(expr.args[0], ctx, where_of, ienv, modc))
         if k is not None and k[0] in _CALLABLE_TAGS:
             return _must_tensor(_apply_callable(k, list(expr.args), ctx, where_of, ienv, modc))
         if k is not None and k[0] == "val" and _is_callable_val(k[1]):
@@ -1995,6 +2117,19 @@ def lower(expr, ctx, where_of: str, ienv, modc):
             if sh is None:
                 raise Refuse(f"len takes a tensor (in '{where_of}')")
             return Op("const", float(sh[0]))
+        if fn == "rng":
+            return [Op("const", v) for v in _rng_states(expr, ctx, ienv, modc)]
+        if fn == "rngstep" and len(expr.args) == 1:
+            def _stepped(x):
+                c = _eval_const_op_float(x)
+                if c is None:
+                    return Op("rngstep", x)
+                if not _is_state_const(c):
+                    raise Refuse("rngstep takes a state from rng(seed, n), a whole number; "
+                                 f"got a real (in the definition of '{where_of}')")
+                return Op("const", float(_rng_next(int(c))))
+
+            return _emap(_stepped, lower(expr.args[0], ctx, where_of, ienv, modc))
         if fn in ("linspace", "logspace") and len(expr.args) == 3:
             a0 = _fold(expr.args[0], ctx, ienv, modc)
             a1 = _fold(expr.args[1], ctx, ienv, modc)
@@ -2065,7 +2200,8 @@ def lower(expr, ctx, where_of: str, ienv, modc):
             b = lower(expr.args[1], ctx, where_of, ienv, modc)
             return _zip2(
                 a, b,
-                lambda x, n_: Op("sub", x, Op("mul", n_, Op("floor", Op("div", x, n_)))),
+                lambda x, n_: (Op("sub", x, Op("floor", x)) if _is_const(n_, 1.0) else
+                               Op("sub", x, Op("mul", n_, Op("floor", Op("div", x, n_))))),
                 where_of, "'mod'")
         if fn == "sg" and len(expr.args) == 1:
             a = lower(expr.args[0], ctx, where_of, ienv, modc)
@@ -2581,6 +2717,11 @@ def _lower_index(expr, ctx, where_of, ienv, modc):
             raise Refuse(f"'{name}[{tname}]' refers to the value being computed "
                          f"this step; state is sampled at {tname}-1 or earlier "
                          f"(in the definition of '{where_of}')")
+        if name in ctx.get("__states__", ()):
+            def half(e):
+                return Op("state", *(Op("reg", h if e is None else _elem(h, e), g - 1)
+                                     for h in (f"{name}_hi", f"{name}_lo")))
+            return half(None) if size is None else [half(e) for e in range(size)]
         if size is None:
             return Op("reg", name, g - 1)
         if isinstance(size, tuple):
@@ -3255,6 +3396,8 @@ def _strip_sg_regs(reg_ops: list) -> list:
 def _cse_regs(reg_ops: list) -> list:
     cse_table: dict = {}
     id_memo: dict[int, Op] = {}
+    memo: dict = {}
+    reg_ops = [(flat, _plain(op, memo, flat), b0) for flat, op, b0 in reg_ops]
 
     def _cse(op):
         while isinstance(op, Op) and op.kind == "sg":
@@ -3617,6 +3760,18 @@ def read_function(src: str, fn_name: str, streams: list, consts: dict,
         ctx.pop(tname, None)        # inside the function the step index hides it
 
     base_vals = {}
+    states = {n for n in state_order if 0 in bases[n] and _rng_call(
+        bases[n][0].base if isinstance(bases[n][0], N.Index) else bases[n][0], ctx)}
+    ctx["__states__"] = frozenset(states)
+    if states and frac < RNG_BITS:
+        raise Refuse(f"'{min(states)}' (in '{fn_name}') is an rng state, kept as two halves "
+                     f"of {RNG_BITS} bits: the format needs at least {RNG_BITS} fraction "
+                     f"bits, and Q{width - frac}.{frac} has {frac}")
+    for n in states:
+        for h in (f"{n}_hi", f"{n}_lo"):
+            if h in bodies or h in snames:
+                raise Refuse(f"'{h}' is the name of half of the rng state '{n}'; "
+                             "call the other one something else")
     scalar_base_candidates = set()
     for n in state_order:
         if 0 not in bases[n]:
@@ -3625,6 +3780,8 @@ def read_function(src: str, fn_name: str, streams: list, consts: dict,
         folded, vec_len = {}, None
         for k in sorted(bases[n]):
             b = bases[n][k]
+            if n in states and isinstance(b, N.Index):       # one of the streams
+                b = N.Num(repr(int(lower(b, ctx, n, {}, modc).a)))
             seq_b = _fold_const_seq(b, ctx, {}, modc)
             if isinstance(b, N.Vec) and seq_b is None:
                 # Preserve exact error messages for malformed Vec base cases
@@ -3664,10 +3821,28 @@ def read_function(src: str, fn_name: str, streams: list, consts: dict,
 
     reg_items = []
     state_ops = {}
+    halves: dict = {}
     for n in state_order:
         op = lower(bodies[n], ctx, n, {}, modc)
         state_ops[n] = op
         size = ctx[n][1]
+        if n in states:
+            if _shape(op) != size:
+                raise Refuse(f"'{n}' (in '{fn_name}') starts from "
+                             f"{size or 1} rng state(s) but its step is another shape")
+            for e, el in enumerate([op] if size is None else op):
+                got = _halves(el, halves)
+                if not isinstance(got, tuple):
+                    raise Refuse(f"'{n}' starts from rng(seed, n), so it must stay an rng "
+                                 f"state: {n}[t] = rngstep({n}[t-1]); read numbers from "
+                                 f"it with rngunit({n}[t])")
+                for h, kind, g in zip(("hi", "lo"), ("rnghi", "rnglo"), got):
+                    nm = f"{n}_{h}"
+                    reg_items.append((n, nm if size is None else _elem(nm, e), g, {
+                        k: _rng_half(int(v if size is None else v[e]), kind) / 65536.0
+                        for k, v in base_vals[n].items()}))
+            continue
+        op = _emap(lambda x: _plain(x, halves, n), op)
         if size is None:
             if _shape(op) is not None:
                 raise Refuse(f"'{n}' (in '{fn_name}') has a scalar base case "
@@ -3699,6 +3874,7 @@ def read_function(src: str, fn_name: str, streams: list, consts: dict,
         for m in state_order:
             ro_ctx[m] = ("reg_now", state_ops[m], ctx[m])
         ro_op = lower(bodies[readout_name], ro_ctx, readout_name, {}, modc)
+        ro_op = _emap(lambda x: _plain(x, halves, readout_name), ro_op)
         ro_sh = _vshape(ro_op)
         if ro_sh is None:
             reg_items.append((readout_name, readout_name, ro_op, {0: 0.0}))
@@ -4108,6 +4284,9 @@ def reference_run(d: Design, stream_vals: dict, steps: int | None = None) -> dic
             return v if v > 0 else 0
         if op.kind == "zgate":
             return 0 if ev(op.a, ins) == 0 else ev(op.b, ins)
+        if op.kind in ("rnghi", "rnglo"):
+            x = _rng_next(_rng_word(ev(op.a, ins), ev(op.b, ins), f))
+            return _rng_half(x, op.kind) << (f - RNG_BITS)
         if op.kind == "rom":
             j = _trunc_q(ev(op.a, ins), f)
             return _mask(_q(op.b[j], f), w) if 0 <= j < len(op.b) else 0
@@ -4201,6 +4380,9 @@ def float_run(d: Design, stream_vals: dict, steps: int | None = None) -> dict:
             return v if v > 0.0 else 0.0
         if op.kind == "zgate":
             return 0.0 if ev(op.a, ins) == 0.0 else ev(op.b, ins)
+        if op.kind in ("rnghi", "rnglo"):
+            hi, lo = int(ev(op.a, ins) * 65536), int(ev(op.b, ins) * 65536)
+            return _rng_half(_rng_next(hi << RNG_BITS | lo), op.kind) / 65536.0
         if op.kind == "rom":
             return _rom_pick(op.b, ev(op.a, ins))
         if op.kind == "floor":
@@ -4263,6 +4445,7 @@ def emit_verilog(d: Design, sqrt_wires: dict | None = None) -> str:
     KE = _q(EXPN / -EXPLO, f)
     tmp, lines = [0], []
     ememo: dict = {}
+    rng_next: dict = {}
 
     def lit(v):
         return f"{w}'sd{v}" if v >= 0 else f"(-{w}'sd{-v})"
@@ -4318,6 +4501,25 @@ def emit_verilog(d: Design, sqrt_wires: dict | None = None) -> str:
             lines.append(f"    default: {n} = {w}'sd0;")
             lines.append("  endcase")
             return n
+        if op.kind in ("rnghi", "rnglo"):
+            a, b = ev(op.a), ev(op.b)
+            n = rng_next.get((a, b))
+            if n is None:                # both halves come from one step
+                tmp[0] += 1
+                n = rng_next[a, b] = f"rng_{tmp[0]}"
+                top, low = f - 1, f - RNG_BITS
+                lines.append(f"  wire signed [{w - 1}:0] {n}h = {a};")
+                lines.append(f"  wire signed [{w - 1}:0] {n}l = {b};")
+                lines.append(f"  wire [31:0] {n}a = {{{n}h[{top}:{low}], {n}l[{top}:{low}]}};")
+                lines.append(f"  wire [31:0] {n}b = {n}a ^ ({n}a << 13);")
+                lines.append(f"  wire [31:0] {n}c = {n}b ^ ({n}b >> 17);")
+                lines.append(f"  wire [31:0] {n} = {n}c ^ ({n}c << 5);")
+            bits = f"{n}[31:16]" if op.kind == "rnghi" else f"{n}[15:0]"
+            tail = f", {{{f - RNG_BITS}{{1'b0}}}}" if f > RNG_BITS else ""
+            out = f"{n}{op.kind[3:]}"
+            lines.append(f"  wire signed [{w - 1}:0] {out} = "
+                         f"{{{{{w - f}{{1'b0}}}}, {bits}{tail}}};")
+            return out
         if op.kind == "zgate":
             c, b = ev(op.a), ev(op.b)
             tmp[0] += 1
@@ -5419,6 +5621,10 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
     latency = None
     il_info = None
     own_regs = [n for n, _, _ in d.regs]
+    if _has_rng(d):
+        for how in ("interleave", "pipeline"):
+            if how in sidecar:
+                raise Refuse(f"{how} does not yet carry a random stream (rngstep)")
     if "interleave" in sidecar:
         if "pipeline" in sidecar:
             raise Refuse("pipeline and interleave cannot be combined: "

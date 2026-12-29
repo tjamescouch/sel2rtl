@@ -47,6 +47,7 @@ THE_COMPILER = "src/sel2rtl/slice.py"
 HARNESSES = {
     "boards/icesugar-pro/gen_tb.py",   # board testbench generator
     "src/example_fmax.py",             # register-to-register fmax wrapper
+    "examples/annealer/gen_view.py",   # the bench shown in owaveform
     "src/check_closed.py",             # this file quotes the marker
     "boards/icesugar-pro/top.v",       # pins, reset and UART framing
     "boards/icesugar-pro/uart.v",      # the serial port itself
