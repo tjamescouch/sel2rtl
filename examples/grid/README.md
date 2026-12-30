@@ -97,6 +97,15 @@ globally whenever
 
 $$L = \lambda_{\max}\!\left(A^{1/2} M Q^{-1} M^\top A^{1/2}\right) < 2.$$
 
+```math
+\begin{aligned}
+g^*(y)&=p_{\max}-\mathrm{relu}\Big(p_{\max}-\mathrm{relu}\big(\mathrm{c2inv}\odot(\mathrm{lmp\_at\_gen}(y)-c_1)\big)\Big) \\
+\mathrm{lam}_t&=\mathrm{clip}\Big(\mathrm{lam}_{t-1}+\alpha\,\big(D-\textstyle\sum g^*(y_{t-1})\big),\ 0,\ \mathrm{cap}\Big) \\
+\mathrm{mu}^{\pm}_t&=\mathrm{clip}\Big(\mathrm{mu}^{\pm}_{t-1}\pm\beta\,\big(\mathrm{flow}(g^*(y_{t-1}))\mp f_{\max}\big),\ 0,\ \mathrm{cap}\Big) \\
+\mathrm{lmp}_t&=\mathrm{lam}_t\,\mathbf 1-\mathrm{PTDF}^\top\big(\mathrm{mu}^+_t-\mathrm{mu}^-_t\big)
+\end{aligned}
+```
+
 ```
 g*(y)  = pmax − relu(pmax − relu(c2inv ⊙ (lmp_at_gen(y) − c1)))
 lam[t] = clip(lam[t−1] + α (D − Σ g*(y[t−1])), 0, cap)
