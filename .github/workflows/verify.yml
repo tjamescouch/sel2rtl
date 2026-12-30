@@ -209,7 +209,8 @@ jobs:
           npm install --no-save --no-audit --no-fund "$RUNNER_TEMP"/owaveform-*.tgz
           node src/verify_slice.mjs examples | cut -c1-200
 
-  # The built designs on two simulators, and the proofs about them.
+  # The built designs on two simulators, and the proofs about them: three
+  # jobs side by side, since none needs another's result.
   agree:
     needs: build
     runs-on: ubuntu-latest
@@ -233,7 +234,25 @@ jobs:
           owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/src/verify_slice.mjs
           owaveform/tools/bench/node_modules/.bin/tsx sel2rtl/src/verify_slice.mjs grid
 
-      # everything above ran on the pinned checkout's TypeScript; a reader's
+  npm:
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      # owaveform keeps every signal at every time unit: block4_s takes over 2 GB
+      NODE_OPTIONS: --max-old-space-size=4096
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: sel2rtl
+
+      - uses: ./sel2rtl/.github/actions/setup
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: built
+          path: sel2rtl
+
+      # the job above runs on the pinned checkout's TypeScript; a reader's
       # copy runs on built packages, in plain node. These are packed from the
       # same pinned commit, so the check does not wait on an npm release.
       - name: the same checks on owaveform as an npm package
@@ -251,6 +270,21 @@ jobs:
             node "$f" | cut -c1-200
           done
           node src/verify_slice.mjs grid | cut -c1-200
+
+  proofs:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: sel2rtl
+
+      - uses: ./sel2rtl/.github/actions/setup
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: built
+          path: sel2rtl
 
       - name: formal no-overflow contracts (z3 induction, per build)
         run: python3 sel2rtl/src/example_formal.py
@@ -329,7 +363,7 @@ jobs:
   # Green only when every job above is. The survey's table needs the clock
   # rate of every build and stops if one is missing.
   bit-exact:
-    needs: [rules, build, corpus, agree, board, clocks]
+    needs: [rules, build, corpus, agree, npm, proofs, board, clocks]
     if: always()        # a skipped job reads as a pass, so run and say no
     runs-on: ubuntu-latest
     steps:
