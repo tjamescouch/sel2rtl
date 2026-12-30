@@ -97,6 +97,10 @@ Stories, architecture notes, and training lessons for every rung live in [`NOTES
 - [`docs/schedules.md`](docs/schedules.md) — schedules: one op graph on a few shared multipliers, dividers and a pick unit, and how each is proved.
 - [`docs/tables.md`](docs/tables.md) — table reads, and a learned table kept in a memory.
 - [`docs/slice_survey.md`](docs/slice_survey.md) — generated function-by-function report across `sel`'s 96-file examples corpus.
+- [`examples/annealer/`](examples/annealer/README.md) — a spin-glass annealer: the program, what is checked at each grid size, and the waveform of a run.
+- [`examples/wg_w1_equiv/`](examples/wg_w1_equiv/README.md) — another author's 7 nm netlist, checked against its stated function for every input ([report](examples/wg_w1_equiv/REPORT.md)).
+- [`docs/plan.md`](docs/plan.md) — a plan: four kinds of design to optimise for the iCESugar-Pro's ECP5.
+- [`docs/storyteller.md`](docs/storyteller.md) — a design, not yet built: what sel2rtl needs before babytalk's transformer can come from SEL.
 - [`owl/product.md`](owl/product.md) — product specification, component contracts, and behavior specs (part of [omnicompile](https://github.com/tjamescouch/omnicompile)).
 
 ## License
