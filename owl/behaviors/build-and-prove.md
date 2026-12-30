@@ -21,5 +21,5 @@ end-to-end lowering, float64 refereeing, dual-simulator bit-exact verification, 
 - fixed-point register drift exceeds `float_check.max_error`: raises `slice.Refuse` naming the register, measured drift, and bound before writing any file, whether it drifts from the float64 graph or from `sel.Program`.
 - simulator mismatch: Icarus or `owaveform` reports `MISMATCH` / `RTL FAIL` and exits `1`.
 - non-inductive or unbounded overflow contract: [formal](../components/formal.md) records `unprovable`, `refused`, or `unknown` (with any concrete from-reset overflow trace); `--strict` exits `3`.
-- unrolled `sin`/`exp`/`expf`/`log` LUT in equivalence check: [equiv](../components/equiv.md) records `gap` (`not checked`) rather than claiming `proved`; `--strict` exits `3`.
+- solver time limit in the equivalence check, or an operation it cannot render: [equiv](../components/equiv.md) records `unknown` or `gap` (`not checked`) rather than claiming `proved`; `--strict` exits `3`.
 - missing `iverilog` or `yosys`: logs `not checked` locally (`3` under `--strict`) or fails immediately when `CI=true` or `SEL2RTL_REQUIRE_TOOLS=1`.

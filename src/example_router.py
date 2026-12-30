@@ -151,9 +151,8 @@ def build_small(name, fin, rng):
     d = sl.read_map_function((EX / f"{name}.sel").read_text(), name,
                              sc["map"], sc["constants"], w, f, name)
     r = equiv.prove_emitter(name, path.read_text(), d)
-    if tools.proof(r, "gap"):
-        assert "exp" in r["why"], r
-        print(f"{name}: equivalence names the exp gap")
+    if tools.proof(r, "proved"):
+        print(f"{name}: proved: {r['claim']}")
     r = formal.prove(EX / f"{name}.sel", sc, dict(sc["constants"]))
     assert r["status"] == "unprovable", r
     assert "division" in r["why"] or "sqrt" in r["why"], r

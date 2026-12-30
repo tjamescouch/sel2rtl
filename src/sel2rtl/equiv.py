@@ -24,22 +24,36 @@ word that is 0 or 1.0 for either value of the bit. "Every register state"
 is then every state the hardware has, and a next value that is not 0 or
 1.0 has no bit to match it, so a register narrowed wrongly fails.
 
-Scope, honestly: builds whose graphs use the sine, exp, or log LUTs are
-not yet proved here (the tables would need an exact Array encoding);
-they are reported as a named gap, and keep the empirical referees.
+A lookup table (sine, exp, log) is a memory filled by an initial block.
+Three questions cover it. Every entry the memory starts with is the entry
+the integer reference computes, and no clock writes it. Every index the op
+graph reads with is inside the table. And with one table on both sides,
+whatever it holds, the next states agree. A table read is thus proved for
+every word its argument can take, not sampled.
+
+What a question assumes narrows the states it speaks of, so an assumption
+is made only where it cannot hide a fault of the Verilog: it is proved by a
+question of its own, or it says something of a symbol that is free, whose
+definition is then a goal. Nothing is ever assumed of a wire.
 """
 from __future__ import annotations
 
+import json
+import math
 import pathlib
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 
 from sel2rtl import slice as sl  # noqa: E402
 from sel2rtl.tools import need  # noqa: E402
+
+
+SINB = sl.SINN.bit_length() - 1      # bits of an index into the sine table
 
 
 def _bv(v: int, w: int) -> str:
@@ -83,12 +97,39 @@ def _eqs(d, top, rend):
     return eqs
 
 
+def _tables(d) -> dict:
+    """The lookup tables a build of `d` carries, by the name of their memory,
+    with the words the integer reference reads from them."""
+    w, f = d.width, d.frac
+    has = lambda *kinds: any(sl._has_kind(op, k) for _, op, _ in d.regs  # noqa: E731
+                             for k in kinds)
+    out = {}
+    if has("sin"):
+        out["slut"] = sl._sin_lut(f)
+    if has("exp", "expf"):
+        out["elut"] = sl._exp_lut(f)
+    if has("log"):
+        out["llut"] = sl._log_lut(f)
+        out["lscale"] = [sl._mask(v, w) for v in sl._log_scale(w, f)]
+    return out
+
+
+def _table_eqs(name, words, mem, ab, w) -> list[str]:
+    """`mem` holds `words`. A word too wide for the memory is a mismatch,
+    never its low bits."""
+    lim = 1 << (w - 1)
+    return [f"(= (select {mem} {_bv(j, ab)}) {_bv(v, w)})"
+            if -lim <= v < lim else "false" for j, v in enumerate(words)]
+
+
 class _Render:
     """Render Ops to SMT2 define-funs over the yosys state datatype.
     Shared subgraphs (the lowering reuses Op objects) become one
     definition each, so the text stays linear in the graph size."""
 
-    def __init__(self, d, top, cuts=None):
+    def __init__(self, d, top, cuts=None, tables=None):
+        self.tables = tables or {}   # memory -> (the reference's words, address bits)
+        self.facts: list[str] = []   # what is true of a table whose words are those
         self.cuts = cuts or {}       # id(op) -> (what to prove equal to it, what then stands for it)
         self.cut_goals: list[str] = []
         self.d, self.top, self.w, self.f = d, top, d.width, d.frac
@@ -105,6 +146,102 @@ class _Render:
         self.defs.append(f"(define-fun {name} ((s |{self.top}_s|)) "
                          f"(_ BitVec {width}) {body})")
         return f"({name} s)"
+
+    def _part(self, op, what: str, body: str, bits: int, fits=None) -> str:
+        """A value on the way to op's own, cut where the emitter names a wire
+        for it. `fits` says of a value what is true of this one: a goal, asked
+        of the definition here. Where the wire was cut to a free symbol the
+        rest may rely on it. That hides nothing: take the first wire along
+        the Verilog that broke it. All it reads kept to it, so its goal holds,
+        and makes it equal to a value that fits. Where the wire was not cut,
+        the same assumption would drop the very states in which the Verilog
+        is wrong, so it is not made."""
+        e = self._def(body, bits)
+        if fits:
+            self.cut_goals.append(fits(e))
+        if (id(op), what) in self.cuts:
+            made, e_ = self.cuts[id(op), what]
+            self.cut_goals.append(f"(= {made} {e})")
+            e = e_
+            if fits and e_ != made:
+                self.facts.append(fits(e))
+        return e
+
+    def _read(self, op, what: str, table: str, i: str, bits: int) -> tuple:
+        """The table's entry at an unsigned index of that many bits, and what
+        stands for the index, which is inside the table. An entry inside it
+        is between the table's least and greatest word: so say the table's
+        contents, which are a question of their own."""
+        words, ab = self.tables[table]
+        last = len(words) - 1
+        i = self._part(op, what, i, bits,
+                       lambda x: f"(bvule {x} {_bv(last, bits)})")
+        at = (i if bits == ab else f"((_ extract {ab - 1} 0) {i})" if bits > ab
+              else f"((_ zero_extend {ab - bits}) {i})")
+        e = self._def(f"(select |table {table}| {at})", self.w)
+        self.facts.append(f"(=> (bvule {i} {_bv(last, bits)}) (and "
+                          f"(bvsge {e} {_bv(min(words), self.w)}) "
+                          f"(bvsle {e} {_bv(max(words), self.w)})))")
+        return e, i
+
+    def _exp_at(self, op, x: str) -> str:
+        """The exp table at x, a value of 2w + 32 bits: the nearest entry,
+        the first below the table and the last above it."""
+        f, ew = self.f, 2 * self.w + 32
+        t = self._def(f"(bvsub {x} {_bv(sl._q(sl.EXPLO, f), ew)})", ew)
+        i = self._def(f"(bvashr (bvadd (bvmul {t} "
+                      f"{_bv(sl._q(sl.EXPN / -sl.EXPLO, f), ew)}) "
+                      f"{_bv(1 << (2 * f - 1), ew)}) {_bv(2 * f, ew)})", ew)
+        top = _bv(sl.EXPN, ew)
+        ix = (f"((_ extract {sl.EXPB - 1} 0) (ite (bvslt {t} {_bv(0, ew)}) "
+              f"{_bv(0, ew)} (ite (bvsgt {i} {top}) {top} {i})))")
+        return self._read(op, "i", "elut", ix, sl.EXPB)[0]
+
+    def _expf(self, op, a: str) -> str:
+        """slice._expf_q: exp(x) = 2^k exp(r), the table read at r and its
+        entry shifted, saturated at the top. 2w + 32 bits hold every value
+        on the way, so these are the reference's integers."""
+        w, f, ew = self.w, self.f, 2 * self.w + 32
+        zero = _bv(0, ew)
+        ln2 = _bv(sl._q(math.log(2.0), f), ew)
+        x = self._def(f"((_ sign_extend {ew - w}) {a})", ew)
+        k0 = self._def(f"(bvadd (bvashr (bvmul {x} "
+                       f"{_bv(sl._q(1.0 / math.log(2.0), f), ew)}) "
+                       f"{_bv(2 * f, ew)}) (ite (bvsgt {x} {zero}) "
+                       f"{_bv(1, ew)} {zero}))", ew)
+        r0 = self._def(f"(bvsub {x} (bvmul {k0} {ln2}))", ew)
+        up = f"(bvsgt {r0} {zero})"
+        k = self._part(op, "k", f"(ite {up} (bvadd {k0} {_bv(1, ew)}) {k0})", ew,
+                       # so that -k is not k: the shift is by -k
+                       lambda x: f"(distinct {x} {_bv(1 << (ew - 1), ew)})")
+        r = self._def(f"(ite {up} (bvsub {r0} {ln2}) {r0})", ew)
+        base = self._def(f"((_ sign_extend {ew - w}) {self._exp_at(op, r)})", ew)
+        most = _bv((1 << (w - 1)) - 1, ew)
+        big = self._def(f"(bvshl {base} {k})", ew)
+        big = f"(ite (or (bvsge {k} {_bv(w - 1, ew)}) (bvsge {big} {most})) {most} {big})"
+        sh = self._def(f"(bvneg {k})", ew)
+        small = (f"(ite (bvsge {sh} {_bv(w, ew)}) {zero} (bvashr (bvadd "
+                 f"(bvashr {base} (bvsub {sh} {_bv(1, ew)})) {_bv(1, ew)}) "
+                 f"{_bv(1, ew)}))")
+        return (f"((_ extract {w - 1} 0) (ite (= {k} {zero}) {base} "
+                f"(ite (bvsgt {k} {zero}) {big} {small})))")
+
+    def _log(self, op, a: str) -> str:
+        """slice._log_q_raw: ln(2^p) + ln(1 + i / LOGN), with p the place of
+        the leading one and i the bits below it; 0 for a word that is not
+        positive, where the reference has no answer."""
+        w, n = self.w, self.w + sl.LOGB
+        p = _bv(0, 8)
+        for bit in range(1, w - 1):
+            p = f"(ite (= ((_ extract {bit} {bit}) {a}) #b1) {_bv(bit, 8)} {p})"
+        scale, p = self._read(op, "p", "lscale", p, 8)
+        pos = f"(bvsgt {a} {_bv(0, w)})"
+        wide = lambda x, m: f"((_ zero_extend {n - m}) {x})" if n > m else x  # noqa: E731
+        i = (f"((_ extract {sl.LOGB - 1} 0) (bvlshr (bvshl "
+             f"{wide(f'(ite {pos} {a} {_bv(0, w)})', w)} {_bv(sl.LOGB, n)}) "
+             f"{wide(p, 8)}))")
+        frac, _ = self._read(op, "i", "llut", i, sl.LOGB)
+        return f"(ite {pos} (bvadd {scale} {frac}) {_bv(0, w)})"
 
     def _sqrt(self, a: str) -> str:
         # the restoring recurrence at the emitter's widths, rounded to
@@ -179,7 +316,8 @@ class _Render:
             # the reference's _mask((a*b + half) >> f, w)
             a = f"((_ sign_extend {w}) {self.ev(op.a)})"
             b = f"((_ sign_extend {w}) {self.ev(op.b)})"
-            e = (f"((_ extract {w - 1} 0) (bvashr (bvadd (bvmul {a} {b}) "
+            p = self._part(op, "p", f"(bvmul {a} {b})", 2 * w)
+            e = (f"((_ extract {w - 1} 0) (bvashr (bvadd {p} "
                  f"{_bv(1 << (f - 1), 2 * w)}) {_bv(f, 2 * w)}))")
         elif k == "step":
             a = self.ev(op.a)
@@ -194,13 +332,27 @@ class _Render:
             a = f"((_ sign_extend {f}) {self.ev(op.a)})"
             num = f"(bvshl {a} {_bv(f, wf)})"
             b = f"((_ sign_extend {f}) {self.ev(op.b)})"
-            e = (f"((_ extract {w - 1} 0) (ite (= {self.ev(op.b)} "
-                 f"{_bv(0, w)}) {_bv(0, wf)} (bvsdiv {num} {b})))")
+            q = self._part(op, "q", f"(ite (= {self.ev(op.b)} {_bv(0, w)}) "
+                           f"{_bv(0, wf)} (bvsdiv {num} {b}))", wf)
+            e = f"((_ extract {w - 1} 0) {q})"
         elif k == "sqrt":
             e = self._sqrt(self.ev(op.a))
+        elif k == "sin":
+            # the turn's fraction, 1024 to a turn, whole turns dropped
+            n = max(w, 2 * f + SINB)
+            x = (f"((_ sign_extend {n - w}) {self.ev(op.a)})" if n > w
+                 else self.ev(op.a))
+            i = (f"((_ extract {2 * f + SINB - 1} {2 * f}) (bvmul {x} "
+                 f"{_bv(sl._q(sl.SINN / (2 * math.pi), f), n)}))")
+            e = self._read(op, "i", "slut", i, SINB)[0]
+        elif k == "exp":
+            e = self._exp_at(op, f"((_ sign_extend {w + 32}) {self.ev(op.a)})")
+        elif k == "expf":
+            e = self._expf(op, self.ev(op.a))
+        elif k == "log":
+            e = self._log(op, self.ev(op.a))
         else:
-            raise sl.Refuse(f"equiv cannot yet render '{k}' (the sine, "
-                            "exp and log LUTs need an exact Array encoding)")
+            raise sl.Refuse(f"equiv cannot yet render '{k}'")
         if id(op) in self.cuts:
             made, e_ = self.cuts[id(op)]
             self.cut_goals.append(f"(= {made} {e})")
@@ -224,14 +376,23 @@ def _cut(smt2: str, top: str, wires: dict, w: int) -> tuple[str, dict]:
     padding around one, and what reads it may rely on that padding. It is
     proved equal to its op just the same, and then the wire itself, not a
     free symbol, stands for the op: a multiplier it feeds is then the same
-    multiplier on both sides."""
-    cuts = {}
+    multiplier on both sides. Both halves of its pair are then the same
+    text, which is how _part knows that nothing may be assumed of it. So
+    it is with a wire that is an input or a register, which has no
+    definition to keep."""
+    cuts, done = {}, {}
     for key, wire in wires.items():
+        # the names are the emitter's; the text may be another's, with a wire
+        # of that name and another width, which is then no place to cut
+        wire, bits = wire if isinstance(wire, tuple) else (wire, w)
         m = re.search(rf"\(define-fun \|{top}_n {wire}\| \(\(state "
-                      rf"\|{top}_s\|\)\) (\(_ BitVec \d+\)) "
+                      rf"\|{top}_s\|\)\) (\(_ BitVec {bits}\)) "
                       rf"\(\|({top}#\d+)\| state\)\)", smt2)
-        if m is None:
-            if f"(define-fun |{top}_n {wire}| ((state |{top}_s|)) (_ BitVec {w}) " in smt2:
+        if m and m[2] in done:               # a second name for one wire
+            cuts[key] = done[m[2]]
+            continue
+        if m is None or f"(define-fun |{m[2]}| " not in smt2:
+            if f"(define-fun |{top}_n {wire}| ((state |{top}_s|)) (_ BitVec {bits}) " in smt2:
                 cuts[key] = (f"(|{top}_n {wire}| s)",) * 2
             continue
         sort, sym = m.groups()
@@ -240,7 +401,7 @@ def _cut(smt2: str, top: str, wires: dict, w: int) -> tuple[str, dict]:
         smt2 = smt2.replace(
             head, f"(declare-fun |{sym}| (|{top}_s|) {sort})\n"
                   f"(define-fun |{sym}_def| ((state |{top}_s|)) {sort}")
-        cuts[key] = (f"(|{sym}_def| s)", f"(|{sym}| s)")
+        cuts[key] = done[sym] = (f"(|{sym}_def| s)", f"(|{sym}| s)")
     return smt2, cuts
 
 
@@ -255,19 +416,90 @@ def _z3_bin() -> str:
     raise RuntimeError("no z3 binary (pip install z3-solver provides one)")
 
 
+def _one_edge(verilog: str) -> bool:
+    """Every event the text waits for is the rising edge of clk. yosys's
+    transition relation has one step for all of them, whatever they are."""
+    text = re.sub(r"//[^\n]*|/\*.*?\*/", " ", verilog, flags=re.S)
+    events = ["".join(x.strip("()").split()) for x in
+              re.findall(r"@\s*(\([^)]*\)|\*|[\w.]+)", text)]
+    clocked = [x for x in events if x != "*"]
+    return bool(clocked) and all(x == "posedgeclk" for x in clocked)
+
+
+def _split(netlist: dict, top: str, mems) -> dict:
+    """Give every read of these memories a copy of its own, with the same
+    first contents and the same writes, so that it holds the same words on
+    every clock. Returns the copies by the memory they stand for."""
+    module = netlist["modules"][top]
+    cells, held = module["cells"], module["memories"]
+    copies = {m: [m] for m in mems}
+    for mem in copies:
+        mine = {n: c for n, c in cells.items() if c["type"].startswith("$mem")
+                and c["parameters"]["MEMID"].lstrip("\\") == mem}
+        reads = [n for n, c in mine.items() if c["type"].startswith("$memrd")]
+        for k, read in enumerate(reads[1:], 2):
+            copy = f"{mem}__read{k}"
+            assert copy not in held and copy not in module["netnames"], copy
+            copies[mem].append(copy)
+            held[copy] = held[mem]
+            for n, c in mine.items():
+                if n not in reads:
+                    cells[f"{n}__read{k}"] = {**c, "parameters": {
+                        **c["parameters"], "MEMID": "\\" + copy}}
+            cells[read]["parameters"]["MEMID"] = "\\" + copy
+    return copies
+
+
+def _export(verilog: str, top: str, td: str, mems) -> tuple | None:
+    """yosys's transition relation, and the names each of `mems` has in it.
+    All reads of a memory are one cell there, which a table whose entry leads
+    to its own index would feed itself: then each read gets a copy. None when
+    a loop is left, which is the Verilog's own."""
+    at = pathlib.Path(td)
+    (at / "m.v").write_text(verilog)
+
+    def yosys(script):
+        return subprocess.run(["yosys", "-q", "-p", script], cwd=td,
+                              capture_output=True, text=True)
+    # proc only, no optimizer: width-narrowing (wreduce) reshapes
+    # multipliers, and proving two differently-shaped multipliers equal is
+    # the classic bit-blast cliff. The claim checked is yosys's
+    # INTERPRETATION of the text (frontend + process semantics), not its
+    # optimizer. -norom: proc_rom would turn a table's case statement into a
+    # memory whose contents write_smt2 does not carry, so the proof would see
+    # a free table; the mux tree is the text
+    read = (f"read_verilog m.v; hierarchy -top {top}; proc -norom; memory_collect; ")
+    write = "write_smt2 -wires m.smt2"
+    loop = "Found logic loop"
+    copies = {m: [m] for m in mems}
+    r = yosys(read + write)
+    if r.returncode and loop in r.stderr:
+        r = yosys(read + "memory_unpack; write_json m.json")
+        if r.returncode == 0:
+            netlist = json.loads((at / "m.json").read_text())
+            copies = _split(netlist, top, mems)
+            (at / "m.json").write_text(json.dumps(netlist))
+            r = yosys("read_json m.json; memory_collect; " + write)
+            if r.returncode and loop in r.stderr:
+                return None
+    if r.returncode:
+        raise RuntimeError(f"yosys failed on {top}:\n{r.stderr[-2000:]}")
+    return (at / "m.smt2").read_text(), copies
+
+
 def prove_emitter(name: str, verilog: str, d) -> dict:
     """Prove next-state equality between the emitted Verilog (as yosys
     reads it) and the lowered op graph, for all register states and all
     input values -- once with rst=0 against the op graph, once with
     rst=1 against every register's base value (F111). Returns a report
-    dict with status 'proved' | 'FAILED' | 'skipped' | 'gap'."""
+    dict with status 'proved' | 'FAILED' | 'unknown' | 'skipped' |
+    'gap'."""
     top = name
     # yosys's transition relation abstracts the clock edge (it relates
     # states per clock event, whichever edge is active), so the active
     # edge is held on the text: the emitter's contract is posedge clk
     # in every always block, and a negedge edit must not prove (F111)
-    edges = re.findall(r"always\s*@\s*\(\s*(\w+)\s+clk\s*\)", verilog)
-    if not edges or any(e != "posedge" for e in edges):
+    if not _one_edge(verilog):
         return {"name": name, "status": "FAILED",
                 "verdict": "clock edge: every always block must be "
                            "@(posedge clk); yosys's transition relation "
@@ -275,87 +507,120 @@ def prove_emitter(name: str, verilog: str, d) -> dict:
     if need("yosys", f"{name}: emitted Verilog == op graph") is None:
         return {"name": name, "status": "skipped", "why": "yosys not installed"}
     with tempfile.TemporaryDirectory() as td:
-        tdp = pathlib.Path(td)
-        (tdp / "m.v").write_text(verilog)
-        smt2 = tdp / "m.smt2"
-        r = subprocess.run(
-            ["yosys", "-q", "-p",
-             # proc only, no optimizer: width-narrowing (wreduce)
-             # reshapes multipliers, and proving two differently-shaped
-             # multipliers equal is the classic bit-blast cliff. The
-             # claim checked is yosys's INTERPRETATION of the text
-             # (frontend + process semantics), not its optimizer.
-             # -norom: proc_rom would turn a table's case statement into
-             # a memory whose contents write_smt2 does not carry, so the
-             # proof would see a free table; the mux tree is the text
-             f"read_verilog m.v; hierarchy -top {top}; proc -norom; "
-             f"write_smt2 -wires {smt2.name}"],
-            cwd=td, capture_output=True, text=True)
-        if r.returncode != 0:
-            raise RuntimeError(f"yosys failed on {name}:\n{r.stderr[-2000:]}")
+        exported = _export(verilog, top, td, _tables(d))
+        if exported is None:
+            return {"name": name, "status": "gap", "why":
+                    "yosys finds a loop with no register in it, and so gives "
+                    "no transition relation to prove"}
+        model, copies = exported
 
         wires: dict = {}
         sl.emit_verilog(d, wires)
-        smt2_text, cuts = _cut(smt2.read_text(), top, wires, d.width)
+        smt2_text, cuts = _cut(model, top, wires, d.width)
+        tables, held = {}, []
+        for mem, words in _tables(d).items():
+            for copy in copies[mem]:
+                m = re.search(rf"\(define-fun \|{top}_m {copy}\| \(\(state \|{top}_s\|\)\) "
+                              r"\(Array \(_ BitVec (\d+)\) \(_ BitVec (\d+)\)\)", smt2_text)
+                if m is None or int(m[2]) != d.width:
+                    return {"name": name, "status": "FAILED", "verdict":
+                            f"the Verilog has no table {mem} of {d.width}-bit words"}
+                tables[mem] = (words, int(m[1]))
+                held.append(f"(= (|{top}_m {copy}| s) |table {mem}|)")
         try:
-            rend = _Render(d, top, cuts)
+            rend = _Render(d, top, cuts, tables)
             eqs = _eqs(d, top, rend) + rend.cut_goals
         except sl.Refuse as e:
             return {"name": name, "status": "gap", "why": str(e)}
 
-        def check(rst_lit: str, body_eqs: list[str], defs: list[str]) -> str:
-            harness = "\n".join([
-                smt2_text,
-                *defs,
-                f"(declare-const s |{top}_s|)",
-                f"(declare-const sp |{top}_s|)",
-                f"(assert (|{top}_t| s sp))",
-                f"(assert {rst_lit})",
-                "(assert (not (and " + " ".join(body_eqs) + ")))",
-                "(check-sat)",
-            ])
-            hpath = tdp / "h.smt2"
-            hpath.write_text(harness)
-            z = subprocess.run([_z3_bin(), "-T:300", "-smt2", hpath.name], cwd=td,
-                               capture_output=True, text=True)
-            return (z.stdout.strip().splitlines()[-1] if z.stdout.strip()
-                    else z.stderr[:200])
+        # only the tables' own question looks at what the memories start with
+        init = re.search(rf"^\(define-fun \|{top}_i\| .*?^\)\)", smt2_text, re.S | re.M)
+        settled = smt2_text.replace(init[0], "") if tables and init else smt2_text
+
+        def check(rst_lit: str, body_eqs: list[str], defs: list[str],
+                  facts: list[str] = [], model: str = settled,
+                  few: int = 32) -> str:
+            """unsat when every equation holds. They are asked a few dozen at
+            a time, and one at a time where that has no quick answer: the
+            claim is the same, and z3 sees few operations at once."""
+            def ask(eqs, seconds):
+                return _answer(_z3("\n".join([
+                    model,
+                    *[f"(declare-const |table {mem}| (Array (_ BitVec {ab}) "
+                      f"(_ BitVec {d.width})))" for mem, (_, ab) in tables.items()],
+                    *defs,
+                    f"(declare-const s |{top}_s|)",
+                    f"(declare-const sp |{top}_s|)",
+                    f"(assert (|{top}_t| s sp))",
+                    f"(assert {rst_lit})",
+                    *[f"(assert {x})" for x in facts],
+                    "(assert (not (and " + " ".join(eqs) + ")))",
+                    "(check-sat)",
+                ]), seconds))
+
+            bad: list[str] = []
+
+            def some(eqs):
+                if bad:                      # one that fails settles it
+                    return
+                got = ask(eqs, 60 if len(eqs) > 1 else 300)
+                if got == "timeout" and len(eqs) > 1:
+                    for eq in eqs:
+                        some([eq])
+                elif got != "unsat":
+                    bad.append(got)
+            with ThreadPoolExecutor(4) as pool:
+                list(pool.map(some, [body_eqs[i:i + few] for i in
+                                     range(0, len(body_eqs), few)]))
+            return ("sat" if "sat" in bad else bad[0]) if bad else "unsat"
 
         run = f"(not (|{top}_n rst| s))"
         if d.enable:
             # a step when en is high; with en low every register keeps its
             # value, the delay lines included
-            held = [f"(= (|{top}_n {r}| sp) (|{top}_n {r}| s))" for r in
-                    [f"r_{n}" for n, _, _ in d.regs]
-                    + [f"d_{p_}_{j}" for p_, dd in d.sdelay.items()
-                       for j in range(1, dd + 1)]
-                    + [f"dr_{n}_{j}" for n, dd in d.rdelay.items()
-                       for j in range(1, dd + 1)]]
-            hverdict = check(f"(and {run} (not (|{top}_n en| s)))", held, [])
-            if hverdict != "unsat":
-                return {"name": name, "status": "FAILED" if hverdict == "sat"
-                        else "unknown",
-                        "verdict": f"{hverdict} (enable: some register does "
-                                   "not keep its value while en is low)"}
+            still = [f"(= (|{top}_n {r}| sp) (|{top}_n {r}| s))" for r in
+                     [f"r_{n}" for n, _, _ in d.regs]
+                     + [f"d_{p_}_{j}" for p_, dd in d.sdelay.items()
+                        for j in range(1, dd + 1)]
+                     + [f"dr_{n}_{j}" for n, dd in d.rdelay.items()
+                        for j in range(1, dd + 1)]]
+            asked = [("enable: some register does not keep its value while "
+                      "en is low",
+                      (f"(and {run} (not (|{top}_n en| s)))", still, []))]
             run = f"(and {run} (|{top}_n en| s))"
-        verdict = check(run, eqs, rend.defs)
-        if verdict == "unsat":
-            rverdict = check(f"(|{top}_n rst| s)", _reset_eqs(d, top), [])
-            if rverdict != "unsat":
-                verdict = rverdict if rverdict != "sat" else "sat"
-                if rverdict == "sat":
-                    verdict = "sat (reset: some register does not take "\
-                              "its base value under rst=1)"
+        else:
+            asked = []
+        asked += [("", (run, eqs, rend.defs, held + rend.facts)),
+                  ("reset: some register does not take its base value under "
+                   "rst=1", (f"(|{top}_n rst| s)", _reset_eqs(d, top), []))]
+        for mem, copy in ((m, c) for m in tables for c in copies[m]):
+            words, ab = tables[mem]
+            asked.append((
+                f"table {mem}: an entry is not the reference's, or a clock "
+                "writes it",
+                ("true", _table_eqs(mem, words, f"(|{top}_m {copy}| s0)", ab, d.width)
+                 + [f"(= (|{top}_m {copy}| s) (|{top}_m {copy}| sp))"],
+                 [f"(declare-const s0 |{top}_s|)"], [f"(|{top}_i| s0)"],
+                 smt2_text, len(words) + 1)))
+        for what, question in asked:
+            verdict = check(*question)
+            if verdict != "unsat":
+                return {"name": name, "status": "FAILED" if verdict == "sat"
+                        else "unknown",
+                        "verdict": f"{verdict} ({what})" if what else verdict}
     n_regs = len(d.regs) + sum(d.sdelay.values()) + sum(d.rdelay.values())
-    if verdict == "unsat":
-        return {"name": name, "status": "proved", "registers": n_regs,
-                "claim": "for every register state and every input "
-                         "value, the emitted Verilog (as yosys reads "
-                         "it) and the op graph compute the same next "
-                         "state; under rst=1 every register takes its "
-                         "base value; the active edge (posedge clk) is "
-                         "held on the text"}
-    return {"name": name, "status": "FAILED", "verdict": verdict}
+    out = {"name": name, "status": "proved", "registers": n_regs,
+           "claim": "for every register state and every input "
+                    "value, the emitted Verilog (as yosys reads "
+                    "it) and the op graph compute the same next "
+                    "state; under rst=1 every register takes its "
+                    "base value; the active edge (posedge clk) is "
+                    "held on the text"}
+    if tables:
+        out["tables"] = {mem: len(words) for mem, (words, _) in tables.items()}
+        out["claim"] += ("; every table entry is the reference's from the "
+                         "start and is never written")
+    return out
 
 
 # ------------------------------------------------------- scheduled builds
@@ -664,6 +929,54 @@ class _Clock:
             raise AssertionError(op)
         return f"(= {self.v(A, res)} {e})"
 
+    def owed(self, A, log) -> list[str]:
+        """The facts of `log` that are not the one definition of a value no
+        other fact defines: a sum, a constant, a product by 1.0. schedule.Syms
+        says they are true; here each is a claim about its operands."""
+        out = []
+        for op, args, res in log:
+            form = A.table[res]
+            if form == (("tget", args[1]) if op == "tfetch" else (op, *args)):
+                continue
+            if op == "mul" and form == (op, *args[::-1]):      # one product, two orders
+                out.append(f"(= {self.prod(A, args)} {self.prod(A, args[::-1])})")
+            else:
+                out.append(self.meaning(A, op, args, res))
+        return [x for x in out if x]
+
+    def prove_owed(self, A, owed: list[str]) -> str:
+        """Those claims, for every value of what is free in them: a sum is
+        written out in its terms, a product as the product. z3's word."""
+        w, out, seen = self.w, [], set()
+
+        def name(i) -> str:
+            v = self.v(A, i)
+            if v in seen or not v.startswith("v"):
+                return v
+            seen.add(v)
+            form = A.table[i]
+            if form[0] == "sum":
+                e = _bv(form[2], w)
+                for a, c in form[1]:
+                    e = f"(bvadd {e} (bvmul {_bv(c, w)} {name(a)}))"
+                out.append(f"(define-fun {v} () (_ BitVec {w}) {e})")
+            else:
+                out.append(f"(declare-const {v} (_ BitVec {w}))")
+            return v
+
+        for i in sorted({int(x) for f in owed for x in re.findall(r"\bv(\d+)\b", f)}):
+            name(i)
+        for a, b in sorted({x for f in owed for x in re.findall(r"\bp(\d+)_(\d+)\b", f)}):
+            x, y = (f"((_ sign_extend {w}) {name(int(i))})" for i in (a, b))
+            out.append(f"(define-fun p{a}_{b} () (_ BitVec {2 * w}) (bvmul {x} {y}))")
+        for i in range(0, len(owed), 200):
+            got = _answer(_z3("\n".join(out + [
+                "(assert (not (and true " + " ".join(owed[i:i + 200]) + ")))",
+                "(check-sat)"]), 60))
+            if got != "unsat":
+                return got
+        return "unsat"
+
     def made(self, A, s, n) -> list[str]:
         """What the edge makes that is not a value yet: products, table
         indices and quotient bits, each from the registers before it."""
@@ -736,6 +1049,14 @@ def _root_bit(rn, rq, rr, rn2, rq2, rr2, B):
             f"(= {rr2} ((_ extract {B} 0) (ite {ge} (bvsub {m} {t}) {m})))"]
 
 
+def _answer(lines: list[str]) -> str:
+    """z3's word on one question: sat, unsat, or what came instead. An error
+    anywhere is not an answer, whatever follows it: z3 drops the line it
+    could not read and goes on."""
+    wrong = [x for x in lines if x.startswith("(error")]
+    return (wrong or lines[-1:] or ["no answer"])[0][:200]
+
+
 def _z3(text: str, seconds: int = 300) -> list[str]:
     with tempfile.TemporaryDirectory() as td:
         path = pathlib.Path(td) / "q.smt2"
@@ -775,8 +1096,16 @@ def prove_divider(w: int, f: int) -> str:
   (= ((_ extract {nb - 1} 1) nq2) ((_ extract {nb - 2} 0) nq)))))
 (check-sat)
 """
-    got = [_z3(q, 60)[-1] for q in (whole, regs)]
-    return "unsat" if got == ["unsat", "unsat"] else " / ".join(got)
+    # what the first bit starts from: the divisor is a magnitude, so it is in
+    # that range, and above the remainder 0
+    start = f"""(declare-const b (_ BitVec {w}))
+(define-fun den () (_ BitVec {w}) (ite (bvslt b {_bv(0, w)}) (bvneg b) b))
+(assert (not (and (bvule den {_bv(1 << (w - 1), w)})
+  (=> (distinct b {_bv(0, w)}) (bvult {_bv(0, w)} den)))))
+(check-sat)
+"""
+    got = [_z3(q, 60)[-1] for q in (whole, regs, start)]
+    return "unsat" if set(got) == {"unsat"} else " / ".join(got)
 
 
 def prove_root(w: int, f: int) -> str:
@@ -818,8 +1147,19 @@ def prove_root(w: int, f: int) -> str:
   (= ((_ extract {2 * B - 1} 2) rn2) ((_ extract {2 * B - 3} 0) rn)))))
 (check-sat)
 """
-    got = [_z3(x, 60)[-1] for x in (whole, regs)]
-    return "unsat" if got == ["unsat", "unsat"] else " / ".join(got)
+    # and there is room: j bits in, q is under 2^j, from q = 0 at j = 0
+    one, j2 = _bv(1, k), f"(bvadd j {_bv(1, k)})"
+    room = f"""(declare-const j (_ BitVec {k}))
+(declare-const rn (_ BitVec {2 * B}))(declare-const rn2 (_ BitVec {2 * B}))
+(declare-const rq (_ BitVec {B}))(declare-const rq2 (_ BitVec {B}))
+(declare-const rr (_ BitVec {B + 1}))(declare-const rr2 (_ BitVec {B + 1}))
+(assert (and {eqs} (bvult j {_bv(B, k)}) (bvult {q} (bvshl {one} j))))
+(assert (not (and (= ((_ extract {B - 1} {B - 1}) rq) #b0)
+  (bvult {up('rq2', B)} (bvshl {one} {j2})))))
+(check-sat)
+"""
+    got = [_z3(x, 60)[-1] for x in (whole, regs, room)]
+    return "unsat" if set(got) == {"unsat"} else " / ".join(got)
 
 
 def prove_scheduled(name: str, verilog: str, p, jobs: int = 4) -> dict:
@@ -829,14 +1169,11 @@ def prove_scheduled(name: str, verilog: str, p, jobs: int = 4) -> dict:
 
     The rows are compared with the graph first (schedule.check, exact, no
     solver). Then one z3 question per clock: the datapath follows the rows.
-    Status 'proved', 'FAILED', 'unknown' or 'skipped'; `gap` names what is
-    left outside. The inputs are assumed to hold from start to done."""
-    from concurrent.futures import ThreadPoolExecutor
-
+    Status 'proved', 'FAILED', 'unknown' or 'skipped'. The inputs are assumed
+    to hold from start to done."""
     from sel2rtl import schedule
 
-    edges = re.findall(r"always\s*@\s*\(\s*(\w+)\s+clk\s*\)", verilog)
-    if not edges or any(e != "posedge" for e in edges):
+    if not _one_edge(verilog):
         return {"name": name, "status": "FAILED",
                 "verdict": "clock edge: every clocked block must be "
                            "@(posedge clk)"}
@@ -876,6 +1213,10 @@ def prove_scheduled(name: str, verilog: str, p, jobs: int = 4) -> dict:
     d, w, f = p.d, p.d.width, p.d.frac
     A, q, hw = Logged(d), _Clock(p, name), _Step(model, name, p.ab)
     q.table = any(sl._has_exp(op) for _, op, _ in d.regs)
+    lost = [m for m in [*_tables(d), *(["tbl"] if p.table else [])] if m not in hw.reg]
+    if lost:
+        return {"name": name, "status": "FAILED", "verdict":
+                f"the Verilog has no memory {' or '.join(lost)}"}
     if q.table:
         q.names["elut"] = hw.sort[hw.reg["elut"][0]]
     rb, pb = sum(b for _, b in p.layout), max(1, (len(p.rows) - 1).bit_length())
@@ -904,7 +1245,7 @@ def prove_scheduled(name: str, verilog: str, p, jobs: int = 4) -> dict:
     base_of = {n: _bv(sl._mask(sl._q(b, f), w), w) for n, _, b in d.regs}
     stopped, begun = control(False, 0, 0), control(True, 0, 0)
     run = [
-        ("reset", [("rst", "#b1")] + same, [], stopped + quiet + same + [
+        ("reset", [("rst", "#b1")] + same + tab, [], stopped + quiet + same + tab + [
             (wire[s], base_of[s[1]] if s[0] == "reg" else _bv(0, w))
             for s in held]),
         ("waiting", ready + same + stopped + [("start", "#b0")], [],
@@ -914,12 +1255,14 @@ def prove_scheduled(name: str, verilog: str, p, jobs: int = 4) -> dict:
         ("first", ready + same + begun, [],
          control(R > 1, 1 % R, p.rows[0]) + quiet + kept + same)]
     q.sym("go", 1)
+    owed: dict = {}
     s = schedule.idle(p)
     for t, row in enumerate(p.rows):
         A.log = []
         n = schedule.clock(p, s, p.decode(row), A)
         facts = q.made(A, s, n) + [
             x for x in (q.meaning(A, *e) for e in A.log) if x]
+        owed.update(dict.fromkeys(q.owed(A, A.log)))
         # row t acts while pc already points at row t + 1
         ahead = lambda i: control(i < R, i % R, p.rows[i - 1])  # noqa: E731
         given = ready + ahead(t + 1) + q.state(A, s) + [("start", "go")]
@@ -956,6 +1299,22 @@ def prove_scheduled(name: str, verilog: str, p, jobs: int = 4) -> dict:
 
     with ThreadPoolExecutor(jobs) as pool:
         answers = list(pool.map(ask, run))
+    if owed:
+        answers.append(("a value has two forms that differ", q.prove_owed(A, list(owed))))
+    tables = _tables(d)
+    first = [(m, x, "an entry is not the reference's") for m, x in tables.items()]
+    if p.table:
+        first.append(("tbl", [0] * (1 << p.tbits()), "an entry does not start at zero"))
+    for mem, words, what in first:
+        # every clock above keeps the table it is given, or says what it
+        # stores; this is what the memory holds before the first of them
+        at = f"(|{name}_m {mem}| s)"
+        ab = int(re.match(r"\(Array \(_ BitVec (\d+)\)", hw.sort[hw.reg[mem][0]])[1])
+        answers.append((f"table {mem}: {what}", _answer(
+            _z3("\n".join([model, f"(declare-const s |{name}_s|)",
+                           f"(assert (|{name}_i| s))", "(assert (not (and "
+                           + " ".join(_table_eqs(mem, words, at, ab, w))
+                           + ")))", "(check-sat)"])))))
     if p.dividers:
         answers.append(("the divider", prove_divider(w, f)))
     if p.roots:
@@ -968,14 +1327,15 @@ def prove_scheduled(name: str, verilog: str, p, jobs: int = 4) -> dict:
         return {**out, "status": "FAILED", "verdict": "; ".join(wrong[:3])}
     if open_:
         return {**out, "status": "unknown", "verdict": "; ".join(open_[:3])}
-    if q.table:
-        out["gap"] = ("the exp table's contents: the proof takes the table "
-                      "as given and checks only where it is read")
+    if tables:
+        out["tables"] = {mem: len(words) for mem, words in tables.items()}
     return {**out, "status": "proved",
             "claim": "for every register state and every input held from "
                      "start to done, the emitted Verilog (as yosys reads it) "
                      "gives every register the op graph's next value, all on "
-                     "the clock that raises done"}
+                     "the clock that raises done"
+                     + ("; every table entry is the reference's from the "
+                        "start and is never written" if tables else "")}
 
 
 def prove_build(sel_path, sidecar: dict, out_dir) -> dict:

@@ -172,6 +172,6 @@ tools.icarus(NAME, out_dir)
 tools.planted(NAME, out_dir, "(a0 + t0)", "a0")
 r = equiv.prove_build(EX / "pairs.sel", sc_, out_dir)
 if tools.proof(r, "proved"):
-    print(f"{NAME}: proved, {r['questions']} questions; named gap: {r['gap']}")
+    print(f"{NAME}: proved, {r['questions']} questions: {r['claim']}")
 tools.closing("self-attention with a readout compiles from source, and agrees "
               "with SEL and with the hand-written integer model")

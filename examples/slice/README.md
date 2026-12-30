@@ -59,7 +59,7 @@ test stream that truly leaves the domain drifts past the sidecar
 bound and refuses the build). Division is `(x << F) / y` truncated
 toward zero exactly as Verilog's signed `/`, 0 on a zero divisor;
 the yosys/z3 next-state proof covers it (bvsdiv truncates the same
-way), while the exp table is a named gap beside the sine's.
+way), and the exp table: each of its entries, and the index it is read at.
 `example_softmax.py` carries the battery: Icarus bit-exact on both,
 planted one-LSB bugs in each primitive caught, out-of-domain data
 refused. No overflow is proved for `ratio`, whose sidecar keeps the

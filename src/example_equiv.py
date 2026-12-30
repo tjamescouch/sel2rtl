@@ -2,7 +2,7 @@
 
     python3 sel2rtl/src/example_equiv.py    # after the build drivers
 
-For every sin-free slice build: yosys reads out/<name>.v (its own,
+For every slice build: yosys reads out/<name>.v (its own,
 independent interpretation of the Verilog text) and exports the
 transition relation to SMT2; equiv.py renders the lowered op graph in
 canonical full-width form; z3 proves every register's next state equal
@@ -13,8 +13,9 @@ single-step proof is complete.
 The proof must be falsifiable to count: a planted bug (one constant
 nudged by one LSB in the Verilog text) must turn the check sat.
 
-pll_loop is the named gap: its sine LUT needs an exact Array encoding
-before this proof covers it; it keeps the empirical referees.
+A sine or exp table is in the proof: every entry the Verilog loads is the
+reference's, no clock writes it, and each read is at the reference's index
+(pll_loop, softmax2).
 """
 import json
 import pathlib
@@ -55,8 +56,8 @@ BUILDS = [
     ("dispatch14.json", "dispatch14.sel", "dispatch14", None),
     ("lmp5.json", "lmp5.sel", "lmp5", None),
     ("lmp14.json", "lmp14.sel", "lmp14", None),
-    ("softmax.json", "softmax.sel", "softmax2", None),  # gap: exp LUT
-    ("pll.json", "pll.sel", "pll_loop", None),   # expected gap: sin LUT
+    ("softmax.json", "softmax.sel", "softmax2", None),    # an exp table
+    ("pll.json", "pll.sel", "pll_loop", None),   # a sine table
 ]
 
 
@@ -89,9 +90,6 @@ def main():
         if r["status"] == "proved":
             proved.append(build)
             print(f"PROVED  {build}: {r['registers']} registers, {r['claim']}")
-        elif r["status"] == "gap":
-            assert build in ("pll_loop", "softmax2"), r
-            print(f"gap     {build}: {r['why'][:100]}")
         elif r["status"] == "skipped":
             print(f"NOT RUN {build}: {r['why']}")
         else:
@@ -125,10 +123,10 @@ def main():
     assert r["status"] == "FAILED" and "clock edge" in r["verdict"], r
     print(f"planted edge bug (negedge clk in {build}): caught, as it must be")
 
-    assert tools.UNCHECKED or len(proved) == len(BUILDS) - 2, proved
+    assert tools.UNCHECKED or len(proved) == len(BUILDS), proved
     tools.closing(f"the emitter is proved on {len(proved)} builds, "
-                  "for all register states and inputs; pll_loop and softmax2 "
-                  "are the named gaps (sine and exp LUTs)")
+                  "for all register states and inputs, sine and exp tables "
+                  "included")
 
 
 if __name__ == "__main__":

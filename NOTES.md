@@ -84,7 +84,7 @@ The README's favorite table, every row asserted in the example:
 | **the trained block** | **0.191** |
 | same architecture, oracle one-hot attention | 0.009 |
 
-The MLP is near-exact (0.014); essentially all remaining error is attention softness -- the sharpness the score cap bought. That is the fixed-point/accuracy trade measured end to end, not argued. The compiled block stays within 0.001 of SEL on 206 sequences and within 0.0071 of `int_block`, an integer model written by hand that shares no code with slice. The build is proved equal to its op graph, except the exp table's contents. What is not proved is that nothing overflows: the prover refuses a division by a signal, and `example_block_sel.py` prints that refusal. (`int_block`'s own sums are proved to fit in 32 bits.)
+The MLP is near-exact (0.014); essentially all remaining error is attention softness -- the sharpness the score cap bought. That is the fixed-point/accuracy trade measured end to end, not argued. The compiled block stays within 0.001 of SEL on 206 sequences and within 0.0071 of `int_block`, an integer model written by hand that shares no code with slice. The build is proved equal to its op graph, the exp table's contents included. What is not proved is that nothing overflows: the prover refuses a division by a signal, and `example_block_sel.py` prints that refusal. (`int_block`'s own sums are proved to fit in 32 bits.)
 
 ```sh
 python3 sel2rtl/src/example_block.py

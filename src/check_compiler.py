@@ -772,6 +772,7 @@ def table_port(out):
             "the index is rounded down, not toward zero": (
                 "tci = (((g < 18'sd0) ? (g + 18'sd3) : g) >>> 2);", "tci = (g >>> 2);"),
             "the row is not checked": ("&& (thi < 18'sd5)", "&& (thi < 18'sd6)"),
+            "the memory does not start at zero": ("tj] = 18'sd0;", "tj] = 18'sd1;"),
             "rst clears nothing but lets a store land": ("tv && !rst)", "tv)")}
         for what, (old, new) in faults.items():
             assert v.count(old) == 1, what
@@ -2348,6 +2349,193 @@ def divisions(out):
           "not proved by name, and a box too small is left by a run from reset")
 
 
+def lookup_tables(out):
+    """A sine, exp or log table is inside the equivalence proof: what the
+    proof says of a table read is held to the integer reference on every word
+    of a small format, and no planted table bug is proved."""
+    rec = "f(x) = y\n  where y[t: 0..{n}] = {e}\n        y[0] = 0\n"
+    kinds = {"sin": "0.25 * y[t-1] + sin(x[t-1])",
+             "exp": "0.25 * y[t-1] + exp(x[t-1])",
+             "expf": "0.25 * y[t-1] + exp(x[t-1])",
+             "log": "0.25 * y[t-1] + log(x[t-1])"}
+
+    def design(kind, w, f, n=4, expr=None):
+        return sl.read_function(rec.format(n=n, e=expr or kinds[kind]), "f",
+                                ["x"], {}, w, f, f"tab_{kind}",
+                                full_exp=kind == "expf")
+    if tools.need("yosys", "lookup tables: the proofs") is None:
+        return
+    formats = [(12, 8), (16, 10), (18, 12)]
+    for kind in kinds:
+        for w, f in formats:
+            d = design(kind, w, f)
+            r = equiv.prove_emitter(d.name, sl.emit_verilog(d), d)
+            assert r["status"] == "proved" and r["tables"], (kind, w, f, r)
+
+    # the graph the proof reads and the integers a build is held to: every
+    # word of Q4.8, in Icarus
+    for kind in kinds:
+        lo = 1 if kind == "log" else -(1 << 11)
+        xs = [v / 256 for v in range(lo, 1 << 11)]
+        e = {"sin": "sin(x[t-1])", "log": "log(x[t-1])"}.get(kind, "exp(x[t-1])")
+        d = design(kind, 12, 8, len(xs), "0 * y[t-1] + " + e)
+        tr = sl.reference_run(d, {"x": xs}, len(xs))
+        (out / f"{d.name}.v").write_text(sl.emit_verilog(d))
+        (out / f"{d.name}_tb.v").write_text(
+            sl.emit_tb(d, tr, {"x": xs}, len(xs), 0))
+        tools.icarus(d.name, out)
+
+    # planted: an entry in each table, the index, the rounding, a late write
+    tried = 0
+    for kind, table in (("sin", "slut"), ("exp", "elut"), ("expf", "elut"),
+                        ("log", "llut"), ("log", "lscale")):
+        d = design(kind, 16, 10)
+        v = sl.emit_verilog(d)
+        words = equiv._tables(d)[table]
+        # the first entry, one inside and the last: no sample need read them
+        at = [len(words) // 3, len(words) - 1] + [0] * (min(words) != words[0])
+        bugs = []
+        for i in at:
+            m = re.search(rf"{table}\[{i}\] ?= ?(-?[\w']+);", v)
+            assert m, (table, i)
+            now = m[1]
+            new = str(int(now) + 1) if re.fullmatch(r"-?\d+", now) else now + " + 1"
+            bugs.append((f"entry {i}", v[:m.start(1)] + new + v[m.end(1):]))
+        bugs.append(("a clock writes it", v.replace(
+            "posedge clk) begin", f"posedge clk) begin\n    {table}[in_x] <= in_x;")))
+        for what, bad in bugs:
+            assert bad != v
+            r = equiv.prove_emitter(d.name, bad, d)
+            assert r["status"] == "FAILED" and table in r["verdict"], (table, what, r)
+            tried += 1
+    # and in how a table is read, each at an edge a run could miss
+    for kind, old, new in (
+            ("sin", "a[29:20]", "a[28:19]"),
+            ("exp", "EXPH = 64'sd524288", "EXPH = 64'sd524287"),
+            ("exp", "s < 0) ? 13'd0", "s < 0) ? 13'd1"),
+            ("expf", "{16{1'b0}}, 1'b1}", "{16{1'b0}}, 1'b0}"),
+            ("expf", ">= 64'sd16) ? 16'sd0", ">= 64'sd16) ? 16'sd1"),
+            ("log", "[14] ? 8'd14", "[14] ? 8'd13"),
+            ("log", "<= 16'sd0) ? 16'sd0", "<= 16'sd0) ? 16'sd1")):
+        d = design(kind, 16, 10)
+        v = sl.emit_verilog(d)
+        assert v.count(old) == 1, (kind, old)
+        r = equiv.prove_emitter(d.name, v.replace(old, new), d)
+        assert r["status"] == "FAILED", (kind, old, r)
+        tried += 1
+    # an index past the table, on a wire yosys exports as a slice of another:
+    # the proof may assume nothing of such a wire. The same slice, right, proves
+    for kind, table, wire, wide, past in (
+            ("exp", "elut", "[12:0] e_2i", 20, ("13'd4096 :", "13'd4097 :")),
+            ("log", "lscale", "[7:0] ln_2p", 12, ("8'd14", "8'd15"))):
+        d = design(kind, 16, 10)
+        v = sl.emit_verilog(d)
+        line = next(x for x in v.splitlines() if f"wire {wire} = " in x)
+        name, value = wire.split()[1], line.split(" = ", 1)[1]
+        for (old, new), status in ((("", ""), "proved"), (past, "FAILED")):
+            assert old in value, (wire, old)
+            r = equiv.prove_emitter(d.name, v.replace(line, (
+                f"  wire [{wide - 1}:0] wide = {value.replace(old, new)}\n"
+                f"  wire {wire} = wide[{wire[1:wire.index(':')]}:0];")), d)
+            assert r["status"] == status, (table, status, r)
+        tried += 1
+        # two names for one wire, and an index that is no more than an input
+        r = equiv.prove_emitter(d.name, v.replace(line, line.replace(name, "one") + (
+            f"\n  wire {wire} = one;")), d)
+        assert r["status"] == "proved", (table, r)
+        r = equiv.prove_emitter(d.name, v.replace(
+            line, f"  wire {wire} = in_x[{wire[1:wire.index(':')]}:0];"), d)
+        assert r["status"] == "FAILED", (table, r)
+        tried += 1
+    # a table whose entry leads to its own index: yosys gives no relation for
+    # one cell that feeds itself, so each read has a copy, proved like the first
+    for expr, table in (("sin(sin(x[t-1]))", "slut"), ("sin(x[t-1] * sin(x[t-1]))", "slut"),
+                        ("exp(exp(x[t-1]) - 2)", "elut"), ("log(log(x[t-1]))", "llut"),
+                        ("log(log(x[t-1]))", "lscale")):
+        d = design("sin", 16, 10, expr=f"0.25 * y[t-1] + {expr}")
+        v = sl.emit_verilog(d)
+        at = 12 if table == "lscale" else 700
+        bad, n = re.subn(rf"\b{table}\[{at}\]=(-?)(\d+);",
+                         lambda m: f"{table}[{at}]={m[1]}{int(m[2]) + 1};", v)
+        assert n == 1, (expr, table)
+        for text, status in ((v, "proved"), (bad, "FAILED"),
+                             (v.replace("posedge clk) begin", (
+                                 f"posedge clk) begin\n    {table}[in_x] <= in_x;")), "FAILED")):
+            r = equiv.prove_emitter(d.name, text, d)
+            assert r["status"] == status, (expr, table, status, r)
+        tried += 2
+    # a loop of the Verilog's own has no relation at all: said, not raised
+    d = design("sin", 16, 10, expr="0.25 * y[t-1] + sin(sin(x[t-1]))")
+    v = sl.emit_verilog(d)
+    first, last = re.findall(r"wire (?:signed )?\[15:0\] (s_\d+) = slut", v)
+    line = next(x for x in v.splitlines() if f" {first}i = " in x)
+    r = equiv.prove_emitter(d.name, v.replace(
+        line, f"  wire [9:0] {first}i = {last}[9:0];"), d)
+    assert r["status"] == "gap" and "loop" in r["why"], r
+    # a register on another edge is one step with the rest to yosys
+    d = design("sin", 16, 10)
+    r = equiv.prove_emitter(d.name, sl.emit_verilog(d).replace(
+        "always @(posedge clk)", "reg late;\n  always @(posedge in_x[0]) late <= rst;\n"
+        "  always @(posedge clk)"), d)
+    assert r["status"] == "FAILED" and "edge" in r["verdict"], r
+
+    # a scheduled build: the table between steps, and what a clock may assume
+    d = design("exp", 16, 10, expr="0.5 * y[t-1] + exp(x[t-1])")
+    p = schedule.plan(d, {"multipliers": 1, "dividers": 1})
+    v = sl.emit_scheduled(p)
+    r = equiv.prove_scheduled(d.name, v, p)
+    assert r["status"] == "proved" and r["tables"] == {"elut": 4097}, r
+    for old, new in (("    if (u_we)", "    if (rst) elut[ix] <= in_x;\n    if (u_we)"),
+                     ("13'd4096 :", "13'd4097 :"), ("elut[4096]=1024;", "elut[4096]=1025;")):
+        assert v.count(old) == 1, old
+        r = equiv.prove_scheduled(d.name, v.replace(old, new), p)
+        assert r["status"] == "FAILED", (new, r)
+        tried += 1
+    # the rows are compared in canonical forms: were a rule of theirs wrong,
+    # here x * 0.5 is x, no clock may take it for granted
+    right = schedule.Syms.mul
+    schedule.Syms.mul = lambda self, a, b: (
+        b if self.value(a) == 1 << 9 else a if self.value(b) == 1 << 9 else right(self, a, b))
+    try:
+        r = equiv.prove_scheduled(d.name, v, p)
+    finally:
+        schedule.Syms.mul = right
+    assert r["status"] == "FAILED" and "two forms" in r["verdict"], r
+    tried += 1
+    print(f"lookup tables: sin, exp, full-range exp and log proved in "
+          f"{len(formats)} formats, held to the reference on every Q4.8 word; "
+          f"{tried} planted bugs fail the proof")
+
+    # a solver that gives up has not said yes, and has not said no
+    d = design("sin", 12, 8)
+    d.enable = True
+    v = sl.emit_verilog(d)
+    honest = equiv._z3
+    for n in range(3):                  # the enable, next-state, reset question
+        asked = []
+
+        def slow(text, seconds=300):
+            for i, sign in enumerate((f"(not (|{d.name}_n en| s))",
+                                      f"(and (not (|{d.name}_n rst| s)) (|{d.name}_n en| s))",
+                                      f"(assert (|{d.name}_n rst| s))")):
+                if sign in text:
+                    asked.append(i)
+                    if i == n:
+                        return ["timeout"]
+            return honest(text, seconds)
+        equiv._z3 = slow
+        try:
+            r = equiv.prove_emitter(d.name, v, d)
+        finally:
+            equiv._z3 = honest
+        assert n in asked and r["status"] == "unknown", (n, r)
+        assert "timeout" in r["verdict"], r
+    assert equiv._answer(["(error \"line 3: unknown constant\")", "unsat"]) != "unsat"
+    assert equiv._answer([]) not in ("sat", "unsat")
+    print("a question z3 gives up on is 'unknown', whichever it is; an error "
+          "line is never an answer")
+
+
 def cell_ceilings():
     """example_fmax holds each build's area: what CI measured passes, one
     block more fails by name, and so does a tenth more logic and one."""
@@ -2793,6 +2981,7 @@ def main():
         trace_files(out)
         divisions(out)
         assumed_ranges(out)
+        lookup_tables(out)
         nothing_kept(out)
     print("\nthe compiler's rules hold on programs no example ships")
 

@@ -55,13 +55,11 @@ def scheduled(sc, data, want):
         "tests": want[-6:].tolist()}))
     r = equiv.prove_build(EX / "block4.sel", sc, OUT)
     if tools.proof(r, "proved"):
-        assert "exp table" in r["gap"], r
-        print(f"{name}: proved, {r['questions']} questions; "
-              f"named gap: {r['gap']}")
+        print(f"{name}: proved, {r['questions']} questions: {r['claim']}")
     tools.planted(name, OUT, "(a0 + t0)", "a0")
     tools.planted(name, OUT, "rm >= rt", "rm > rt")
     tools.planted(name, OUT, "if (u_cm) begin", "if (u_cm | u_oe) begin")
-    one = sl._exp_lut(d.frac)[sl.EXPN]       # the named gap: simulation sees it
+    one = sl._exp_lut(d.frac)[sl.EXPN]       # an entry of the exp table
     tools.planted(name, OUT, f"elut[{sl.EXPN}]={one};",
                   f"elut[{sl.EXPN}]={one + 1};")
 
@@ -136,9 +134,8 @@ def main():
     tools.planted(NAME, OUT, f"elut[{sl.EXPN}]={one};",
                   f"elut[{sl.EXPN}]={one + 1};")
     r = equiv.prove_emitter(NAME, (OUT / f"{NAME}.v").read_text(), d)
-    if tools.proof(r, "gap"):
-        assert "exp" in r["why"], r
-        print(f"{NAME}: equivalence gap named, not silent: {r['why'][:58]}...")
+    if tools.proof(r, "proved"):
+        print(f"{NAME}: proved: {r['claim']}")
     # int_block's sums are proved to fit; this build's are not, and say why
     over = formal.prove(EX / "block4.sel", {
         **sc, "formal": {"bounds": {"xs": [-1.0, 1.0]}}}, sc["constants"])
