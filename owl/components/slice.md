@@ -42,6 +42,6 @@ depends on:
 
 - `src/sel2rtl/slice.py` is the sole file in the repository permitted to emit design Verilog modules
 - fixed-point products `(a * b + 2^(f-1)) >> f` round half-up before wrapping to `width` bits; division `(a << f) / b` truncates toward zero and returns `0` when `b == 0`
-- any constant, base case, LUT value, or input sample with quantized magnitude `>= 2^(width - 1)`, or any register exceeding `float_check.max_error`, refuses the build before writing `.v` output [partial: drift from the float64 graph is checked first; drift from `sel.Program` is checked after `<name>.v` and `<name>_tb.v` are written, so that refusal leaves both on disk]
+- any constant, base case, LUT value, or input sample with quantized magnitude `>= 2^(width - 1)`, or any register exceeding `float_check.max_error`, refuses the build before writing `.v` output; an answer from SEL that is not a number refuses it too
 - builds reading `k` steps of stream history require the final `k` stream samples to be zero so cyclic `.sel` indexing agrees with zero-reset hardware delay lines
 - state lags deeper than `t-1` are refused with the explicit auxiliary-register rewrite (`p[t] = r[t-1]`)

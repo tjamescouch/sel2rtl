@@ -12,6 +12,7 @@ import dataclasses
 import pathlib
 import random
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -2535,6 +2536,99 @@ def lookup_tables(out):
           "line is never an answer")
 
 
+def cell_ceilings():
+    """example_fmax holds each build's area: what CI measured passes, one
+    block more fails by name, and so does a tenth more logic and one."""
+    import example_fmax as fx
+    keys = ("mult18", "block_rams", "luts", "ffs")
+    for cells in (fx.CELLS, fx.LOGIC_CELLS):
+        for b, counts in cells.items():
+            e = dict(zip(keys, counts))
+            assert fx.over_ceiling(b, e, cells) == [], b
+            for k, n, what in (("mult18", e["mult18"] + 1, "MULT18X18D"),
+                               ("block_rams", e["block_rams"] + 1, "DP16KD"),
+                               ("luts", int(e["luts"] * 1.1) + 1, "logic cells"),
+                               ("ffs", int(e["ffs"] * 1.1) + 1, "flip-flops")):
+                bad = fx.over_ceiling(b, {**e, k: n}, cells)
+                assert len(bad) == 1 and b in bad[0] and what in bad[0], bad
+    print(f"cell ceilings: {len(fx.CELLS)} builds and {len(fx.LOGIC_CELLS)} "
+          "without multiplier blocks; one block over is named")
+
+
+def nothing_kept(out):
+    """A refused build leaves no file that could be taken for a checked one,
+    and a check that cannot say how far off an answer is has not passed."""
+    d = out / "kept"
+    xs = [0.5, -0.25, 0.75, 0.0]
+    fmt = {"format": {"width": 16, "fraction": 10}}
+
+    def check(call, reg="y"):
+        return {"call": call, "register": reg, "max_error": 0.05}
+    rec = ("T = 3\nf(x, a) = y\n  where y[t: 0..T] = a * y[t-1] + x[t-1]\n"
+           "        y[0] = 0\n")
+    # each `call` asks sel another question than the one the hardware
+    # answers, so only sel's own answer shows the difference
+    drifts = [
+        ("rec", rec, {"function": "f", "streams": ["x"], "constants": {"a": 0.5},
+                      "float_check": check("f(x, 0.25)")}, {"x": xs}),
+        ("ev", "g(x) = 0.5 * x\nh(x) = 0.25 * x\n",
+         {"eval": {"expr": "g(x)", "output": "y"}, "streams": ["x"],
+          "float_check": check("h(x)")}, {"x": xs}),
+        ("map", "g(xs) = y\n  where y[i] = 0.5 * xs[i]\n"
+         "h(xs) = y\n  where y[i] = 0.25 * xs[i]\n",
+         {"function": "g", "map": {"input": "xs", "length": 3}, "streams":
+          [{"name": "xs", "size": 3}], "float_check": check("h(xs)")},
+         {"xs": [[0.5, 0.5, 0.5]]})]
+    for name, src, side, data in drifts:
+        shutil.rmtree(d, ignore_errors=True)
+        d.mkdir(parents=True)
+        (d / f"{name}.sel").write_text(src)
+        refused(lambda: sl.build(d / f"{name}.sel", {"name": name, **fmt, **side},
+                                 d / "o", data), "drifts", "SEL's own answer")
+        left = sorted(p.name for p in (d / "o").glob("*"))
+        assert not left, f"{name}: refused, and left {left}"
+
+    # a pipelined build writes one file more, into a folder it makes itself
+    (d / "pipe.sel").write_text(
+        "f(x) = y\n  where y[t: 0..3] = x[t-1] * x[t-1]\n        y[0] = 0\n")
+    sl.build(d / "pipe.sel", {
+        "name": "pipe", **fmt, "function": "f", "streams": ["x"],
+        "pipeline": {"stages": 2}, "float_check": check("f(x)")},
+        d / "piped", {"x": xs})
+    assert {"pipe.v", "pipe_tb.v", "pipe_retimed.sel"} <= {
+        p.name for p in (d / "piped").glob("*")}
+
+    # no number from sel is not agreement
+    for name, src, side, data in (
+            ("ev", "g(x) = 0.5 * x\nh(x) = 0.5 * x + (exp(1000.0) - exp(1000.0))\n",
+             drifts[1][2], {"x": xs}),
+            ("map", "g(xs) = y\n  where y[i] = 0.5 * xs[i]\n"
+             "h(xs) = y\n  where y[i] = 0.5 * xs[i] + (exp(1000.0) - exp(1000.0))\n",
+             drifts[2][2], {"xs": [[0.5, 0.5, 0.5]]})):
+        (d / f"{name}.sel").write_text(src)
+        refused(lambda: sl.build(d / f"{name}.sel", {"name": name, **fmt, **side},
+                                 d / "o", data), "drifts nan")
+
+    # nor is one a word can hold
+    for a, bad, what in ((0.5, float("nan"), "stream 'x' reaches nan"),
+                         (0.5, float("inf"), "stream 'x' reaches inf"),
+                         (float("nan"), 0.0, "constant 'a' = nan")):
+        (d / "rec.sel").write_text(rec)
+        refused(lambda: sl.build(d / "rec.sel", {
+            "name": "rec", **fmt, **drifts[0][2], "constants": {"a": a},
+            "float_check": check("f(x, {a})")}, d / "o",
+            {"x": [1.0, bad, 0.5, 0.0]}), what, "does not fit")
+
+    # a word of whole numbers has no half to round a product with
+    (d / "w.sel").write_text("g(x) = x * x\n")
+    refused(lambda: sl.build(d / "w.sel", {
+        "name": "w", "format": {"width": 16, "fraction": 0},
+        "eval": {"expr": "g(x)", "output": "y"}, "streams": ["x"],
+        "float_check": check("g(x)")}, d / "o", {"x": [1.0, 3.0]}), "fraction")
+    print("refused builds: nothing is written, for a recurrence, an "
+          "eval and a map; a nan from sel is a refusal")
+
+
 def random_streams(out):
     """rng, rngstep, rngunit: each build is held to SEL's own stream, exactly.
     The output adds draws up and starts over, so nothing here rounds."""
@@ -2844,6 +2938,7 @@ def narrow_wires(out):
 
 def main():
     check_milestone2_constructs()
+    cell_ceilings()
     with tempfile.TemporaryDirectory() as td:
         random_streams(pathlib.Path(td))
         bit_registers(pathlib.Path(td))
@@ -2887,6 +2982,7 @@ def main():
         divisions(out)
         assumed_ranges(out)
         lookup_tables(out)
+        nothing_kept(out)
     print("\nthe compiler's rules hold on programs no example ships")
 
 

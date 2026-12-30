@@ -13,7 +13,7 @@ command-line driver and URL-fragment waveform linker for drafting sidecars, comp
 - `sel2rtl build`: compile `.sel` + sidecar via [slice](slice.md), simulate in Icarus Verilog when present, run [formal](formal.md) and [equiv](equiv.md) proofs under `--prove`, and print a client-side `#src=` `owaveform` URL under `--link`
 - `sel2rtl golden`: compile a `.sel` program as the integer golden reference, write `<name>_golden_tb.v` and `$readmemh` `.hex` vectors, and simulate external hand-written Verilog (`--dut`, `--top`) checking outputs within `--tolerance` LSB and `--latency` clocks [partial: rejects scheduled sidecars and baked function-space witnesses]
 - pack Verilog and testbench text with UTF-16 `lz-string` URI compression into a `#src=` fragment for hosted `owaveform`, refusing URLs over 200,000 characters
-- enforce honest external-tool accounting: record absent local tools (`iverilog`, `vvp`, `yosys`) as `not checked`, abort immediately when `CI` or `SEL2RTL_REQUIRE_TOOLS` is set [not-implemented: the command looks tools up itself and records `not checked` there too], and exit `3` under `--strict` whenever any requested check did not pass or prove
+- enforce honest external-tool accounting: record absent local tools (`iverilog`, `vvp`, `yosys`) as `not checked`, exit `1` before anything is compiled when one is absent and `CI` or `SEL2RTL_REQUIRE_TOOLS` is set, and exit `3` under `--strict` whenever any requested check did not pass or prove
 
 ## interfaces
 
