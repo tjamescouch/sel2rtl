@@ -14,6 +14,9 @@ is not one of the other two.
 Exit status: 0 the build was written and every check that ran passed;
 1 the build was refused or a check failed; with --strict, 3 when the
 build stands but a check did not run or a proof did not prove.
+
+With CI or SEL2RTL_REQUIRE_TOOLS set, a tool a run would need and cannot
+find stops it before anything is compiled, with exit status 1.
 """
 from __future__ import annotations
 
@@ -30,6 +33,8 @@ import sys
 import tempfile
 
 import numpy as np
+
+from . import tools
 
 
 def _show_link(what: str, files: list) -> None:
@@ -79,6 +84,16 @@ def _design(src: str, sidecar: dict, consts: dict):
     if "interleave" in sidecar:
         d, _ = sl.interleave_rewrite(d, int(sidecar["interleave"]))
     return d
+
+
+def _require(*names: str) -> None:
+    """In CI, or with SEL2RTL_REQUIRE_TOOLS set, stop now for a tool that is
+    not here. Elsewhere the check that needs it says it was not made."""
+    lost = [n for n in names if shutil.which(n) is None]
+    if lost and tools.strict():
+        raise SystemExit(
+            f"ERROR: {', '.join(lost)} not installed, and CI or "
+            "SEL2RTL_REQUIRE_TOOLS asks for every check: nothing was built")
 
 
 def _simulate(name: str, out: pathlib.Path, steps: int) -> tuple:
@@ -191,6 +206,7 @@ def _inputs(args) -> tuple:
 def build(args) -> int:
     from . import slice as sl
 
+    _require("iverilog", "vvp", *(["yosys"] if args.prove else []))
     sel_path, sidecar, data = _inputs(args)
     out = pathlib.Path(args.out)
     name = sidecar["name"]
@@ -268,6 +284,7 @@ def golden(args) -> int:
     """Hold a module written elsewhere to the program's answer."""
     from . import slice as sl
 
+    _require("iverilog", "vvp")
     sel_path, sidecar, data = _inputs(args)
     out = pathlib.Path(args.out)
     name = sidecar["name"]

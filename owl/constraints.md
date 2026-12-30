@@ -20,7 +20,7 @@ stack, closed-compiler boundary, refusal honesty, verification, and fixed-point 
 - refuse every unsupported `.sel` construct, out-of-word constant, empty or out-of-word formal bound, and exceeded float64 error bound via `slice.Refuse` naming the construct or register
 - never drop an unknown-bearing term during symbolic differentiation in `derive.py`
 - never report a skipped check or solver `unknown` timeout as `passed` or `proved`
-- fail immediately when a required tool (`iverilog`, `vvp`, `yosys`) is absent under `CI=true` or `SEL2RTL_REQUIRE_TOOLS=1` [partial: the check scripts do; the `sel2rtl` command records `not checked` and exits `0` without `--strict`]
+- fail immediately when a required tool (`iverilog`, `vvp`, `yosys`) is absent under `CI=true` or `SEL2RTL_REQUIRE_TOOLS=1`
 - pin every `conformance/suite.json` build-versus-refusal outcome in `src/conformance_expected.json` so any regression from `builds` to `refused` fails `src/check_conformance.py`
 
 ## verification and falsifiability
