@@ -2400,7 +2400,7 @@ def lookup_tables(out):
             new = str(int(now) + 1) if re.fullmatch(r"-?\d+", now) else now + " + 1"
             bugs.append((f"entry {i}", v[:m.start(1)] + new + v[m.end(1):]))
         bugs.append(("a clock writes it", v.replace(
-            "endmodule", f"  always @(posedge clk) {table}[1] <= in_x;\nendmodule")))
+            "posedge clk) begin", f"posedge clk) begin\n    {table}[1] <= in_x;")))
         for what, bad in bugs:
             assert bad != v
             r = equiv.prove_emitter(d.name, bad, d)
