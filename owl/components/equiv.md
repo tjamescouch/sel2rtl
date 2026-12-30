@@ -31,7 +31,7 @@ depends on:
 ## invariants
 
 - the prover never reads the compiler's own value sets: a narrowed wire is proved equal to its full word before it is used as a cut
-- every fact a question assumes is either proved by a question of its own (what a table holds, a canonical form equal to a second one, the range a divider or root register keeps) or says something of a symbol that `_cut` really made free, whose definition is then a goal; nothing is assumed of a wire the export keeps, because that would drop from the proof the very states in which the Verilog is wrong
+- apart from the contract a scheduled build states, that its inputs hold from start to done, every fact a question assumes is either proved by a question of its own (what a table holds, a canonical form equal to a second one, the range a divider or root register keeps) or says something of a symbol that `_cut` really made free, whose definition is then a goal; nothing is assumed of a wire the export keeps, because that would drop from the proof the very states in which the Verilog is wrong
 - one step of the proof is one rising edge of `clk`: text that waits for any other event is `FAILED`
 - a table is proved from its first clock on: what it starts with, and that no clock, `rst` included, changes it other than as the op graph says
 - a solver timeout is reported as `unknown`, never as `proved` or `FAILED`
