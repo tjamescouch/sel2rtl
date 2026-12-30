@@ -24,6 +24,10 @@ not run.
 
 ## The program
 
+```math
+\mathrm{lowpass}(x)=y,\qquad y_t=y_{t-1}+a\,(x_{t-1}-y_{t-1}),\qquad y_0=0,\qquad t=0,\dots,T
+```
+
 ```
 T = 200
 a = 0.125

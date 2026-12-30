@@ -15,6 +15,11 @@ Move `boxqp4` (`src/example_mpc.py`) and multi-step horizon MPC onto physical EC
 
 ### SEL Formulation & Hardware Mapping
 - **Objective:**
+
+  ```math
+  \arg\min_{u}\ 0.5\,(u\cdot Q\,u)+c\cdot u\quad\text{s.t.}\quad u\ge u_{\min},\ \ u\le u_{\max}
+  ```
+
   ```sel
   @[u] 0.5 (u . Q u) + c . u  st  u >= u_min, u <= u_max
   via pgd(alpha)
@@ -38,6 +43,14 @@ Put gradient descent itself on silicon (`gd_learner_d`, `lms4_d`, `mlp3`) so wei
 
 ### SEL Formulation & Hardware Mapping
 - **Objective:** Streamed supervised or system-identification loss differentiated symbolically by `sel2rtl.derive`:
+
+  ```math
+  \begin{aligned}
+  \arg\min_{W_1,\,b_1,\,W_2,\,b_2}\ &\mathbb E_{(x,y)\sim\mathrm{Stream}}\ 0.5\,\lVert W_2\,\mathrm{relu}(W_1x+b_1)+b_2-y\rVert^2 \\
+  \text{s.t.}\quad&W_1\ge-B,\quad W_1\le B,\quad W_2\ge-B,\quad W_2\le B
+  \end{aligned}
+  ```
+
   ```sel
   @[W1, b1, W2, b2] E[(x, y) ~ Stream] 0.5 ||W2 relu(W1 x + b1) + b2 - y||^2
   via pgd(eta)  st  W1 >= -B, W1 <= B, W2 >= -B, W2 <= B
