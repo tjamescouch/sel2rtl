@@ -66,15 +66,15 @@ def main() -> None:
     ) + " MW"
     assert disp_str in grid_md, f"grid README missing pjm5 dispatch {disp_str!r}"
 
-    lmp_str = " / ".join(f"{v:.2f}" for v in pjm5["lmp_usd_per_mwh"]) + " $/MWh"
+    lmp_str = " / ".join(f"{v:.2f}" for v in pjm5["lmp_usd_per_mwh"]) + " USD/MWh"
     assert lmp_str in grid_md, f"grid README missing pjm5 LMPs {lmp_str!r}"
 
     lam14 = ieee14["lmp_usd_per_mwh"][0]
-    assert f"{lam14:.4f} $/MWh" in grid_md, f"grid README missing {lam14:.4f}"
+    assert f"{lam14:.4f} USD/MWh" in grid_md, f"grid README missing {lam14:.4f}"
 
     toll_14c = abs(ieee14c["binding_lines"]["0"]) / ieee14c["base_mva"]
-    assert f"{toll_5q:.2f} $/MWh" in grid_md, f"grid README missing {toll_5q:.2f}"
-    assert f"{toll_14c:.2f} $/MWh" in grid_md, f"grid README missing {toll_14c:.2f}"
+    assert f"{toll_5q:.2f} USD/MWh" in grid_md, f"grid README missing {toll_5q:.2f}"
+    assert f"{toll_14c:.2f} USD/MWh" in grid_md, f"grid README missing {toll_14c:.2f}"
 
     # 4. Multiplier-site counts quoted in examples/grid/README.md match reports
     r_lmp5 = _report("lmp5")

@@ -11,22 +11,24 @@ where a proof cannot be had.
 
 ## The problem
 
-Given generator outputs $g$, total load $D$, shift-factor line flows
-$H g + f_0$, and line limits $f$:
+Given generator outputs $`g`$, total load $`D`$, shift-factor line flows
+$`H g + f_0`$, and line limits $`f`$:
 
-$$\min_g \; \sum_i \left(a_i g_i^2 + b_i g_i\right) \quad \text{s.t.} \quad \mathbf{1}^\top g = D, \;\; |H g + f_0| \le f, \;\; 0 \le g \le g^{\max}$$
+```math
+\min_g \; \sum_i \left(a_i g_i^2 + b_i g_i\right) \quad \text{s.t.} \quad \mathbf{1}^\top g = D, \;\; |H g + f_0| \le f, \;\; 0 \le g \le g^{\max}
+```
 
-With dual multiplier $\lambda$ on power balance $\mathbf{1}^\top g = D$
-and non-negative tolls $\mu^+, \mu^-$ on the upper and lower line limits
-$\pm(H g + f_0) \le f$, the locational marginal price vector across all
-buses is $\text{LMP} = \lambda \mathbf{1} - \text{PTDF}^\top (\mu^+ - \mu^-)$.
+With dual multiplier $`\lambda`$ on power balance $`\mathbf{1}^\top g = D`$
+and non-negative tolls $`\mu^+, \mu^-`$ on the upper and lower line limits
+$`\pm(H g + f_0) \le f`$, the locational marginal price vector across all
+buses is $`\text{LMP} = \lambda \mathbf{1} - \text{PTDF}^\top (\mu^+ - \mu^-)`$.
 
 Scope boundaries (what is not claimed):
 - **DC approximation only** — lossless real-power flow; no voltages or
   reactive power.
 - **Modified congested test cases** — the unmodified linear-cost `pjm5`
   case pins the published MATPOWER dispatch and LMPs; the dual-ascent
-  hardware builds use `pjm5q` (`pjm5` with `0.01 $/MW²h` quadratic cost
+  hardware builds use `pjm5q` (`pjm5` with `0.01 USD/MW²h` quadratic cost
   added to every generator) and `ieee14c` (`ieee14` with an imposed
   `80 MW` limit on line 1–2, since the archive CDF has no line limits).
 
@@ -62,9 +64,9 @@ What is checked, beyond the certificate:
 - **pjm5 lands the published answer.** Dispatch comes out
   40 / 170 / 323.49 / 0 / 466.51 MW — the Pg column MATPOWER stores in
   `case5.m` — with line 4–5 binding at its famous 240 MW and LMPs
-  16.98 / 26.38 / 30.00 / 39.94 / 10.00 $/MWh. Both assertions —
+  16.98 / 26.38 / 30.00 / 39.94 / 10.00 USD/MWh. Both assertions —
   dispatch and LMPs — are in `reference.py`, not just this caption.
-- **ieee14 is uncongested**: one price, 39.0162 $/MWh at all 14 buses.
+- **ieee14 is uncongested**: one price, 39.0162 USD/MWh at all 14 buses.
 - **`--selftest` exercises the congested quadratic path** (no stock
   case has both quadratic costs and a binding line): ieee14 with line
   1–2 capped at 80 MW; the active-set answer matches an independent
@@ -79,7 +81,7 @@ python3 examples/grid/reference.py --selftest  # congested QP path
 The committed `*_reference.json` files are the reference prices later
 milestones compare against; CI re-runs the solver and fails if they
 drift. Two more cases join as the ladder needs them: **pjm5q** (pjm5
-with 0.01 $/MW²h on every generator, since dual ascent needs strictly
+with 0.01 USD/MW²h on every generator, since dual ascent needs strictly
 convex costs) and **ieee14c** (ieee14 with an **imposed** 80 MW cap on
 line 1-2 — the source data has no limits, and cases.py says so), both
 certified by the same solver.
@@ -88,14 +90,16 @@ certified by the same solver.
 
 Dual ascent is the loop the hardware runs, written once as SEL
 recurrences and never mirrored: `gen_dual.py` renders `dual5.sel` from
-the case data (**pjm5q** — pjm5 with 0.01 $/MW²h on every generator),
+the case data (**pjm5q** — pjm5 with 0.01 USD/MW²h on every generator),
 and `run_dual.py` evaluates it with sel itself. Generator outputs and
 price updates are computed in the **same tick** (no stale `g[t−1]`
 register), so projected dual ascent is standard unit-step projected
-gradient ascent in the $A^{-1/2}$-scaled norm, guaranteed to settle
+gradient ascent in the $`A^{-1/2}`$-scaled norm, guaranteed to settle
 globally whenever
 
-$$L = \lambda_{\max}\!\left(A^{1/2} M Q^{-1} M^\top A^{1/2}\right) < 2.$$
+```math
+L = \lambda_{\max}\!\left(A^{1/2} M Q^{-1} M^\top A^{1/2}\right) < 2.
+```
 
 ```math
 \begin{aligned}
@@ -113,12 +117,12 @@ mu±[t] = clip(mu±[t−1] ± β (flow(g*(y[t−1])) ∓ fmax), 0, cap)
 lmp[t] = lam[t]·1 − PTDFᵀ(mu⁺[t] − mu⁻[t])
 ```
 
-What is checked: $L = 1.772 < 2$ is asserted; final prices sit within
-1e-5 $/MWh of the milestone-0 reference (measured 4.5e-7); the
+What is checked: $`L = 1.772 \lt 2`$ is asserted; final prices sit within
+1e-5 USD/MWh of the milestone-0 reference (measured 4.5e-7); the
 congestion spread across buses matches; and convergence **speed** is
-pinned both ways — inside 1e-3 $/MWh by t = 160 (measured t = 79 at
-retuned $\alpha = 25, \beta = 325$ in per-unit, i.e. $0.25, 3.25$ in
-$/MWh), and *not* converged by t = 40.
+pinned both ways — inside 1e-3 USD/MWh by t = 160 (measured t = 79 at
+retuned $`\alpha = 25, \beta = 325`$ in per-unit, i.e. $`0.25, 3.25`$ in
+USD/MWh), and *not* converged by t = 40.
 
 ```sh
 python3 examples/grid/run_dual.py
@@ -145,21 +149,21 @@ python3 examples/grid/run_flow.py
 
 `dispatch14.sel` compiles the no-delay uncongested dual ascent for the
 IEEE 14-bus case: one unclamped Q8.16 register holding the price in
-$/MWh, five generators bidding their marginal curves in the same tick,
-the balance residual driving the update ($\alpha = 1.125$, $L = 1.841 < 2$).
+USD/MWh, five generators bidding their marginal curves in the same tick,
+the balance residual driving the update ($`\alpha = 1.125`$, $`L = 1.841 \lt 2`$).
 The input stream is the **load deviation**, so a zero stream is the
 market at rest and a step is a tracking problem. Checked, after slice's
 own referees (integer reference, Icarus 256 steps bit-exact, SEL float
 within 8.4e-5):
 
-- $L < 2$ asserted, **proved overflow-free** on $[0, 44]\,\$/\text{MWh}$
-  across all $\pm 100\,\text{MW}$ load streams (without a clamp), and
-  **40 random starts** in $[0, 100]\,\$/\text{MWh}$ all settle on the
-  compiled fixed-point circuit within `5.5e-5 $/MWh`;
-- at rest the register reads `39.0161 $/MWh` against the milestone-0
-  reference 39.0162 $/MWh (uniform across all 14 buses), with recovered
+- $`L \lt 2`$ asserted, **proved overflow-free** on $`[0, 44]`$ USD/MWh
+  across all $`\pm 100`$ MW load streams (without a clamp), and
+  **40 random starts** in $`[0, 100]`$ USD/MWh all settle on the
+  compiled fixed-point circuit within `5.5e-5 USD/MWh`;
+- at rest the register reads `39.0161 USD/MWh` against the milestone-0
+  reference 39.0162 USD/MWh (uniform across all 14 buses), with recovered
   dispatch within 0.01 MW of the reference;
-- **+30 MW at step 128, no reset**: the price walks to 40.1015 $/MWh
+- **+30 MW at step 128, no reset**: the price walks to 40.1015 USD/MWh
   against a fresh certified reference solve of the stepped case,
   40.1015 — off by 6.2e-5.
 
@@ -171,24 +175,24 @@ python3 examples/grid/run_dispatch.py
 
 `lmp5.sel` / `lmp14.sel` run the full same-tick projected dual ascent:
 the energy price and both line-multiplier vectors as Q9.15 registers
-(24-bit, $[-256, +256)$) clamped to $[0, 100]\,\$/\text{MWh}$ (strictly
-above every optimal dual across $\pm 100\,\text{MW}$), 35 (resp. 26)
+(24-bit, $`[-256, +256)`$) clamped to $`[0, 100]`$ USD/MWh (strictly
+above every optimal dual across $`\pm 100`$ MW), 35 (resp. 26)
 multiplier sites (`slice`'s DAG common-subexpression interning shares
-$g^*(y_{t-1})$ and $H g^*(y_{t-1})$ across all dual updates). Icarus
-runs 2000 (resp. 1001) steps bit-exact. The runner asserts $L < 2$,
-verifies **40 random dual starts** across $[0, 100]\,\$/\text{MWh}$ per
+$`g^*(y_{t-1})`$ and $`H g^*(y_{t-1})`$ across all dual updates). Icarus
+runs 2000 (resp. 1001) steps bit-exact. The runner asserts $`L \lt 2`$,
+verifies **40 random dual starts** across $`[0, 100]`$ USD/MWh per
 case on the compiled fixed-point circuit, and holds the market registers
 to the certified references:
 
-- **pjm5q** ($\alpha = 0.25, \beta = 3.25$, $L = 1.772 < 2$): five bus
-  prices within 3.9e-4 $/MWh at rest (40 random starts within 4.0e-4);
-  line 4–5's *lower* limit charged at 44.52 $/MWh with line 1–2's
+- **pjm5q** ($`\alpha = 0.25, \beta = 3.25`$, $`L = 1.772 \lt 2`$): five bus
+  prices within 3.9e-4 USD/MWh at rest (40 random starts within 4.0e-4);
+  line 4–5's *lower* limit charged at 44.52 USD/MWh with line 1–2's
   registers empty and reconstructed flow on 240 MW; +50 MW at step 1200
   with no reset walks all five prices to a fresh certified reference
-  within 2.6e-4 $/MWh.
-- **ieee14c** ($\alpha = 0.5625, \beta = 0.6875$, $L = 1.856 < 2$):
-  fourteen bus prices within 2.0e-3 $/MWh (40 random starts within
-  2.0e-3); the imposed 80 MW cap priced at 14.10 $/MWh on line 1–2's
+  within 2.6e-4 USD/MWh.
+- **ieee14c** ($`\alpha = 0.5625, \beta = 0.6875`$, $`L = 1.856 \lt 2`$):
+  fourteen bus prices within 2.0e-3 USD/MWh (40 random starts within
+  2.0e-3); the imposed 80 MW cap priced at 14.10 USD/MWh on line 1–2's
   upper side, every other register empty.
 
 The binding-side check is generic: the runner asserts that *exactly*
@@ -210,7 +214,7 @@ step-size bugs, and a `Q4.20` word under `dcflow5`'s line flows are each
 rejected with a concrete run from reset that breaks the contract. A `z3`
 timeout is reported as unknown and fails the check. `Q8.16` is also proved
 overflow-free for `lmp5` and `lmp14` (2-tick induction), so their shipped
-`Q9.15` word carries a spare range bit. `check_formal.py` also verifies the $100\,\$/\text{MWh}$
+`Q9.15` word carries a spare range bit. `check_formal.py` also verifies the 100 USD/MWh
 cap never binds on feasible optimal duals.
 
 ```sh
