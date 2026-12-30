@@ -771,6 +771,7 @@ def table_port(out):
             "the index is rounded down, not toward zero": (
                 "tci = (((g < 18'sd0) ? (g + 18'sd3) : g) >>> 2);", "tci = (g >>> 2);"),
             "the row is not checked": ("&& (thi < 18'sd5)", "&& (thi < 18'sd6)"),
+            "the memory does not start at zero": ("tj] = 18'sd0;", "tj] = 18'sd1;"),
             "rst clears nothing but lets a store land": ("tv && !rst)", "tv)")}
         for what, (old, new) in faults.items():
             assert v.count(old) == 1, what
@@ -2400,7 +2401,7 @@ def lookup_tables(out):
             new = str(int(now) + 1) if re.fullmatch(r"-?\d+", now) else now + " + 1"
             bugs.append((f"entry {i}", v[:m.start(1)] + new + v[m.end(1):]))
         bugs.append(("a clock writes it", v.replace(
-            "posedge clk) begin", f"posedge clk) begin\n    {table}[1] <= in_x;")))
+            "posedge clk) begin", f"posedge clk) begin\n    {table}[in_x] <= in_x;")))
         for what, bad in bugs:
             assert bad != v
             r = equiv.prove_emitter(d.name, bad, d)
@@ -2421,6 +2422,60 @@ def lookup_tables(out):
         r = equiv.prove_emitter(d.name, v.replace(old, new), d)
         assert r["status"] == "FAILED", (kind, old, r)
         tried += 1
+    # an index past the table, on a wire yosys exports as a slice of another:
+    # the proof may assume nothing of such a wire. The same slice, right, proves
+    for kind, table, wire, wide, past in (
+            ("exp", "elut", "[12:0] e_2i", 20, ("13'd4096 :", "13'd4097 :")),
+            ("log", "lscale", "[7:0] ln_2p", 12, ("8'd14", "8'd15"))):
+        d = design(kind, 16, 10)
+        v = sl.emit_verilog(d)
+        line = next(x for x in v.splitlines() if f"wire {wire} = " in x)
+        name, value = wire.split()[1], line.split(" = ", 1)[1]
+        for (old, new), status in ((("", ""), "proved"), (past, "FAILED")):
+            assert old in value, (wire, old)
+            r = equiv.prove_emitter(d.name, v.replace(line, (
+                f"  wire [{wide - 1}:0] wide = {value.replace(old, new)}\n"
+                f"  wire {wire} = wide[{wire[1:wire.index(':')]}:0];")), d)
+            assert r["status"] == status, (table, status, r)
+        tried += 1
+        # two names for one wire, and an index that is no more than an input
+        r = equiv.prove_emitter(d.name, v.replace(line, line.replace(name, "one") + (
+            f"\n  wire {wire} = one;")), d)
+        assert r["status"] == "proved", (table, r)
+        r = equiv.prove_emitter(d.name, v.replace(
+            line, f"  wire {wire} = in_x[{wire[1:wire.index(':')]}:0];"), d)
+        assert r["status"] == "FAILED", (table, r)
+        tried += 1
+    # a register on another edge is one step with the rest to yosys
+    d = design("sin", 16, 10)
+    r = equiv.prove_emitter(d.name, sl.emit_verilog(d).replace(
+        "always @(posedge clk)", "reg late;\n  always @(posedge in_x[0]) late <= rst;\n"
+        "  always @(posedge clk)"), d)
+    assert r["status"] == "FAILED" and "edge" in r["verdict"], r
+
+    # a scheduled build: the table between steps, and what a clock may assume
+    d = design("exp", 16, 10, expr="0.5 * y[t-1] + exp(x[t-1])")
+    p = schedule.plan(d, {"multipliers": 1, "dividers": 1})
+    v = sl.emit_scheduled(p)
+    r = equiv.prove_scheduled(d.name, v, p)
+    assert r["status"] == "proved" and r["tables"] == {"elut": 4097}, r
+    for old, new in (("    if (u_we)", "    if (rst) elut[ix] <= in_x;\n    if (u_we)"),
+                     ("13'd4096 :", "13'd4097 :"), ("elut[4096]=1024;", "elut[4096]=1025;")):
+        assert v.count(old) == 1, old
+        r = equiv.prove_scheduled(d.name, v.replace(old, new), p)
+        assert r["status"] == "FAILED", (new, r)
+        tried += 1
+    # the rows are compared in canonical forms: were a rule of theirs wrong,
+    # here x * 0.5 is x, no clock may take it for granted
+    right = schedule.Syms.mul
+    schedule.Syms.mul = lambda self, a, b: (
+        b if self.value(a) == 1 << 9 else a if self.value(b) == 1 << 9 else right(self, a, b))
+    try:
+        r = equiv.prove_scheduled(d.name, v, p)
+    finally:
+        schedule.Syms.mul = right
+    assert r["status"] == "FAILED" and "two forms" in r["verdict"], r
+    tried += 1
     print(f"lookup tables: sin, exp, full-range exp and log proved in "
           f"{len(formats)} formats, held to the reference on every Q4.8 word; "
           f"{tried} planted bugs fail the proof")

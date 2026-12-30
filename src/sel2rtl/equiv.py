@@ -30,6 +30,11 @@ the integer reference computes, and no clock writes it. Every index the op
 graph reads with is inside the table. And with one table on both sides,
 whatever it holds, the next states agree. A table read is thus proved for
 every word its argument can take, not sampled.
+
+What a question assumes narrows the states it speaks of, so an assumption
+is made only where it cannot hide a fault of the Verilog: it is proved by a
+question of its own, or it says something of a symbol that is free, whose
+definition is then a goal. Nothing is ever assumed of a wire.
 """
 from __future__ import annotations
 
@@ -144,9 +149,12 @@ class _Render:
     def _part(self, op, what: str, body: str, bits: int, fits=None) -> str:
         """A value on the way to op's own, cut where the emitter names a wire
         for it. `fits` says of a value what is true of this one: a goal, asked
-        of the definition, that the rest may then rely on. A cut value has no
-        other definition, and no goal rests on a cut made after it, so the
-        goals give each other in the order the values are made."""
+        of the definition here. Where the wire was cut to a free symbol the
+        rest may rely on it. That hides nothing: take the first wire along
+        the Verilog that broke it. All it reads kept to it, so its goal holds,
+        and makes it equal to a value that fits. Where the wire was not cut,
+        the same assumption would drop the very states in which the Verilog
+        is wrong, so it is not made."""
         e = self._def(body, bits)
         if fits:
             self.cut_goals.append(fits(e))
@@ -154,14 +162,15 @@ class _Render:
             made, e_ = self.cuts[id(op), what]
             self.cut_goals.append(f"(= {made} {e})")
             e = e_
-            if fits:
+            if fits and e_ != made:
                 self.facts.append(fits(e))
         return e
 
     def _read(self, op, what: str, table: str, i: str, bits: int) -> tuple:
         """The table's entry at an unsigned index of that many bits, and what
-        stands for the index, which is inside the table. The entry is then
-        between the table's least and greatest word."""
+        stands for the index, which is inside the table. An entry inside it
+        is between the table's least and greatest word: so say the table's
+        contents, which are a question of their own."""
         words, ab = self.tables[table]
         last = len(words) - 1
         i = self._part(op, what, i, bits,
@@ -366,8 +375,11 @@ def _cut(smt2: str, top: str, wires: dict, w: int) -> tuple[str, dict]:
     padding around one, and what reads it may rely on that padding. It is
     proved equal to its op just the same, and then the wire itself, not a
     free symbol, stands for the op: a multiplier it feeds is then the same
-    multiplier on both sides."""
-    cuts = {}
+    multiplier on both sides. Both halves of its pair are then the same
+    text, which is how _part knows that nothing may be assumed of it. So
+    it is with a wire that is an input or a register, which has no
+    definition to keep."""
+    cuts, done = {}, {}
     for key, wire in wires.items():
         # the names are the emitter's; the text may be another's, with a wire
         # of that name and another width, which is then no place to cut
@@ -375,7 +387,10 @@ def _cut(smt2: str, top: str, wires: dict, w: int) -> tuple[str, dict]:
         m = re.search(rf"\(define-fun \|{top}_n {wire}\| \(\(state "
                       rf"\|{top}_s\|\)\) (\(_ BitVec {bits}\)) "
                       rf"\(\|({top}#\d+)\| state\)\)", smt2)
-        if m is None:
+        if m and m[2] in done:               # a second name for one wire
+            cuts[key] = done[m[2]]
+            continue
+        if m is None or f"(define-fun |{m[2]}| " not in smt2:
             if f"(define-fun |{top}_n {wire}| ((state |{top}_s|)) (_ BitVec {bits}) " in smt2:
                 cuts[key] = (f"(|{top}_n {wire}| s)",) * 2
             continue
@@ -385,7 +400,7 @@ def _cut(smt2: str, top: str, wires: dict, w: int) -> tuple[str, dict]:
         smt2 = smt2.replace(
             head, f"(declare-fun |{sym}| (|{top}_s|) {sort})\n"
                   f"(define-fun |{sym}_def| ((state |{top}_s|)) {sort}")
-        cuts[key] = (f"(|{sym}_def| s)", f"(|{sym}| s)")
+        cuts[key] = done[sym] = (f"(|{sym}_def| s)", f"(|{sym}| s)")
     return smt2, cuts
 
 
@@ -400,6 +415,16 @@ def _z3_bin() -> str:
     raise RuntimeError("no z3 binary (pip install z3-solver provides one)")
 
 
+def _one_edge(verilog: str) -> bool:
+    """Every event the text waits for is the rising edge of clk. yosys's
+    transition relation has one step for all of them, whatever they are."""
+    text = re.sub(r"//[^\n]*|/\*.*?\*/", " ", verilog, flags=re.S)
+    events = ["".join(x.strip("()").split()) for x in
+              re.findall(r"@\s*(\([^)]*\)|\*|[\w.]+)", text)]
+    clocked = [x for x in events if x != "*"]
+    return bool(clocked) and all(x == "posedgeclk" for x in clocked)
+
+
 def prove_emitter(name: str, verilog: str, d) -> dict:
     """Prove next-state equality between the emitted Verilog (as yosys
     reads it) and the lowered op graph, for all register states and all
@@ -412,8 +437,7 @@ def prove_emitter(name: str, verilog: str, d) -> dict:
     # states per clock event, whichever edge is active), so the active
     # edge is held on the text: the emitter's contract is posedge clk
     # in every always block, and a negedge edit must not prove (F111)
-    edges = re.findall(r"always\s*@\s*\(\s*(\w+)\s+clk\s*\)", verilog)
-    if not edges or any(e != "posedge" for e in edges):
+    if not _one_edge(verilog):
         return {"name": name, "status": "FAILED",
                 "verdict": "clock edge: every always block must be "
                            "@(posedge clk); yosys's transition relation "
@@ -853,6 +877,54 @@ class _Clock:
             raise AssertionError(op)
         return f"(= {self.v(A, res)} {e})"
 
+    def owed(self, A, log) -> list[str]:
+        """The facts of `log` that are not the one definition of a value no
+        other fact defines: a sum, a constant, a product by 1.0. schedule.Syms
+        says they are true; here each is a claim about its operands."""
+        out = []
+        for op, args, res in log:
+            form = A.table[res]
+            if form == (("tget", args[1]) if op == "tfetch" else (op, *args)):
+                continue
+            if op == "mul" and form == (op, *args[::-1]):      # one product, two orders
+                out.append(f"(= {self.prod(A, args)} {self.prod(A, args[::-1])})")
+            else:
+                out.append(self.meaning(A, op, args, res))
+        return [x for x in out if x]
+
+    def prove_owed(self, A, owed: list[str]) -> str:
+        """Those claims, for every value of what is free in them: a sum is
+        written out in its terms, a product as the product. z3's word."""
+        w, out, seen = self.w, [], set()
+
+        def name(i) -> str:
+            v = self.v(A, i)
+            if v in seen or not v.startswith("v"):
+                return v
+            seen.add(v)
+            form = A.table[i]
+            if form[0] == "sum":
+                e = _bv(form[2], w)
+                for a, c in form[1]:
+                    e = f"(bvadd {e} (bvmul {_bv(c, w)} {name(a)}))"
+                out.append(f"(define-fun {v} () (_ BitVec {w}) {e})")
+            else:
+                out.append(f"(declare-const {v} (_ BitVec {w}))")
+            return v
+
+        for i in sorted({int(x) for f in owed for x in re.findall(r"\bv(\d+)\b", f)}):
+            name(i)
+        for a, b in sorted({x for f in owed for x in re.findall(r"\bp(\d+)_(\d+)\b", f)}):
+            x, y = (f"((_ sign_extend {w}) {name(int(i))})" for i in (a, b))
+            out.append(f"(define-fun p{a}_{b} () (_ BitVec {2 * w}) (bvmul {x} {y}))")
+        for i in range(0, len(owed), 200):
+            got = _answer(_z3("\n".join(out + [
+                "(assert (not (and true " + " ".join(owed[i:i + 200]) + ")))",
+                "(check-sat)"]), 60))
+            if got != "unsat":
+                return got
+        return "unsat"
+
     def made(self, A, s, n) -> list[str]:
         """What the edge makes that is not a value yet: products, table
         indices and quotient bits, each from the registers before it."""
@@ -972,8 +1044,16 @@ def prove_divider(w: int, f: int) -> str:
   (= ((_ extract {nb - 1} 1) nq2) ((_ extract {nb - 2} 0) nq)))))
 (check-sat)
 """
-    got = [_z3(q, 60)[-1] for q in (whole, regs)]
-    return "unsat" if got == ["unsat", "unsat"] else " / ".join(got)
+    # what the first bit starts from: the divisor is a magnitude, so it is in
+    # that range, and above the remainder 0
+    start = f"""(declare-const b (_ BitVec {w}))
+(define-fun den () (_ BitVec {w}) (ite (bvslt b {_bv(0, w)}) (bvneg b) b))
+(assert (not (and (bvule den {_bv(1 << (w - 1), w)})
+  (=> (distinct b {_bv(0, w)}) (bvult {_bv(0, w)} den)))))
+(check-sat)
+"""
+    got = [_z3(q, 60)[-1] for q in (whole, regs, start)]
+    return "unsat" if set(got) == {"unsat"} else " / ".join(got)
 
 
 def prove_root(w: int, f: int) -> str:
@@ -1015,8 +1095,19 @@ def prove_root(w: int, f: int) -> str:
   (= ((_ extract {2 * B - 1} 2) rn2) ((_ extract {2 * B - 3} 0) rn)))))
 (check-sat)
 """
-    got = [_z3(x, 60)[-1] for x in (whole, regs)]
-    return "unsat" if got == ["unsat", "unsat"] else " / ".join(got)
+    # and there is room: j bits in, q is under 2^j, from q = 0 at j = 0
+    one, j2 = _bv(1, k), f"(bvadd j {_bv(1, k)})"
+    room = f"""(declare-const j (_ BitVec {k}))
+(declare-const rn (_ BitVec {2 * B}))(declare-const rn2 (_ BitVec {2 * B}))
+(declare-const rq (_ BitVec {B}))(declare-const rq2 (_ BitVec {B}))
+(declare-const rr (_ BitVec {B + 1}))(declare-const rr2 (_ BitVec {B + 1}))
+(assert (and {eqs} (bvult j {_bv(B, k)}) (bvult {q} (bvshl {one} j))))
+(assert (not (and (= ((_ extract {B - 1} {B - 1}) rq) #b0)
+  (bvult {up('rq2', B)} (bvshl {one} {j2})))))
+(check-sat)
+"""
+    got = [_z3(x, 60)[-1] for x in (whole, regs, room)]
+    return "unsat" if set(got) == {"unsat"} else " / ".join(got)
 
 
 def prove_scheduled(name: str, verilog: str, p, jobs: int = 4) -> dict:
@@ -1030,8 +1121,7 @@ def prove_scheduled(name: str, verilog: str, p, jobs: int = 4) -> dict:
     to hold from start to done."""
     from sel2rtl import schedule
 
-    edges = re.findall(r"always\s*@\s*\(\s*(\w+)\s+clk\s*\)", verilog)
-    if not edges or any(e != "posedge" for e in edges):
+    if not _one_edge(verilog):
         return {"name": name, "status": "FAILED",
                 "verdict": "clock edge: every clocked block must be "
                            "@(posedge clk)"}
@@ -1071,6 +1161,10 @@ def prove_scheduled(name: str, verilog: str, p, jobs: int = 4) -> dict:
     d, w, f = p.d, p.d.width, p.d.frac
     A, q, hw = Logged(d), _Clock(p, name), _Step(model, name, p.ab)
     q.table = any(sl._has_exp(op) for _, op, _ in d.regs)
+    lost = [m for m in [*_tables(d), *(["tbl"] if p.table else [])] if m not in hw.reg]
+    if lost:
+        return {"name": name, "status": "FAILED", "verdict":
+                f"the Verilog has no memory {' or '.join(lost)}"}
     if q.table:
         q.names["elut"] = hw.sort[hw.reg["elut"][0]]
     rb, pb = sum(b for _, b in p.layout), max(1, (len(p.rows) - 1).bit_length())
@@ -1099,7 +1193,7 @@ def prove_scheduled(name: str, verilog: str, p, jobs: int = 4) -> dict:
     base_of = {n: _bv(sl._mask(sl._q(b, f), w), w) for n, _, b in d.regs}
     stopped, begun = control(False, 0, 0), control(True, 0, 0)
     run = [
-        ("reset", [("rst", "#b1")] + same, [], stopped + quiet + same + [
+        ("reset", [("rst", "#b1")] + same + tab, [], stopped + quiet + same + tab + [
             (wire[s], base_of[s[1]] if s[0] == "reg" else _bv(0, w))
             for s in held]),
         ("waiting", ready + same + stopped + [("start", "#b0")], [],
@@ -1109,12 +1203,14 @@ def prove_scheduled(name: str, verilog: str, p, jobs: int = 4) -> dict:
         ("first", ready + same + begun, [],
          control(R > 1, 1 % R, p.rows[0]) + quiet + kept + same)]
     q.sym("go", 1)
+    owed: dict = {}
     s = schedule.idle(p)
     for t, row in enumerate(p.rows):
         A.log = []
         n = schedule.clock(p, s, p.decode(row), A)
         facts = q.made(A, s, n) + [
             x for x in (q.meaning(A, *e) for e in A.log) if x]
+        owed.update(dict.fromkeys(q.owed(A, A.log)))
         # row t acts while pc already points at row t + 1
         ahead = lambda i: control(i < R, i % R, p.rows[i - 1])  # noqa: E731
         given = ready + ahead(t + 1) + q.state(A, s) + [("start", "go")]
@@ -1151,13 +1247,18 @@ def prove_scheduled(name: str, verilog: str, p, jobs: int = 4) -> dict:
 
     with ThreadPoolExecutor(jobs) as pool:
         answers = list(pool.map(ask, run))
+    if owed:
+        answers.append(("a value has two forms that differ", q.prove_owed(A, list(owed))))
     tables = _tables(d)
-    for mem, words in tables.items():
-        # every clock above keeps the table it is given; this is what the
-        # memory holds before the first of them
+    first = [(m, x, "an entry is not the reference's") for m, x in tables.items()]
+    if p.table:
+        first.append(("tbl", [0] * (1 << p.tbits()), "an entry does not start at zero"))
+    for mem, words, what in first:
+        # every clock above keeps the table it is given, or says what it
+        # stores; this is what the memory holds before the first of them
         at = f"(|{name}_m {mem}| s)"
         ab = int(re.match(r"\(Array \(_ BitVec (\d+)\)", hw.sort[hw.reg[mem][0]])[1])
-        answers.append((f"table {mem}: an entry is not the reference's", _answer(
+        answers.append((f"table {mem}: {what}", _answer(
             _z3("\n".join([model, f"(declare-const s |{name}_s|)",
                            f"(assert (|{name}_i| s))", "(assert (not (and "
                            + " ".join(_table_eqs(mem, words, at, ab, w))
