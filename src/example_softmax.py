@@ -8,8 +8,8 @@ Two builds carry the new primitives with the full battery (T4):
     SEL float check, AND the yosys/z3 next-state proof (bvsdiv
     truncates toward zero exactly as the emitted '/' does);
   - softmax.sel: a two-way softmax gate, exp(a)/(exp(a)+exp(b)) --
-    attention's inner arithmetic in one clock. The exp table is a
-    named equivalence gap beside the sine's, never a silent one.
+    attention's inner arithmetic in one clock. The same proof covers
+    it, exp table included.
 
 Refusals on the data, both tested: a score that leaves the exp
 table's domain upward drifts past the sidecar bound (exp(1) against
@@ -92,15 +92,13 @@ def main():
           f"(bound {srep['error_bound']})")
     fin.icarus("softmax2", "RTL OK")
 
-    # the exp table is a NAMED equivalence gap, like the sine's
+    # the proof covers the exp table: its entries, and where it is read
     d2 = sl.read_function((EX / "softmax.sel").read_text(), "gate",
                           ["a", "b"], {}, 16, 10, "softmax2")
     r2 = equiv.prove_emitter("softmax2", (OUT / "softmax2.v").read_text(),
                              d2)
-    if tools.proof(r2, "gap"):
-        assert "exp" in r2["why"], r2
-        print(f"softmax2: equivalence gap named, not silent: "
-              f"{r2['why'][:64]}...")
+    if tools.proof(r2, "proved"):
+        print(f"softmax2: proved: {r2['claim']}")
 
     # a score above the table's domain refuses on the data
     hot = dict(sdata)
@@ -125,9 +123,8 @@ def main():
                   f"elut[{idx}]={val + 1};")
 
     tools.closing("exp and '/' carry the full battery: reference, Icarus, SEL "
-          "float check on both; the divider is proved, the exp table is "
-          "a named gap; out-of-domain data refuses; planted bugs are "
-          "caught")
+          "float check on both; both are proved, the exp table "
+          "included; out-of-domain data refuses; planted bugs are caught")
 
 
 if __name__ == "__main__":

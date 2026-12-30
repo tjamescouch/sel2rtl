@@ -25,7 +25,7 @@ stack, closed-compiler boundary, refusal honesty, verification, and fixed-point 
 
 ## verification and falsifiability
 
-- hold every primitive and shipped build to five independent referees: `sel.Program` float64 drift bound, 3-way bit-exact agreement (Python integer reference == Icarus Verilog == `owaveform`, except block-RAM state tables which run Icarus), `yosys + z3` transition equivalence (or an explicit named LUT gap), `z3` inductive no-overflow (or named register refusal), and planted-bug falsifiability
+- hold every primitive and shipped build to five independent referees: `sel.Program` float64 drift bound, 3-way bit-exact agreement (Python integer reference == Icarus Verilog == `owaveform`, except block-RAM state tables which run Icarus), `yosys + z3` transition equivalence (or an explicit named gap), `z3` inductive no-overflow (or named register refusal), and planted-bug falsifiability
 - prove falsifiability for every primitive and prover pass by injecting a 1-LSB constant, LUT, reset, address, or `negedge clk` mutation and asserting verification fails (`tools.planted`)
 
 ## verilog and arithmetic rules

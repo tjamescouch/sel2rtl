@@ -2347,6 +2347,114 @@ def divisions(out):
           "not proved by name, and a box too small is left by a run from reset")
 
 
+def lookup_tables(out):
+    """A sine, exp or log table is inside the equivalence proof: what the
+    proof says of a table read is held to the integer reference on every word
+    of a small format, and no planted table bug is proved."""
+    rec = "f(x) = y\n  where y[t: 0..{n}] = {e}\n        y[0] = 0\n"
+    kinds = {"sin": "0.25 * y[t-1] + sin(x[t-1])",
+             "exp": "0.25 * y[t-1] + exp(x[t-1])",
+             "expf": "0.25 * y[t-1] + exp(x[t-1])",
+             "log": "0.25 * y[t-1] + log(x[t-1])"}
+
+    def design(kind, w, f, n=4, expr=None):
+        return sl.read_function(rec.format(n=n, e=expr or kinds[kind]), "f",
+                                ["x"], {}, w, f, f"tab_{kind}",
+                                full_exp=kind == "expf")
+    if tools.need("yosys", "lookup tables: the proofs") is None:
+        return
+    formats = [(12, 8), (16, 10), (18, 12)]
+    for kind in kinds:
+        for w, f in formats:
+            d = design(kind, w, f)
+            r = equiv.prove_emitter(d.name, sl.emit_verilog(d), d)
+            assert r["status"] == "proved" and r["tables"], (kind, w, f, r)
+
+    # the graph the proof reads and the integers a build is held to: every
+    # word of Q4.8, in Icarus
+    for kind in kinds:
+        lo = 1 if kind == "log" else -(1 << 11)
+        xs = [v / 256 for v in range(lo, 1 << 11)]
+        e = {"sin": "sin(x[t-1])", "log": "log(x[t-1])"}.get(kind, "exp(x[t-1])")
+        d = design(kind, 12, 8, len(xs), "0 * y[t-1] + " + e)
+        tr = sl.reference_run(d, {"x": xs}, len(xs))
+        (out / f"{d.name}.v").write_text(sl.emit_verilog(d))
+        (out / f"{d.name}_tb.v").write_text(
+            sl.emit_tb(d, tr, {"x": xs}, len(xs), 0))
+        tools.icarus(d.name, out)
+
+    # planted: an entry in each table, the index, the rounding, a late write
+    tried = 0
+    for kind, table in (("sin", "slut"), ("exp", "elut"), ("expf", "elut"),
+                        ("log", "llut"), ("log", "lscale")):
+        d = design(kind, 16, 10)
+        v = sl.emit_verilog(d)
+        words = equiv._tables(d)[table]
+        # the first entry, one inside and the last: no sample need read them
+        at = [len(words) // 3, len(words) - 1] + [0] * (min(words) != words[0])
+        bugs = []
+        for i in at:
+            m = re.search(rf"{table}\[{i}\] ?= ?(-?[\w']+);", v)
+            assert m, (table, i)
+            now = m[1]
+            new = str(int(now) + 1) if re.fullmatch(r"-?\d+", now) else now + " + 1"
+            bugs.append((f"entry {i}", v[:m.start(1)] + new + v[m.end(1):]))
+        bugs.append(("a clock writes it", v.replace(
+            "endmodule", f"  always @(posedge clk) {table}[1] <= in_x;\nendmodule")))
+        for what, bad in bugs:
+            assert bad != v
+            r = equiv.prove_emitter(d.name, bad, d)
+            assert r["status"] == "FAILED" and table in r["verdict"], (table, what, r)
+            tried += 1
+    # and in how a table is read, each at an edge a run could miss
+    for kind, old, new in (
+            ("sin", "a[29:20]", "a[28:19]"),
+            ("exp", "EXPH = 64'sd524288", "EXPH = 64'sd524287"),
+            ("exp", "s < 0) ? 13'd0", "s < 0) ? 13'd1"),
+            ("expf", "{16{1'b0}}, 1'b1}", "{16{1'b0}}, 1'b0}"),
+            ("expf", ">= 64'sd16) ? 16'sd0", ">= 64'sd16) ? 16'sd1"),
+            ("log", "[14] ? 8'd14", "[14] ? 8'd13"),
+            ("log", "<= 16'sd0) ? 16'sd0", "<= 16'sd0) ? 16'sd1")):
+        d = design(kind, 16, 10)
+        v = sl.emit_verilog(d)
+        assert v.count(old) == 1, (kind, old)
+        r = equiv.prove_emitter(d.name, v.replace(old, new), d)
+        assert r["status"] == "FAILED", (kind, old, r)
+        tried += 1
+    print(f"lookup tables: sin, exp, full-range exp and log proved in "
+          f"{len(formats)} formats, held to the reference on every Q4.8 word; "
+          f"{tried} planted bugs fail the proof")
+
+    # a solver that gives up has not said yes, and has not said no
+    d = design("sin", 12, 8)
+    d.enable = True
+    v = sl.emit_verilog(d)
+    honest = equiv._z3
+    for n in range(3):                  # the enable, next-state, reset question
+        asked = []
+
+        def slow(text, seconds=300):
+            for i, sign in enumerate((f"(not (|{d.name}_n en| s))",
+                                      f"(and (not (|{d.name}_n rst| s)) (|{d.name}_n en| s))",
+                                      f"(assert (|{d.name}_n rst| s))")):
+                if sign in text:
+                    asked.append(i)
+                    if i == n:
+                        return ["timeout"]
+            return honest(text, seconds)
+        equiv._z3 = slow
+        try:
+            r = equiv.prove_emitter(d.name, v, d)
+        finally:
+            equiv._z3 = honest
+        assert n in asked and r["status"] == "unknown", (n, r)
+        assert "timeout" in r["verdict"], r
+    assert equiv._answer(["(error \"line 3: unknown constant\")", "unsat"]) != "unsat"
+    assert equiv._answer([]) not in ("sat", "unsat")
+    print("a question z3 gives up on is 'unknown', whichever it is; an error "
+          "line is never an answer")
+
+
 def random_streams(out):
     """rng, rngstep, rngunit: each build is held to SEL's own stream, exactly.
     The output adds draws up and starts over, so nothing here rounds."""
@@ -2698,6 +2806,7 @@ def main():
         trace_files(out)
         divisions(out)
         assumed_ranges(out)
+        lookup_tables(out)
     print("\nthe compiler's rules hold on programs no example ships")
 
 

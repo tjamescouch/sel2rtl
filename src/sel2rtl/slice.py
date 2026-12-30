@@ -4572,7 +4572,8 @@ def _lane(values, w: int):
 def emit_verilog(d: Design, cuts: dict | None = None) -> str:
     """The design as Verilog. cuts, if given, is filled with id(op) -> wire
     name where the prover does well to stop: at every square root, every
-    narrow wire, and every sum of a select's branches emitted as an OR."""
+    narrow wire, every sum of a select's branches emitted as an OR, and every
+    table read, there with (id(op), part) -> wire for what leads to it too."""
     w, f = d.width, d.frac
     ew = 2 * w + 32
     use_sin = any(_has_sin(op) for _, op, _ in d.regs)
@@ -4778,6 +4779,8 @@ def emit_verilog(d: Design, cuts: dict | None = None) -> str:
             lines.append(f"  wire signed [{2 * w - 1}:0] {n} = {a} * {b};")
             lines.append(f"  wire signed [{2 * w - 1}:0] {n}r = {n} + {2 * w}'sd{1 << (f - 1)};")
             lines.append(f"  wire signed [{w - 1}:0] {n}s = {n}r >>> {f};")
+            if cuts is not None:
+                cuts[id(op), "p"] = n
             return f"{n}s"
         if op.kind == "sin":
             x = ev(op.a)
@@ -4787,6 +4790,9 @@ def emit_verilog(d: Design, cuts: dict | None = None) -> str:
                          f"{f + 9}'sd{K};")
             lines.append(f"  wire [9:0] {n}i = {n}a[{2 * f + 9}:{2 * f}];")
             lines.append(f"  wire signed [{w - 1}:0] {n} = slut[{n}i];")
+            if cuts is not None:
+                cuts[id(op)] = n
+                cuts[id(op), "i"] = f"{n}i"
             return n
         if op.kind == "exp":
             x = ev(op.a)
@@ -4800,6 +4806,9 @@ def emit_verilog(d: Design, cuts: dict | None = None) -> str:
                          f"({n}s < 0) ? {EXPB}'d0 : (({n}s > {EXPN}) ? "
                          f"{EXPB}'d{EXPN} : {n}s[{EXPB - 1}:0]);")
             lines.append(f"  wire signed [{w - 1}:0] {n} = elut[{n}i];")
+            if cuts is not None:
+                cuts[id(op)] = n
+                cuts[id(op), "i"] = f"{n}i"
             return n
         if op.kind == "expf":
             x = ev(op.a)
@@ -4839,6 +4848,10 @@ def emit_verilog(d: Design, cuts: dict | None = None) -> str:
                 f"  wire signed [{w - 1}:0] {n} = ({n}k == {ew}'sd0) ? {n}b : "
                 f"(({n}k > {ew}'sd0) ? (({n}k >= {ew}'sd{w - 1}) ? {lit(max_exp)} : {n}pos) : "
                 f"(({n}nk >= {ew}'sd{w}) ? {w}'sd0 : {n}neg));")
+            if cuts is not None:
+                cuts[id(op)] = n
+                for part in ("k", "i"):
+                    cuts[id(op), part] = n + part
             return n
         if op.kind == "log":
             a = ev(op.a)
@@ -4856,6 +4869,10 @@ def emit_verilog(d: Design, cuts: dict | None = None) -> str:
             lines.append(f"  wire [{LOGB - 1}:0] {n}i = {n}sh[{LOGB - 1}:0];")
             lines.append(f"  wire signed [{w - 1}:0] {n}raw = lscale[{n}p] + llut[{n}i];")
             lines.append(f"  wire signed [{w - 1}:0] {n} = ({n}a <= {w}'sd0) ? {w}'sd0 : {n}raw;")
+            if cuts is not None:
+                cuts[id(op)] = n
+                for part in ("p", "i"):
+                    cuts[id(op), part] = n + part
             return n
         if op.kind == "div":
             a, b = ev(op.a), ev(op.b)
@@ -4866,6 +4883,8 @@ def emit_verilog(d: Design, cuts: dict | None = None) -> str:
             lines.append(f"  wire signed [{w + f - 1}:0] {n}q = "
                          f"({b} == {w}'sd0) ? {w + f}'sd0 : {n}n / {b};")
             lines.append(f"  wire signed [{w - 1}:0] {n} = {n}q[{w - 1}:0];")
+            if cuts is not None:
+                cuts[id(op), "q"] = f"{n}q"
             return n
         if op.kind == "sqrt":
             a = ev(op.a)

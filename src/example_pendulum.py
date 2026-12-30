@@ -138,11 +138,10 @@ def main():
     print("sine: the 1024-entry table is the reference's on every Q6.10 word; "
           f"within {srep['max_error_vs_sel']:.2g} of sin")
 
-    # the two proofs say by name why they do not apply here
+    # the Verilog is proved, sine table included; no overflow is not, by name
     r = equiv.prove_emitter("pend", (OUT / "pend.v").read_text(), d)
-    if tools.proof(r, "gap"):
-        assert "sin" in r["why"], r
-        print("pend: the sine table is the equivalence proof's named gap")
+    if tools.proof(r, "proved"):
+        print(f"pend: proved: {r['claim']}")
     r = formal.prove(EX / "pend.sel", sc, rep["solved_constants"])
     # not proved, and not refuted either: whether z3 decides the candidate
     # boxes in time varies, that the intervals never close does not

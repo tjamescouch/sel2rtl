@@ -62,9 +62,7 @@ def scheduled(sc, data, fin):
     assert v == sl.emit_scheduled(p)
     r = equiv.prove_scheduled(name, v, p)
     if tools.proof(r, "proved"):
-        assert "exp table" in r["gap"], r
         print(f"attn4_s: proved, {r['questions']} questions: {r['claim']}")
-        print(f"attn4_s: named gap: {r['gap']}")
 
     # ------------------------------ faults in the rows: no solver needed
     def row(i, **new):
@@ -126,9 +124,12 @@ def scheduled(sc, data, fin):
             print(f"planted in the Verilog: {what}: {r['verdict'][:60]}")
     tools.planted(name, OUT, "if (u_cm) begin", "if (u_cm | u_oe) begin")
     tools.planted(name, OUT, "(a0 + t0)", "a0")
-    elut = sl._exp_lut(10)               # the named gap: simulation sees it
-    tools.planted(name, OUT, f"elut[{sl.EXPN}]={elut[sl.EXPN]};",
-                  f"elut[{sl.EXPN}]={elut[sl.EXPN] + 1};")
+    one = sl._exp_lut(10)[sl.EXPN]       # a table entry: both see it
+    old, new = f"elut[{sl.EXPN}]={one};", f"elut[{sl.EXPN}]={one + 1};"
+    tools.planted(name, OUT, old, new)
+    r = equiv.prove_scheduled(name, v.replace(old, new, 1), p)
+    if tools.proof(r, "FAILED"):
+        print(f"planted in the Verilog: an exp entry: {r['verdict'][:60]}")
 
 
 def main():
@@ -236,7 +237,7 @@ def main():
     tools.planted("mhattn4", OUT, f"elut[{sl.EXPN}]={elut12[sl.EXPN]};",
                   f"elut[{sl.EXPN}]={elut12[sl.EXPN] + 1};")
 
-    # --------------------- gaps and refusals of the proofs, by name
+    # --------------------- what is proved, and what refuses by name
     for bname, sfile, sc_d, fn_n, w_, f_ in [
         ("attn4", "attn4.sel", sc, "gate", 16, 10),
         ("mhattn4", "mhattn4.sel", mh_sc, "mhattn", 20, 12),
@@ -244,16 +245,14 @@ def main():
         dm = sl.read_map_function((EX / sfile).read_text(), fn_n,
                                   sc_d["map"], sc_d["constants"], w_, f_, bname)
         r = equiv.prove_emitter(bname, (OUT / f"{bname}.v").read_text(), dm)
-        if tools.proof(r, "gap"):
-            assert "exp" in r["why"], r
-            print(f"{bname}: equivalence gap named, not silent: "
-                  f"{r['why'][:58]}...")
+        if tools.proof(r, "proved"):
+            print(f"{bname}: proved: {r['claim']}")
         rf = formal.prove(EX / sfile, sc_d, dict(sc_d["constants"]))
         assert rf["status"] == "unprovable" and "division" in rf["why"], rf
         print(f"{bname}: no-overflow refuses by name: {rf['why'][:58]}...")
 
     tools.closing("single-head and multi-head pre-norm attention compile from "
-                  "source and SEL referees every clock; refusals, gaps and "
+                  "source and SEL referees every clock; refusals and "
                   "planted-bug catches are all named")
 
 

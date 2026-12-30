@@ -129,9 +129,10 @@ induction over its quotient bits, the result is the truncated quotient. The squa
 root unit gets the same treatment when there is one. Every
 question also checks that its assumptions can hold together.
 
-Not covered by the proof: what the exp table contains (the proof takes the table as
-given and checks where it is read; simulation checks the contents), and inputs that
-change between `start` and `done`.
+What the exp table contains is a question of its own: every entry is the integer
+reference's when the first clock begins, and no clock writes it.
+
+Not covered by the proof: inputs that change between `start` and `done`.
 
 `src/example_map.py` plants faults in the assignment and in the Verilog, among them
 another operand address, a read one clock too early, a dropped term, and a register

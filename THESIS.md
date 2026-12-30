@@ -48,7 +48,7 @@ slice with a sidecar and nothing else.
   one-LSB bugs caught; out-of-domain scores and zero-crossing
   divisors refuse on the data. The divider is PROVED by the
   yosys/z3 equivalence (bvsdiv truncates the same way, 17 builds);
-  the exp table is a NAMED gap beside the sine's. No-overflow
+  since 2026-12-29 so is the exp table, beside the sine's. No-overflow
   refuses division by name; exp propagates its table's range.
   ratio runs at 8.2 MHz and softmax2 (the two-way gate
   exp(a)/(exp(a)+exp(b))) at 17.2 MHz on the 25F -- the honest
@@ -67,8 +67,8 @@ slice with a sidecar and nothing else.
   layer norm, relu MLP and readout with no model-specific code in
   slice. At Q7.13, on the 200 sequences block4 is judged on with the
   weights trained for it: 0.0010 from SEL and 0.0071 from block4,
-  bound 0.02 for both. Icarus and owaveform are bit-exact; the exp
-  table is the named equivalence gap. example_block_sel.py. The
+  bound 0.02 for both. Icarus and owaveform are bit-exact; the
+  equivalence proof covers the exp table. example_block_sel.py. The
   unrolled build has 1056 multiply or table sites, so it is not for
   the board; a scheduled build (`block4_s`) uses the square root unit
   and fits on the board (see T6 below).
@@ -153,8 +153,8 @@ subset of them.
 
 - [ ] Integer reference, Icarus, and SEL float check on every build.
 - [ ] yosys + z3 next-state equivalence on every build, or a named
-  gap. Today: the sine-table build is the one named gap. exp and the
-  divider must not become silent second and third gaps.
+  gap. Today no build is a gap: the sine, exp and log tables are
+  proved entry by entry, and at every index they are read with.
 - [ ] No-overflow: proved, or refused by register with the reason.
 - [ ] A planted one-LSB bug in each new primitive is caught. No
   planted bug, no credit for the check.
@@ -200,8 +200,8 @@ one.
   decoding. `"schedule": {"multipliers": 2, "dividers": 2}` in the
   sidecar builds the untouched attn4.sel on two multiplier blocks in
   397 clocks a step. Same integers as the one-clock build in Icarus
-  and owaveform; equivalence proved clock by clock, except the exp
-  table's contents, a named gap; placed on the 25F at 65.8 MHz.
+  and owaveform; equivalence proved clock by clock, the exp
+  table's contents included; placed on the 25F at 65.8 MHz.
   docs/schedules.md, example_map.py.
   The transformer block was the test of that design: block4.sel on a
   schedule needed a square root unit and no other scheduler change.
