@@ -9,11 +9,11 @@ command-line driver and URL-fragment waveform linker for drafting sidecars, comp
 
 ## capabilities
 
-- `sel2rtl init`: inspect a `.sel` recurrence and sample stream file, solve bound scalar/array selections once, binary-search Q-formats within `--width` (default 18 bits) for the finest fraction whose no-overflow proof closes (or leave 1 spare bit when unprovable), and write a draft JSON sidecar [partial: does not draft `"schedule"`, `"pipeline"`, `"interleave"`, `"map"`, or `"eval"` sidecars, composite return expressions, or function-space unknowns]
+- `sel2rtl init`: inspect a `.sel` recurrence and sample stream file, solve bound scalar/array selections once, choose within `--width` (4 to 64 bits, default 18) the finest fraction whose no-overflow proof closes (or leave 1 spare bit when none does), set `max_error` to twice the measured error, and write a draft JSON sidecar [partial: tries only the six finest that hold the data; does not draft `"schedule"`, `"pipeline"`, `"interleave"`, `"map"`, or `"eval"` sidecars, composite return expressions, or function-space unknowns]
 - `sel2rtl build`: compile `.sel` + sidecar via [slice](slice.md), simulate in Icarus Verilog when present, run [formal](formal.md) and [equiv](equiv.md) proofs under `--prove`, and print a client-side `#src=` `owaveform` URL under `--link`
 - `sel2rtl golden`: compile a `.sel` program as the integer golden reference, write `<name>_golden_tb.v` and `$readmemh` `.hex` vectors, and simulate external hand-written Verilog (`--dut`, `--top`) checking outputs within `--tolerance` LSB and `--latency` clocks [partial: rejects scheduled sidecars and baked function-space witnesses]
 - pack Verilog and testbench text with UTF-16 `lz-string` URI compression into a `#src=` fragment for hosted `owaveform`, refusing URLs over 200,000 characters
-- enforce honest external-tool accounting: record absent local tools (`iverilog`, `vvp`, `yosys`) as `not checked`, abort immediately when `CI` or `SEL2RTL_REQUIRE_TOOLS` is set, and exit `3` under `--strict` whenever any requested check did not pass or prove
+- enforce honest external-tool accounting: record absent local tools (`iverilog`, `vvp`, `yosys`) as `not checked`, abort immediately when `CI` or `SEL2RTL_REQUIRE_TOOLS` is set [not-implemented: the command looks tools up itself and records `not checked` there too], and exit `3` under `--strict` whenever any requested check did not pass or prove
 
 ## interfaces
 
@@ -29,5 +29,5 @@ depends on:
 
 ## invariants
 
-- exit status is `0` on build/golden pass, `1` on compilation refusal or check failure, and `3` under `--strict` when any requested simulation or proof is `not checked`, `not proved`, `gap`, or `unknown`
+- exit status is `0` on build/golden pass, `1` on compilation refusal or check failure, and `3` under `--strict` when any requested simulation or proof is `not checked` (which includes an equivalence `gap`), `not proved`, `refused`, or `unknown`
 - `--link` encodes all Verilog sources strictly after `#src=` in the client-side URL fragment with zero server upload
