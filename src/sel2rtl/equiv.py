@@ -369,11 +369,14 @@ def _cut(smt2: str, top: str, wires: dict, w: int) -> tuple[str, dict]:
     multiplier on both sides."""
     cuts = {}
     for key, wire in wires.items():
+        # the names are the emitter's; the text may be another's, with a wire
+        # of that name and another width, which is then no place to cut
+        wire, bits = wire if isinstance(wire, tuple) else (wire, w)
         m = re.search(rf"\(define-fun \|{top}_n {wire}\| \(\(state "
-                      rf"\|{top}_s\|\)\) (\(_ BitVec \d+\)) "
+                      rf"\|{top}_s\|\)\) (\(_ BitVec {bits}\)) "
                       rf"\(\|({top}#\d+)\| state\)\)", smt2)
         if m is None:
-            if f"(define-fun |{top}_n {wire}| ((state |{top}_s|)) (_ BitVec {w}) " in smt2:
+            if f"(define-fun |{top}_n {wire}| ((state |{top}_s|)) (_ BitVec {bits}) " in smt2:
                 cuts[key] = (f"(|{top}_n {wire}| s)",) * 2
             continue
         sort, sym = m.groups()
