@@ -5731,6 +5731,12 @@ def _listed_registers(src: str, fn_name, regs: set):
     return None
 
 
+def _worse(err: float, e: float) -> float:
+    """The larger error. One that is not a number stays, so the bound refuses
+    it: `max(0.0, nan)` is 0.0, which would read as agreement."""
+    return math.nan if err != err or e != e else max(err, e)
+
+
 def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
           data: dict) -> dict:
     """Compile one example. Returns the report dict."""
@@ -5860,6 +5866,7 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
     steps = (len(next(iter(stream_vals.values()))) if stream_vals
              else int(sidecar.get("steps", 1)))
 
+    texts = {}                  # what a build that stands leaves in out_dir
     latency = None
     il_info = None
     own_regs = [n for n, _, _ in d.regs]
@@ -5867,6 +5874,11 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
         for how in ("interleave", "pipeline"):
             if how in sidecar:
                 raise Refuse(f"{how} does not yet carry a random stream (rngstep)")
+    if f < 1 and any(_has_kind(op, k) for _, op, _ in d.regs
+                     for k in ("mul", "rnghi", "sin", "exp", "expf", "log")):
+        raise Refuse(f"Q{w - f}.{f} has no fraction bits, and '{name}' has an "
+                     "operation that rounds to the last of them; give the "
+                     "format a fraction of 1 or more")
     if "interleave" in sidecar:
         if "pipeline" in sidecar:
             raise Refuse("pipeline and interleave cannot be combined: "
@@ -5887,10 +5899,13 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
                   .split(",")]
         src = render_retimed_sel(d, sidecar["function"], params, steps,
                                  sidecar["float_check"]["register"])
-        (out_dir / f"{name}_retimed.sel").write_text(src)
+        texts[f"{name}_retimed.sel"] = src
 
     d.enable = _wants_enable(sidecar)
     lim = 1 << (w - 1)
+
+    def fits(x) -> bool:
+        return math.isfinite(x) and abs(_q(x, f)) < lim
 
     def _flat(v):
         if isinstance(v, (list, tuple)):
@@ -5901,11 +5916,11 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
 
     for cname, cv in d.consts.items():
         for x in _flat(cv):
-            if not (abs(_q(x, f)) < lim):
+            if not fits(x):
                 raise Refuse(f"constant '{cname}' = {x} does not fit "
                              f"Q{w - f}.{f}; refusing the build")
     for rname, _, b in d.regs:
-        if not (abs(_q(b, f)) < lim):
+        if not fits(b):
             raise Refuse(f"the base case of '{rname}' = {b} does not fit "
                          f"Q{w - f}.{f}; refusing the build")
 
@@ -5917,7 +5932,7 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
             return
         seen.add(id(op))
         if op.kind == "const":
-            if not (abs(_q(op.a, f)) < lim):
+            if not fits(op.a):
                 raise Refuse(f"the constant {op.a} in the equations does "
                              f"not fit Q{w - f}.{f}; refusing the build")
             if op.a != 0 and _q(op.a, f) == 0:
@@ -5930,7 +5945,7 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
                              f"in Q{w - f}.{f} reaches only entry {reach}; "
                              "refusing the build")
             for x in op.b:
-                if not (abs(_q(x, f)) < lim):
+                if not fits(x):
                     raise Refuse(f"the table entry {x} does not fit "
                                  f"Q{w - f}.{f}; refusing the build")
                 if x != 0 and _q(x, f) == 0:
@@ -5977,8 +5992,9 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
         print(f"note: {name}: {sorted(below_lsb)} round(s) to zero in "
               f"Q{w - f}.{f}; the float checks judge the result")
     for sname, vals in stream_vals.items():
-        worst = max(abs(float(v)) for v in vals)
-        if not (abs(_q(worst, f)) < lim):
+        worst = max((abs(float(v)) for v in vals),
+                    key=lambda v: math.inf if v != v else v)
+        if not fits(worst):
             raise Refuse(f"stream '{sname}' reaches {worst}, which does "
                          f"not fit Q{w - f}.{f}; refusing the build")
 
@@ -6022,9 +6038,7 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
                          f"the float run of the same graph (bound {bound}); "
                          "refusing the build")
 
-    out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / f"{name}.v").write_text(
-        emit_scheduled(sched) if sched else emit_verilog(d))
+    texts[f"{name}.v"] = emit_scheduled(sched) if sched else emit_verilog(d)
     if sched and sched.table:
         on_ports = {n: v for n, v in trace.items() if sched.entry(n) is None}
         kept = [trace[n][-1] for n, _, _ in d.regs
@@ -6033,7 +6047,14 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
     else:
         bench = emit_tb(d, trace, stream_vals, steps,
                         sched.clocks if sched else 0)
-    (out_dir / f"{name}_tb.v").write_text(bench)
+    texts[f"{name}_tb.v"] = bench
+
+    def _write():
+        """Only once SEL's own answer has been met: a refusal leaves nothing."""
+        out_dir.mkdir(parents=True, exist_ok=True)
+        for fname, text in texts.items():
+            (out_dir / fname).write_text(text)
+
     shared = {"schedule": sched.report()} if sched else {}
     shared.update(_series_report(d, sched is not None))
     bits = set() if sched else one_bit_registers(d)
@@ -6104,7 +6125,7 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
             flat = fv.ravel()
             for k, (rname, _, _) in enumerate(d.regs):
                 got = trace[rname][t] / (1 << f)
-                err = max(err, abs(got - float(flat[k])))
+                err = _worse(err, abs(got - float(flat[k])))
         if not (err <= bound):
             raise Refuse(f"'{name}' drifts {err:.3g} from SEL's own answer "
                          f"(bound {bound}); refusing the build")
@@ -6121,6 +6142,7 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
                   "constants_below_lsb": sorted(below_lsb),
                   "solved_constants": solved, "traces": f"{name}_traces.npz",
                   **shared}
+        _write()
         write_traces(out_dir, d, trace, fl, report, include_initial=False)
         (out_dir / f"{name}_report.json").write_text(
             json.dumps(report, indent=1))
@@ -6192,7 +6214,7 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
                              f"but hardware lowered {len(d.regs)} register(s)")
             for k_ix, (rname, _, _) in enumerate(d.regs):
                 got = trace[rname][t] / (1 << f)
-                err = max(err, abs(got - float(fv[k_ix])))
+                err = _worse(err, abs(got - float(fv[k_ix])))
         if not (err <= bound):
             raise Refuse(f"'{name}' drifts {err:.3g} from SEL's own answer "
                          f"(bound {bound}); refusing the build")
@@ -6209,6 +6231,7 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
                   "constants_below_lsb": sorted(below_lsb),
                   "solved_constants": solved, "traces": f"{name}_traces.npz",
                   **shared}
+        _write()
         write_traces(out_dir, d, trace, fl, report, include_initial=False)
         (out_dir / f"{name}_report.json").write_text(
             json.dumps(report, indent=1))
@@ -6288,7 +6311,7 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
             m = _compared(fv, got)
             e = float(np.max(np.abs(got[:m] - fv[1:m + 1])))
             il_errs.append(e)
-            err = max(err, e)
+            err = _worse(err, e)
         il_info["max_error_vs_sel_per_phase"] = il_errs
     blocks = (-(-w // 18)) ** 2
     report = {"name": name, "mode": "post-training" if "solve" in sidecar
@@ -6328,6 +6351,7 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
         raise Refuse(f"the RTL's '{reg0}' drifts {err:.3g} from SEL's own "
                      f"answer (bound {bound}); refusing the build")
     report["traces"] = f"{name}_traces.npz"
+    _write()
     write_traces(out_dir, d, trace, fl, report, include_initial=True,
                  own=own_regs)
     (out_dir / f"{name}_report.json").write_text(json.dumps(report, indent=1))

@@ -25,8 +25,13 @@ sys.path.insert(0, str(HERE))
 from sel2rtl import cli, tools  # noqa: E402
 
 
-def run(*args, path=None):
-    env = dict(os.environ)
+WANTS_TOOLS = ("CI", "SEL2RTL_REQUIRE_TOOLS", "SEL2RTL_REQUIRE_ICARUS")
+
+
+def run(*args, path=None, **more):
+    """The command as a reader's shell runs it, wherever this is running."""
+    env = {k: v for k, v in os.environ.items() if k not in WANTS_TOOLS}
+    env.update(more)
     env["PYTHONPATH"] = os.pathsep.join(
         [str(HERE)] + [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p])
     if path is not None:
@@ -322,6 +327,27 @@ def main():
                          "--strict", path=str(empty))
         assert code == 3 and "simulation did not pass" in text, text
         print("without Icarus: 'not simulated', exit 0; exit 3 under --strict")
+
+        # where every tool is asked for, a missing one stops the command
+        some = td / "some"                  # simulators there, yosys not
+        some.mkdir()
+        for t in ("iverilog", "vvp"):
+            (some / t).write_text("#!/bin/sh\n")
+            (some / t).chmod(0o755)
+        build_ = ("build", FIRST / "lowpass.sel", "--out", td / "o3b")
+        gold = ("golden", FIRST / "lowpass.sel", "--dut", out / "lowpass.v",
+                "--top", "lowpass", "--out", td / "o3b")
+        for cmd, where, lost in ((build_, empty, "iverilog, vvp"),
+                                 (gold, empty, "iverilog, vvp"),
+                                 ((*build_, "--prove"), some, "yosys")):
+            for env in ({"CI": "true"}, {"SEL2RTL_REQUIRE_TOOLS": "1"}):
+                code, text = run(*cmd, path=str(where), **env)
+                assert code == 1 and f"ERROR: {lost} not installed" in text, text
+                assert not (td / "o3b").exists()
+        code, text = run(*build_, path=str(empty), CI="false")
+        assert code == 0 and "was not simulated" in text, text
+        print("without a tool, under CI or SEL2RTL_REQUIRE_TOOLS: exit 1, "
+              "before anything is compiled")
 
         # a refusal is exit 1, by name, and writes no Verilog
         side = json.loads((FIRST / "lowpass.json").read_text())

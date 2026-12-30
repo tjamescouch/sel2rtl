@@ -1,7 +1,7 @@
 """fmax: place-and-route every slice build and hold its clock rate.
 
     python3 sel2rtl/src/example_fmax.py            # measure + hold floors
-    python3 sel2rtl/src/example_fmax.py --quick    # one seed, no floors
+    python3 sel2rtl/src/example_fmax.py --quick    # one seed, nothing held
     python3 sel2rtl/src/example_fmax.py --group G  # one of GROUPS: CI's split
 
 slice emits one combinational step per clock, so a build's clock rate
@@ -27,7 +27,8 @@ The grid price builds are also placed without multiplier blocks (synth_ecp5
 Each build's floor is committed below, set 15-35% under the median
 measured on 2026-12-18 (observed seed-to-seed spread: 1-4 MHz on most
 builds, ~15% of the figure on the smallest); CI fails when the median
-drops below the floor. Results land in the build's
+drops below the floor. CELLS holds the area the same way: a build that
+takes more blocks, logic cells or flip-flops than its ceiling fails. Results land in the build's
 out/<name>_report.json under "fpga", which docs/slice_survey.md reads
 for its clock-rate and multiplier columns.
 """
@@ -91,6 +92,27 @@ FLOORS = {
 # 0.11.1: 27.82, 14.44 and 13.90.
 LOGIC_FLOORS = {"dispatch14": 21, "lmp5": 11.5, "lmp14": 11.5}
 
+# (MULT18X18D, DP16KD, logic cells, flip-flops) each build takes, inside the
+# harness, as CI counted them on 2026-12-29. Neither the part nor the seed
+# moves them. A block more is a failure; cells and flip-flops may grow by
+# SPARE, which is room for another yosys, not for another design.
+CELLS = {
+    "fir8": (8, 0, 465, 146), "ss2": (8, 0, 444, 74),
+    "lms4": (40, 0, 1345, 218), "gd_learner": (20, 0, 637, 122),
+    "kelly": (8, 0, 282, 50), "ewma": (2, 0, 123, 50),
+    "bhedge": (10, 0, 302, 74), "bhedge18": (3, 0, 125, 56),
+    "bhedge_p": (10, 0, 329, 170), "lms4_p": (40, 0, 1399, 458),
+    "fir8_p": (8, 0, 500, 274), "bhedge_i2": (10, 0, 310, 170),
+    "bhedge_i4": (10, 0, 331, 266), "ratio": (0, 0, 2490, 50),
+    "softmax2": (0, 0, 2224, 50), "pll_loop": (8, 0, 1173, 74),
+    "attn4_s": (2, 13, 1321, 1111), "block4_s": (6, 20, 1593, 923),
+    "dcflow5": (36, 0, 1667, 266), "dispatch14": (6, 0, 806, 50),
+    "lmp5": (38, 0, 3377, 146), "lmp14": (30, 0, 2462, 98),
+}
+LOGIC_CELLS = {"dispatch14": (0, 0, 2171, 50), "lmp5": (0, 0, 12285, 146),
+               "lmp14": (0, 0, 7561, 98)}
+SPARE = 0.10
+
 # CI places these on separate machines: (BUILDS names, LOGIC_FLOORS names),
 # about equal in work. A retimed build sits with its original, which it is
 # compared with.
@@ -105,6 +127,7 @@ GROUPS = {
 }
 assert sorted(b for g, _ in GROUPS.values() for b in g) == sorted(BUILDS)
 assert sorted(b for _, g in GROUPS.values() for b in g) == sorted(LOGIC_FLOORS)
+assert sorted(CELLS) == sorted(BUILDS) and sorted(LOGIC_CELLS) == sorted(LOGIC_FLOORS)
 assert all((r in g) == (o in g) for g, _ in GROUPS.values()
            for r, o in RETIMED.items())
 
@@ -171,6 +194,16 @@ def _util(log: str) -> dict:
         if m:
             u[cell] = (int(m.group(1)), int(m.group(2)))
     return u
+
+
+def over_ceiling(build: str, entry: dict, cells: dict = CELLS) -> list[str]:
+    """What a placed build takes more of than its ceiling, each by name."""
+    mult, ram, luts, ffs = cells[build]
+    held = {"mult18": ("MULT18X18D", mult), "block_rams": ("DP16KD", ram),
+            "luts": ("logic cells", int(luts * (1 + SPARE))),
+            "ffs": ("flip-flops", int(ffs * (1 + SPARE)))}
+    return [f"{build}: {entry[k]} {what}, over its ceiling of {most}"
+            for k, (what, most) in held.items() if entry[k] > most]
 
 
 def pnr(build: str, seeds: list[int], logic: bool = False) -> dict:
@@ -265,9 +298,7 @@ def hold_logic(build: str, fpga: dict, quick: bool) -> list[str]:
     print(f"{build:14s} 25F-6, no multiplier blocks: {e['median_mhz']:7.2f} "
           f"MHz (seeds {e['mhz_per_seed']}), {e['mult18']} MULT18X18D, "
           f"{e['luts']} LUT, {e['ffs']} FF")
-    failed = []
-    if e["mult18"]:
-        failed.append(f"{build}: {e['mult18']} multiplier blocks under -nodsp")
+    failed = [] if quick else over_ceiling(build, e, LOGIC_CELLS)
     if not quick and e["median_mhz"] < LOGIC_FLOORS[build]:
         failed.append(f"{build}: median {e['median_mhz']} MHz without "
                       f"multiplier blocks is under {LOGIC_FLOORS[build]} MHz")
@@ -309,6 +340,8 @@ def main() -> None:
         rep = json.loads(rep_path.read_text())
         rep["fpga"] = fpga
         rep_path.write_text(json.dumps(rep, indent=1) + "\n")
+        if not quick:
+            failures += over_ceiling(build, fpga["parts"]["85F-8"])
         held = fpga["held"]
         if held["part"] != held["floor_part"]:
             failures.append(
@@ -337,11 +370,11 @@ def main() -> None:
             else:
                 print(f"{ret}: {r} MHz >= 2x {orig}'s {o} MHz (85F-8)")
     if failures:
-        raise SystemExit("clock-rate floors violated:\n  "
+        raise SystemExit("clock-rate floors or cell ceilings violated:\n  "
                          + "\n  ".join(failures))
     if not quick:
         print(f"\nall {len(builds) + len(logic_builds)} builds hold their committed "
-              "clock-rate floors (median of 3 seeds)")
+              "clock-rate floors (median of 3 seeds) and cell ceilings")
 
 
 if __name__ == "__main__":
