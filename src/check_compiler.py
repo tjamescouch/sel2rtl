@@ -2446,6 +2446,31 @@ def lookup_tables(out):
             line, f"  wire {wire} = in_x[{wire[1:wire.index(':')]}:0];"), d)
         assert r["status"] == "FAILED", (table, r)
         tried += 1
+    # a table whose entry leads to its own index: yosys gives no relation for
+    # one cell that feeds itself, so each read has a copy, proved like the first
+    for expr, table in (("sin(sin(x[t-1]))", "slut"), ("sin(x[t-1] * sin(x[t-1]))", "slut"),
+                        ("exp(exp(x[t-1]) - 2)", "elut"), ("log(log(x[t-1]))", "llut"),
+                        ("log(log(x[t-1]))", "lscale")):
+        d = design("sin", 16, 10, expr=f"0.25 * y[t-1] + {expr}")
+        v = sl.emit_verilog(d)
+        at = 12 if table == "lscale" else 700
+        bad, n = re.subn(rf"\b{table}\[{at}\]=(-?)(\d+);",
+                         lambda m: f"{table}[{at}]={m[1]}{int(m[2]) + 1};", v)
+        assert n == 1, (expr, table)
+        for text, status in ((v, "proved"), (bad, "FAILED"),
+                             (v.replace("posedge clk) begin", (
+                                 f"posedge clk) begin\n    {table}[in_x] <= in_x;")), "FAILED")):
+            r = equiv.prove_emitter(d.name, text, d)
+            assert r["status"] == status, (expr, table, status, r)
+        tried += 2
+    # a loop of the Verilog's own has no relation at all: said, not raised
+    d = design("sin", 16, 10, expr="0.25 * y[t-1] + sin(sin(x[t-1]))")
+    v = sl.emit_verilog(d)
+    first, last = re.findall(r"wire (?:signed )?\[15:0\] (s_\d+) = slut", v)
+    line = next(x for x in v.splitlines() if f" {first}i = " in x)
+    r = equiv.prove_emitter(d.name, v.replace(
+        line, f"  wire [9:0] {first}i = {last}[9:0];"), d)
+    assert r["status"] == "gap" and "loop" in r["why"], r
     # a register on another edge is one step with the rest to yosys
     d = design("sin", 16, 10)
     r = equiv.prove_emitter(d.name, sl.emit_verilog(d).replace(

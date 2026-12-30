@@ -38,6 +38,7 @@ definition is then a goal. Nothing is ever assumed of a wire.
 """
 from __future__ import annotations
 
+import json
 import math
 import pathlib
 import re
@@ -425,6 +426,67 @@ def _one_edge(verilog: str) -> bool:
     return bool(clocked) and all(x == "posedgeclk" for x in clocked)
 
 
+def _split(netlist: dict, top: str, mems) -> dict:
+    """Give every read of these memories a copy of its own, with the same
+    first contents and the same writes, so that it holds the same words on
+    every clock. Returns the copies by the memory they stand for."""
+    module = netlist["modules"][top]
+    cells, held = module["cells"], module["memories"]
+    copies = {m: [m] for m in mems}
+    for mem in copies:
+        mine = {n: c for n, c in cells.items() if c["type"].startswith("$mem")
+                and c["parameters"]["MEMID"].lstrip("\\") == mem}
+        reads = [n for n, c in mine.items() if c["type"].startswith("$memrd")]
+        for k, read in enumerate(reads[1:], 2):
+            copy = f"{mem}__read{k}"
+            assert copy not in held and copy not in module["netnames"], copy
+            copies[mem].append(copy)
+            held[copy] = held[mem]
+            for n, c in mine.items():
+                if n not in reads:
+                    cells[f"{n}__read{k}"] = {**c, "parameters": {
+                        **c["parameters"], "MEMID": "\\" + copy}}
+            cells[read]["parameters"]["MEMID"] = "\\" + copy
+    return copies
+
+
+def _export(verilog: str, top: str, td: str, mems) -> tuple | None:
+    """yosys's transition relation, and the names each of `mems` has in it.
+    All reads of a memory are one cell there, which a table whose entry leads
+    to its own index would feed itself: then each read gets a copy. None when
+    a loop is left, which is the Verilog's own."""
+    at = pathlib.Path(td)
+    (at / "m.v").write_text(verilog)
+
+    def yosys(script):
+        return subprocess.run(["yosys", "-q", "-p", script], cwd=td,
+                              capture_output=True, text=True)
+    # proc only, no optimizer: width-narrowing (wreduce) reshapes
+    # multipliers, and proving two differently-shaped multipliers equal is
+    # the classic bit-blast cliff. The claim checked is yosys's
+    # INTERPRETATION of the text (frontend + process semantics), not its
+    # optimizer. -norom: proc_rom would turn a table's case statement into a
+    # memory whose contents write_smt2 does not carry, so the proof would see
+    # a free table; the mux tree is the text
+    read = (f"read_verilog m.v; hierarchy -top {top}; proc -norom; memory_collect; ")
+    write = "write_smt2 -wires m.smt2"
+    loop = "Found logic loop"
+    copies = {m: [m] for m in mems}
+    r = yosys(read + write)
+    if r.returncode and loop in r.stderr:
+        r = yosys(read + "memory_unpack; write_json m.json")
+        if r.returncode == 0:
+            netlist = json.loads((at / "m.json").read_text())
+            copies = _split(netlist, top, mems)
+            (at / "m.json").write_text(json.dumps(netlist))
+            r = yosys("read_json m.json; memory_collect; " + write)
+            if r.returncode and loop in r.stderr:
+                return None
+    if r.returncode:
+        raise RuntimeError(f"yosys failed on {top}:\n{r.stderr[-2000:]}")
+    return (at / "m.smt2").read_text(), copies
+
+
 def prove_emitter(name: str, verilog: str, d) -> dict:
     """Prove next-state equality between the emitted Verilog (as yosys
     reads it) and the lowered op graph, for all register states and all
@@ -445,37 +507,26 @@ def prove_emitter(name: str, verilog: str, d) -> dict:
     if need("yosys", f"{name}: emitted Verilog == op graph") is None:
         return {"name": name, "status": "skipped", "why": "yosys not installed"}
     with tempfile.TemporaryDirectory() as td:
-        tdp = pathlib.Path(td)
-        (tdp / "m.v").write_text(verilog)
-        smt2 = tdp / "m.smt2"
-        r = subprocess.run(
-            ["yosys", "-q", "-p",
-             # proc only, no optimizer: width-narrowing (wreduce)
-             # reshapes multipliers, and proving two differently-shaped
-             # multipliers equal is the classic bit-blast cliff. The
-             # claim checked is yosys's INTERPRETATION of the text
-             # (frontend + process semantics), not its optimizer.
-             # -norom: proc_rom would turn a table's case statement into
-             # a memory whose contents write_smt2 does not carry, so the
-             # proof would see a free table; the mux tree is the text
-             f"read_verilog m.v; hierarchy -top {top}; proc -norom; "
-             f"memory_collect; write_smt2 -wires {smt2.name}"],
-            cwd=td, capture_output=True, text=True)
-        if r.returncode != 0:
-            raise RuntimeError(f"yosys failed on {name}:\n{r.stderr[-2000:]}")
+        exported = _export(verilog, top, td, _tables(d))
+        if exported is None:
+            return {"name": name, "status": "gap", "why":
+                    "yosys finds a loop with no register in it, and so gives "
+                    "no transition relation to prove"}
+        model, copies = exported
 
         wires: dict = {}
         sl.emit_verilog(d, wires)
-        smt2_text, cuts = _cut(smt2.read_text(), top, wires, d.width)
+        smt2_text, cuts = _cut(model, top, wires, d.width)
         tables, held = {}, []
         for mem, words in _tables(d).items():
-            m = re.search(rf"\(define-fun \|{top}_m {mem}\| \(\(state \|{top}_s\|\)\) "
-                          r"\(Array \(_ BitVec (\d+)\) \(_ BitVec (\d+)\)\)", smt2_text)
-            if m is None or int(m[2]) != d.width:
-                return {"name": name, "status": "FAILED", "verdict":
-                        f"the Verilog has no table {mem} of {d.width}-bit words"}
-            tables[mem] = (words, int(m[1]))
-            held.append(f"(= (|{top}_m {mem}| s) |table {mem}|)")
+            for copy in copies[mem]:
+                m = re.search(rf"\(define-fun \|{top}_m {copy}\| \(\(state \|{top}_s\|\)\) "
+                              r"\(Array \(_ BitVec (\d+)\) \(_ BitVec (\d+)\)\)", smt2_text)
+                if m is None or int(m[2]) != d.width:
+                    return {"name": name, "status": "FAILED", "verdict":
+                            f"the Verilog has no table {mem} of {d.width}-bit words"}
+                tables[mem] = (words, int(m[1]))
+                held.append(f"(= (|{top}_m {copy}| s) |table {mem}|)")
         try:
             rend = _Render(d, top, cuts, tables)
             eqs = _eqs(d, top, rend) + rend.cut_goals
@@ -542,12 +593,13 @@ def prove_emitter(name: str, verilog: str, d) -> dict:
         asked += [("", (run, eqs, rend.defs, held + rend.facts)),
                   ("reset: some register does not take its base value under "
                    "rst=1", (f"(|{top}_n rst| s)", _reset_eqs(d, top), []))]
-        for mem, (words, ab) in tables.items():
+        for mem, copy in ((m, c) for m in tables for c in copies[m]):
+            words, ab = tables[mem]
             asked.append((
                 f"table {mem}: an entry is not the reference's, or a clock "
                 "writes it",
-                ("true", _table_eqs(mem, words, f"(|{top}_m {mem}| s0)", ab, d.width)
-                 + [f"(= (|{top}_m {mem}| s) (|{top}_m {mem}| sp))"],
+                ("true", _table_eqs(mem, words, f"(|{top}_m {copy}| s0)", ab, d.width)
+                 + [f"(= (|{top}_m {copy}| s) (|{top}_m {copy}| sp))"],
                  [f"(declare-const s0 |{top}_s|)"], [f"(|{top}_i| s0)"],
                  smt2_text, len(words) + 1)))
         for what, question in asked:
