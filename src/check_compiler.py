@@ -2936,6 +2936,91 @@ def narrow_wires(out):
           f"and 60 random programs, {some} of them narrowed, proved on the Verilog, which fails for a wire narrowed wrongly")
 
 
+def integrals(out):
+    """int[...] is SEL's Gauss-Legendre rule: same default order, the
+    sidecar's quad when one is given, and an integral variable that hides
+    an outer index of the same name."""
+    import sel
+
+    fmt = {"format": {"width": 48, "fraction": 24}}
+
+    def go(name, src, expr, bound=1e-6, **eval_extra):
+        path = out / f"{name}.sel"
+        path.write_text(src)
+        sidecar = {"name": name, **fmt, "eval": {"expr": expr, "output": "y", **eval_extra},
+                   "streams": [], "steps": 1,
+                   "float_check": {"call": expr, "max_error": bound}}
+        return sl.build(path, sidecar, out, {})
+
+    # SEL's default is 64 points on one axis. The Runge integrand is the
+    # case a 16-point rule misses by about 2e-3.
+    runge = "r = int[x: -1..1] 1 / (1 + 25 * x^2)\n"
+    want = float(sel.Program(runge).eval("r"))
+    rep = go("qrunge", runge, "r")
+    assert abs(rep["max_error_vs_sel"]) < 1e-6, rep
+    d = sl.read_design(runge, {"name": "qrunge", **fmt, "eval": "r", "streams": []})
+    got = sl.float_run(d, {}, 1)["y"][0]
+    assert abs(got - want) < 1e-12, (got, want)
+    tools.icarus("qrunge", out)
+
+    # A coarser sidecar rule is the rule SEL is asked for as well.
+    from sel.parser import parse_expr
+    p16 = sel.Program(runge)
+    with p16.ev.mode(quad=16):
+        want16 = float(np.asarray(p16.ev.value(p16.ev.eval(parse_expr("r"), p16.scope))))
+    rep = go("q16", runge, "r", bound=1e-4, quad=16)
+    d16 = sl.read_design(runge, {"name": "q16", **fmt,
+                                 "eval": {"expr": "r", "quad": 16}, "streams": []})
+    got16 = sl.float_run(d16, {}, 1)["y"][0]
+    assert abs(got16 - want16) < 1e-12, (got16, want16)
+    assert abs(got16 - want) > 1e-4, (got16, want)     # the coarse rule really is coarser
+    tools.icarus("q16", out)
+
+    # An outer index of the same name must not hide the quadrature node.
+    shadow = "r = +[x: 0..2] (int[x: 0..1] x)\n"
+    assert abs(float(sel.Program(shadow).eval("r")) - 1.5) < 1e-12
+    rep = go("qshadow", shadow, "r")
+    d = sl.read_design(shadow, {"name": "qshadow", **fmt, "eval": "r", "streams": []})
+    assert abs(sl.float_run(d, {}, 1)["y"][0] - 1.5) < 1e-12
+    tools.icarus("qshadow", out)
+
+    prod = "r = *[x: 1..2] (int[x: 0..1] x)\n"
+    assert abs(float(sel.Program(prod).eval("r")) - 0.25) < 1e-12
+    go("qprod", prod, "r")
+    tools.icarus("qprod", out)
+
+    # Nested integrals, a 2-D box, and a smooth conformance integrand.
+    nest = "r = int[x: 0..1] int[y: 0..2] x * y\n"
+    go("qnest", nest, "r")
+    box = "r = int[x: 0..1, y: 0..1] x * y\n"
+    go("qbox", box, "r")
+    sine = "r = int[x: 0..pi] sin(x)\n"
+    go("qsine", sine, "r", bound=1e-5)
+    tools.icarus("qsine", out)
+
+    refused(lambda: sl.read_design(
+        runge, {"name": "q0", **fmt, "eval": {"expr": "r", "quad": 0},
+                "streams": []}), "quad", "positive")
+    refused(lambda: sl.read_design(
+        runge, {"name": "qm", **fmt, "eval": {"expr": "r", "quad": -3},
+                "streams": []}), "quad", "positive")
+
+    # A recurrence that integrates uses the same default as SEL.
+    rec = ("f(u) = y\n"
+           "  where y[t: 0..1] = 0 * y[t-1] + "
+           "(int[x: -1..1] 1 / (1 + 25 * x^2)) * u[t-1]\n"
+           "        y[0] = 0\n")
+    path = out / "qrec.sel"
+    path.write_text(rec)
+    sl.build(path, {"name": "qrec", "function": "f", "streams": ["u"], **fmt,
+                    "float_check": {"call": "f(u)", "register": "y",
+                                    "max_error": 1e-6}},
+             out, {"u": [1.0, 1.0]})
+    tools.icarus("qrec", out)
+    print("integrals: SEL's Gauss-Legendre order, a sidecar quad, a shadowed "
+          "index, nested and box rules, and a refused non-positive count")
+
+
 def main():
     check_milestone2_constructs()
     cell_ceilings()
@@ -2983,6 +3068,7 @@ def main():
         assumed_ranges(out)
         lookup_tables(out)
         nothing_kept(out)
+        integrals(out)
     print("\nthe compiler's rules hold on programs no example ships")
 
 
