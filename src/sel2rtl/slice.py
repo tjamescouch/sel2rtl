@@ -2360,10 +2360,25 @@ def lower(expr, ctx, where_of: str, ienv, modc):
             if lo is None or hi is None:
                 raise Refuse(f"int bounds for '{b.name}' must fold to constants (in '{where_of}')")
             doms.append((b.name, float(lo), float(hi)))
-        n_quad = int(ctx.get("__quad__", 16 if len(doms) == 1 else 8))
+        # SEL's evaluator: 64 Gauss-Legendre points on one axis, 32 on each
+        # axis of a box. A sidecar `quad` (or eval.quad) replaces that count.
+        n_quad = ctx.get("__quad__", 64 if len(doms) == 1 else 32)
+        try:
+            n_quad = int(n_quad)
+        except (TypeError, ValueError):
+            raise Refuse(f"quad must be a positive integer, got {n_quad!r} "
+                         f"(in '{where_of}')") from None
+        if n_quad < 1:
+            raise Refuse(f"quad must be a positive integer, got {n_quad} "
+                         f"(in '{where_of}')")
         qx, qw = np.polynomial.legendre.leggauss(n_quad)
         axes_pts = [(nm, 0.5 * (hi - lo) * qx + 0.5 * (hi + lo), 0.5 * (hi - lo) * qw)
                     for nm, lo, hi in doms]
+        # Name lookup reads ienv before ctx, so an outer sum index of the
+        # same name would hide the quadrature node. The integral binds its
+        # own variables; drop those names from ienv while the body is lowered.
+        ienv_q = {k: v for k, v in ienv.items()
+                  if k not in {nm for nm, _, _ in doms}}
 
         def _quad_rec(axis, w_prod, ctx_q):
             nm, ts, ws = axes_pts[axis]
@@ -2372,7 +2387,7 @@ def lower(expr, ctx, where_of: str, ienv, modc):
                 c2 = dict(ctx_q)
                 c2[nm] = ("const", float(ti))
                 if axis + 1 == len(axes_pts):
-                    val = lower(expr.body, c2, where_of, ienv, modc)
+                    val = lower(expr.body, c2, where_of, ienv_q, modc)
                     w_op = Op("const", float(w_prod * wi))
                     terms.append(_emap(lambda v, w_=w_op: Op("mul", w_, v), val))
                 else:
@@ -2382,11 +2397,7 @@ def lower(expr, ctx, where_of: str, ienv, modc):
                 acc = _zip2(acc, t_, lambda a, b: Op("add", a, b), where_of, "'int'")
             return acc
 
-        ienv_clean = {k: v for k, v in ienv.items() if k not in {nm for nm, _, _ in doms}}
-        ctx_base = dict(ctx)
-        return _quad_rec(0, 1.0, ctx_base) if not ienv_clean else (
-            lower(expr, {**ctx, **{k: ("const", float(v)) for k, v in ienv_clean.items()}},
-                  where_of, {}, modc))
+        return _quad_rec(0, 1.0, dict(ctx))
     if isinstance(expr, N.Binder) and getattr(expr, "kind", None) == "soft":
         _, probs, _ = _lower_soft_dist(expr, ctx, where_of, ienv, modc)
         return probs
@@ -3428,7 +3439,8 @@ def _cse_regs(reg_ops: list) -> list:
 
 
 def read_map_function(src: str, fn_name: str, seq: dict, consts: dict,
-                      width: int, frac: int, name: str) -> Design:
+                      width: int, frac: int, name: str,
+                      quad: int | None = None) -> Design:
     """A pure map over positions (THESIS.md T1)."""
     mod = parse(src)
     modc = _module_consts(mod, consts)
@@ -3482,6 +3494,8 @@ def read_map_function(src: str, fn_name: str, seq: dict, consts: dict,
     outer = {"__t__": ("map", None), "__L__": L, "__memo__": {},
              "__folds__": {}, "__lim__": float(1 << (width - frac - 1)),
              "__own__": own_mod}
+    if quad is not None:
+        outer["__quad__"] = int(quad)
     _bind_prelude(outer, own_mod)
     for mc_name, mc_val in modc.items():
         outer[mc_name] = _lang.const_entry(mc_val)
@@ -3608,7 +3622,7 @@ def _top_recurrence_groups(mod) -> tuple[dict[str, list], list[str]]:
 
 def read_function(src: str, fn_name: str, streams: list, consts: dict,
                   width: int, frac: int, name: str,
-                  full_exp: bool = False) -> Design:
+                  full_exp: bool = False, quad: int | None = None) -> Design:
     mod = parse(src)
     modc = _module_consts(mod, consts)
     fns = [d for d in mod if getattr(d, "name", None) == fn_name
@@ -3721,6 +3735,8 @@ def read_function(src: str, fn_name: str, streams: list, consts: dict,
            "__t_op__": Op("add", Op("reg", "_t", 0), Op("const", 1.0))}
     if full_exp:
         ctx["__full_exp__"] = True
+    if quad is not None:
+        ctx["__quad__"] = int(quad)
     _bind_prelude(ctx, own_fn)
     top_counts: dict[str, int] = {}
     for d in mod:
@@ -3942,15 +3958,18 @@ def read_function(src: str, fn_name: str, streams: list, consts: dict,
 
 
 def read_eval_function(src: str, eval_spec, streams: list, consts: dict,
-                       width: int, frac: int, name: str) -> Design:
+                       width: int, frac: int, name: str,
+                       quad: int | None = None) -> Design:
     """Compile a pure or post-solve SEL expression into a clocked hardware
     datapath with registered outputs."""
     if isinstance(eval_spec, str):
-        expr_str, out_name, quad_n = eval_spec, "y", None
+        expr_str, out_name, quad_n = eval_spec, "y", quad
     else:
         expr_str = eval_spec["expr"]
         out_name = eval_spec.get("output", "y")
         quad_n = eval_spec.get("quad")
+        if quad_n is None:
+            quad_n = quad
     mod = parse(src)
     snames = {_stream_decl(s)[0] for s in streams}
     consts_no_streams = {k: v for k, v in consts.items() if k not in snames}
@@ -3963,7 +3982,7 @@ def read_eval_function(src: str, eval_spec, streams: list, consts: dict,
            "__memo__": {}, "__folds__": {},
            "__lim__": float(1 << (width - frac - 1)), "__own__": own_mod}
     if quad_n is not None:
-        ctx["__quad__"] = int(quad_n)
+        ctx["__quad__"] = _quad_count(quad_n, "eval")
     _bind_prelude(ctx, own_mod)
     for mc_name, mc_val in modc.items():
         ctx[mc_name] = _lang.const_entry(mc_val)
@@ -4080,19 +4099,58 @@ def _wants_enable(sidecar: dict) -> bool:
     return en
 
 
+def _quad_count(n, where: str) -> int:
+    """A Gauss-Legendre point count: a positive integer, named on refusal."""
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        raise Refuse(f"quad must be a positive integer, got {n!r} "
+                     f"(in '{where}')") from None
+    if n < 1:
+        raise Refuse(f"quad must be a positive integer, got {n} "
+                     f"(in '{where}')")
+    return n
+
+
+def _sidecar_quad(sidecar: dict) -> int | None:
+    """Points per axis from the sidecar, or None for SEL's own default."""
+    ev = sidecar.get("eval")
+    if isinstance(ev, dict) and ev.get("quad") is not None:
+        return _quad_count(ev["quad"], sidecar.get("name", "eval"))
+    if sidecar.get("quad") is not None:
+        return _quad_count(sidecar["quad"], sidecar.get("name", "quad"))
+    return None
+
+
+def _eval_sel(p, expr, quad: int | None, scope=None):
+    """SEL's float answer, under the same quadrature the hardware used."""
+    def go():
+        if scope is None:
+            return p.eval(expr)
+        node = parse_expr(expr) if isinstance(expr, str) else expr
+        return p.ev.value(p.ev.eval(node, scope))
+
+    if quad is None:
+        return go()
+    with p.ev.mode(quad=quad):
+        return go()
+
+
 def _read_design(src: str, sidecar: dict) -> Design:
     w, f = (int(sidecar["format"][k]) for k in ("width", "fraction"))
     consts, name = sidecar.get("constants", {}), sidecar["name"]
+    quad = _sidecar_quad(sidecar)
     if "map" in sidecar:
         return read_map_function(src, sidecar["function"], sidecar["map"],
-                                 consts, w, f, name)
+                                 consts, w, f, name, quad=quad)
     if "eval" in sidecar:
         return read_eval_function(src, sidecar["eval"],
                                   sidecar.get("streams", []), consts, w, f,
-                                  name)
+                                  name, quad=quad)
     return read_function(src, sidecar["function"], sidecar["streams"],
                          consts, w, f, name,
-                         full_exp=bool(sidecar.get("full_exp", False)))
+                         full_exp=bool(sidecar.get("full_exp", False)),
+                         quad=quad)
 
 
 # -------------------------------------------------------- integer reference
@@ -5860,27 +5918,30 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
                 consts[cname] = _lang.to_nested_floats(v)
             solved[cname] = consts[cname]
         for cname, ev_expr in sc.get("bind_eval", {}).items():
-            ev_v = np.asarray(p.eval(ev_expr), dtype=float)
+            ev_v = np.asarray(_eval_sel(p, ev_expr, _sidecar_quad(sidecar)),
+                              dtype=float)
             consts[cname] = float(ev_v) if ev_v.ndim == 0 else _lang.to_nested_floats(ev_v)
             solved[cname] = consts[cname]
 
     streams_spec = sidecar.get("streams", [])
+    quad = _sidecar_quad(sidecar)
     if "map" in sidecar:
         if "pipeline" in sidecar or "interleave" in sidecar:
             raise Refuse("a map build cannot yet be pipelined or "
                          "interleaved: its positions are already "
                          "parallel in space")
         d = read_map_function(src, sidecar["function"], sidecar["map"],
-                              consts, w, f, name)
+                              consts, w, f, name, quad=quad)
     elif "eval" in sidecar:
         if "pipeline" in sidecar or "interleave" in sidecar:
             raise Refuse("an eval build cannot yet be pipelined or interleaved")
         d = read_eval_function(src, sidecar["eval"], streams_spec,
-                               consts, w, f, name)
+                               consts, w, f, name, quad=quad)
     else:
         d = read_function(src, sidecar["function"], streams_spec,
                           consts, w, f, name,
-                          full_exp=bool(sidecar.get("full_exp", False)))
+                          full_exp=bool(sidecar.get("full_exp", False)),
+                          quad=quad)
     stream_vals = _flatten_streams(streams_spec, data)
     steps = (len(next(iter(stream_vals.values()))) if stream_vals
              else int(sidecar.get("steps", 1)))
@@ -6140,7 +6201,7 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
                          for e in range(dm_)] for i in range(L_)]
             p2 = sel.Program(src, data={**mdata, seqn: xs_t},
                              base_dir=str(sel_path.parent))
-            fv = np.asarray(p2.eval(call), dtype=float)
+            fv = np.asarray(_eval_sel(p2, call, quad), dtype=float)
             flat = fv.ravel()
             for k, (rname, _, _) in enumerate(d.regs):
                 got = trace[rname][t] / (1 << f)
@@ -6208,7 +6269,8 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
                         if "." not in wk and wk not in p2._published:
                             step_bindings[wk] = wv.fn if hasattr(wv, "fn") else _sel_to_value(wv)
                 with sel.values.precision_scope(p2._x64):
-                    raw_ans = p2.ev.value(p2.ev.eval(call_node, p2.scope.child(step_bindings)))
+                    raw_ans = _eval_sel(p2, call_node, quad,
+                                        p2.scope.child(step_bindings))
             else:
                 g_streams = {k: v for k, v in step_raw.items() if k not in defined_ev}
                 o_streams = {k: _sel_to_value(v) for k, v in step_raw.items() if k in defined_ev}
@@ -6226,7 +6288,8 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
 
                     p2.ev.store.init = _init_with_prebaked
                 with sel.values.precision_scope(p2._x64):
-                    raw_ans = p2.ev.value(p2.ev.eval(call_node, p2.scope.child(o_streams)))
+                    raw_ans = _eval_sel(p2, call_node, quad,
+                                        p2.scope.child(o_streams))
             fv = np.asarray(_sel_to_python(raw_ans), dtype=float).ravel()
             if len(fv) != len(d.regs):
                 raise Refuse(f"eval '{call}' returned {len(fv)} element(s) in SEL "
@@ -6286,7 +6349,7 @@ def build(sel_path: pathlib.Path, sidecar: dict, out_dir: pathlib.Path,
                 merged_data[k] = v
         p2 = sel.Program(src_rec, data=merged_data,
                          base_dir=str(sel_path.parent))
-        fv = np.asarray(p2.eval(call), dtype=float)
+        fv = np.asarray(_eval_sel(p2, call, quad), dtype=float)
         if listed is not None:
             # the function returns `[x, y]`: SEL gives one row a register
             if fv.ndim != 2 or fv.shape[0] != len(listed):
